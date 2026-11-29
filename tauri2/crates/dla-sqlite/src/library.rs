@@ -7,7 +7,7 @@ use crate::database;
 
 // Public builds ship the schema as of 2026-08-27 as version 1; every later
 // migration follows in order, so alpha.2 libraries upgrade in place.
-const LIBRARY_MIGRATION_LIST: &[M<'static>] = &[
+pub(crate) const LIBRARY_MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!("../schema/library.sql")),
     M::up(include_str!(
         "../migrations/library/0019_add_delivery_jobs.sql"
@@ -50,6 +50,21 @@ const LIBRARY_MIGRATION_LIST: &[M<'static>] = &[
     )),
     M::up(include_str!(
         "../migrations/library/0032_add_game_translation_unpacked.sql"
+    )),
+    M::up(include_str!(
+        "../migrations/library/0033_add_game_cheats.sql"
+    )),
+    M::up(include_str!(
+        "../migrations/library/0034_add_save_backups.sql"
+    )),
+    M::up(include_str!(
+        "../migrations/library/0035_add_game_cheats_patch.sql"
+    )),
+    M::up(include_str!(
+        "../migrations/library/0036_add_save_backup_version.sql"
+    )),
+    M::up(include_str!(
+        "../migrations/library/0037_add_old_versions.sql"
     )),
 ];
 const LIBRARY_MIGRATIONS: Migrations<'static> = Migrations::from_slice(LIBRARY_MIGRATION_LIST);

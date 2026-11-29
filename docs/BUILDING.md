@@ -135,6 +135,12 @@ when the system's `wine` is used and a `wine32` command exists, the launcher
 starts 32-bit games with `wine32`, which on Ubuntu keeps its own prefix
 (`~/.wine32`). Setting `DLA_WINE_BINARY` turns that choice off.
 
+Some RPG Maker XP, VX and VX Ace games need their engine's runtime package
+(RTP). It is not part of the build. When a game names a runtime the Wine
+prefix lacks, the launcher says so beside Play and, on the player's click,
+downloads it from its maker's site (`cdn.tkool.jp`), accepts it only with the
+expected size and SHA-256, and runs its setup in that prefix.
+
 gamescope and libdecor-0-plugin-1-cairo are optional and Linux only. They give
 the **Display** tab in a game's Edit details, which sets a resolution and refresh
 rate for older games that open in a small window by running them through

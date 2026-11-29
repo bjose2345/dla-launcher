@@ -5,16 +5,19 @@ use std::{
 
 use dla_detection::{MultipartVolumeName, discover_package_source_set};
 use dla_domain::{
+    CatalogRom,
     installation::{Installation, InstallationId, ManualCatalogIdentity},
+    package::GameVersion,
     scanner::{
-        ScanEntry, ScanEntryId, ScanEntryKind, ScanMatchConfidence, ScanMatchOutcome, ScanResult,
-        ScanResultId, ScanRootId, ScanSessionId, ScanStatus,
+        ScanEntry, ScanEntryId, ScanEntryKind, ScanEvidenceKind, ScanMatchConfidence,
+        ScanMatchOutcome, ScanResult, ScanResultId, ScanRootId, ScanSessionId, ScanStatus,
     },
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
+    catalog::CatalogReader,
     installation::{InstallationLibrary, InstallationLibraryError, InstallationStore},
     installation_from_scan::{
         CreateInstallationFromScanRequest, InstallationFromScanService,
@@ -26,6 +29,7 @@ use crate::{
     installation_review::{
         InstallationReviewError, InstallationReviewRequest, InstallationReviewService,
     },
+    package_preparation::{PackagePreparationError, PackagePreparationStore},
 };
 
 /// The key of the only finding of a root that is one work.
@@ -88,6 +92,12 @@ pub struct ScanFindingInLibrary {
     pub same_files: bool,
     /// The catalog work the Library entry is matched to now.
     pub work_code: Option<String>,
+    /// The version the Library entry has, when the launcher knows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed: Option<GameVersion>,
+    /// This archive holds a newer release of the unpacked work, which it
+    /// can be updated to.
+    pub update: bool,
 }
 
 /// One work a scan found: an archive set, a folder, a file, or the whole
@@ -108,13 +118,44 @@ pub struct ScanFinding {
     /// Set when the state is incomplete because of the set's volumes.
     pub incomplete_set: Option<IncompleteArchiveSet>,
     pub in_library: Option<ScanFindingInLibrary>,
+    /// The release an archive holds, when the catalog knows the archive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release: Option<GameVersion>,
     pub ignored: bool,
+    #[serde(skip)]
+    archive: ArchiveFacts,
     #[serde(skip)]
     result_id: ScanResultId,
     #[serde(skip)]
     identity_detected: bool,
     #[serde(skip)]
     files: Vec<String>,
+}
+
+/// What tells the catalog's releases apart for an archive: its hashes, and
+/// its files' names with their sizes.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct ArchiveFacts {
+    hashes: Vec<String>,
+    files: Vec<(String, String)>,
+}
+
+/// An archive a scan found that holds a newer release of a work in the
+/// Library.
+pub struct FoundUpdate {
+    pub installed: InstallationId,
+    pub key: String,
+    /// The finding's path below the scan root, or the root's own name.
+    pub name: String,
+    pub work_code: Option<String>,
+    /// The scanned folder, which the archive is read from.
+    pub folder: String,
+    /// The release the archive holds.
+    pub release: GameVersion,
+    /// The archive's files, below the scanned folder.
+    pub files: Vec<String>,
+    pub session_id: ScanSessionId,
+    result_id: ScanResultId,
 }
 
 impl ScanFinding {
@@ -199,6 +240,12 @@ pub enum ScanFindingError {
     Source(#[from] InstallationScanSourceError),
     #[error(transparent)]
     Library(#[from] InstallationLibraryError),
+    #[error(transparent)]
+    Preparation(#[from] PackagePreparationError),
+    #[error("this archive is not a newer version of a work in the Library")]
+    NotAnUpdate,
+    #[error("{0}")]
+    Failed(String),
 }
 
 /// Findings the user chose to leave out of later scans of the same root.
@@ -222,6 +269,13 @@ pub struct ScanFindingService {
     library: InstallationLibrary,
     installations: Arc<InstallationFromScanService>,
     review: Arc<InstallationReviewService>,
+    versions: Option<Versions>,
+}
+
+/// What tells which release an archive holds and which one is unpacked.
+struct Versions {
+    catalog: Arc<dyn CatalogReader>,
+    prepared: Arc<dyn PackagePreparationStore>,
 }
 
 impl ScanFindingService {
@@ -238,7 +292,19 @@ impl ScanFindingService {
             library: InstallationLibrary::new(store),
             installations,
             review,
+            versions: None,
         }
+    }
+
+    /// With these, a finding says which release its archive holds and
+    /// whether it is newer than the one in the Library.
+    pub fn with_versions(
+        mut self,
+        catalog: Arc<dyn CatalogReader>,
+        prepared: Arc<dyn PackagePreparationStore>,
+    ) -> Self {
+        self.versions = Some(Versions { catalog, prepared });
+        self
     }
 
     /// A completed session's findings; a running or stopped session has none.
@@ -250,7 +316,9 @@ impl ScanFindingService {
         let findings = if snapshot.session.status == ScanStatus::Completed {
             let ignored = self.ignored.read_ignored_scan_findings(&snapshot.root.id)?;
             let installations = self.library.list()?;
-            scan_findings(&snapshot, &ignored, &installations)
+            let mut findings = scan_findings(&snapshot, &ignored, &installations);
+            self.add_versions(&mut findings, &installations)?;
+            findings
         } else {
             Vec::new()
         };
@@ -260,6 +328,111 @@ impl ScanFindingService {
             root_path: snapshot.root.display_path,
             findings,
         })
+    }
+
+    fn add_versions(
+        &self,
+        findings: &mut [ScanFinding],
+        installations: &[Installation],
+    ) -> Result<(), ScanFindingError> {
+        let Some(versions) = &self.versions else {
+            return Ok(());
+        };
+        let mut roms_by_work = HashMap::<String, Vec<CatalogRom>>::new();
+        for finding in findings.iter_mut() {
+            if finding.archive == ArchiveFacts::default() {
+                continue;
+            }
+            let Some(code) = finding.work_code.as_deref() else {
+                continue;
+            };
+            let roms = roms_by_work
+                .entry(code.to_ascii_uppercase())
+                .or_insert_with(|| match versions.catalog.read(code) {
+                    Ok(Some(detail)) => detail.roms,
+                    Ok(None) | Err(_) => Vec::new(),
+                });
+            finding.release = release_of(roms, &finding.archive);
+        }
+
+        let mut ids = Vec::new();
+        for finding in findings.iter() {
+            if let Some(in_library) = &finding.in_library
+                && !ids.contains(&in_library.installation_id)
+            {
+                ids.push(in_library.installation_id.clone());
+            }
+        }
+        let unpacked = versions.prepared.read_prepared_packages(&ids)?;
+        for finding in findings.iter_mut() {
+            let Some(in_library) = &mut finding.in_library else {
+                continue;
+            };
+            let Some(installation) = installations
+                .iter()
+                .find(|installation| installation.id == in_library.installation_id)
+            else {
+                continue;
+            };
+            let unpacked = unpacked
+                .iter()
+                .find(|prepared| prepared.installation_id == in_library.installation_id);
+            in_library.installed = installation.installed_version(unpacked);
+            in_library.update = finding.kind == ScanFindingKind::Archive
+                && unpacked.is_some()
+                && matches!(
+                    (&finding.release, &in_library.installed),
+                    (Some(found), Some(installed)) if found.day > installed.day
+                );
+        }
+        Ok(())
+    }
+
+    /// The archive of a finding that is a newer release of a work in the
+    /// Library, checked again against the scan as it is now.
+    pub fn found_update(
+        &self,
+        session_id: &ScanSessionId,
+        key: &str,
+    ) -> Result<FoundUpdate, ScanFindingError> {
+        let list = self.list(session_id)?;
+        list.findings
+            .iter()
+            .find(|finding| finding.key == key)
+            .and_then(|finding| found_update(&list, finding))
+            .ok_or(ScanFindingError::NotAnUpdate)
+    }
+
+    /// The newest archive the scan found that is a newer release of this
+    /// work in the Library, if it found one.
+    pub fn update_for(
+        &self,
+        session_id: &ScanSessionId,
+        installation_id: &InstallationId,
+    ) -> Result<Option<FoundUpdate>, ScanFindingError> {
+        let list = self.list(session_id)?;
+        Ok(list
+            .findings
+            .iter()
+            .filter_map(|finding| found_update(&list, finding))
+            .filter(|update| &update.installed == installation_id)
+            .max_by(|left, right| left.release.day.cmp(&right.release.day)))
+    }
+
+    /// Reads the found archive as a work of its own, as adding it would:
+    /// what it holds and how it unpacks.
+    pub fn read_update(&self, update: &FoundUpdate) -> Result<Installation, ScanFindingError> {
+        let read = self
+            .installations
+            .create_or_refresh(CreateInstallationFromScanRequest {
+                session_id: update.session_id.clone(),
+                selected_result_id: update.result_id.clone(),
+            })
+            .map_err(|error| ScanFindingError::Failed(error.to_string()))?;
+        if read.detection.package_inspection.is_none() {
+            return Err(ScanFindingError::NotAnUpdate);
+        }
+        Ok(read)
     }
 
     pub fn set_ignored(
@@ -413,6 +586,62 @@ pub fn identity_for_add(
     chosen_identity(finding, item)
 }
 
+fn found_update(list: &ScanFindingList, finding: &ScanFinding) -> Option<FoundUpdate> {
+    let in_library = finding
+        .in_library
+        .as_ref()
+        .filter(|in_library| in_library.update)?;
+    Some(FoundUpdate {
+        installed: in_library.installation_id.clone(),
+        key: finding.key.clone(),
+        name: if finding.relative_path.is_empty() {
+            root_name(&list.root_path)
+        } else {
+            finding.relative_path.clone()
+        },
+        work_code: finding.work_code.clone(),
+        folder: list.root_path.clone(),
+        release: finding.release.clone()?,
+        files: finding.files.clone(),
+        session_id: list.session_id.clone(),
+        result_id: finding.result_id.clone(),
+    })
+}
+
+/// The release whose archive this is. Hashes decide when the scan took
+/// them; a name with its size stands in when it did not. Archives of two
+/// releases in one finding tell nothing.
+fn release_of(roms: &[CatalogRom], archive: &ArchiveFacts) -> Option<GameVersion> {
+    let mut found = None::<GameVersion>;
+    for rom in roms {
+        let this_archive = if archive.hashes.is_empty() {
+            archive
+                .files
+                .iter()
+                .any(|(name, size)| rom.name.eq_ignore_ascii_case(name) && rom.size == *size)
+        } else {
+            !rom.sha256.is_empty()
+                && archive
+                    .hashes
+                    .iter()
+                    .any(|hash| rom.sha256.eq_ignore_ascii_case(hash))
+        };
+        if !this_archive {
+            continue;
+        }
+        let number = rom.version.trim();
+        let release = GameVersion {
+            day: rom.update_date.trim().get(..10)?.to_owned(),
+            version: (!number.is_empty()).then(|| number.to_owned()),
+        };
+        if !release.is_sound() || found.as_ref().is_some_and(|other| other.day != release.day) {
+            return None;
+        }
+        found = Some(release);
+    }
+    found
+}
+
 fn root_name(root_path: &str) -> String {
     root_path
         .rsplit(['/', '\\'])
@@ -545,6 +774,26 @@ fn scan_findings(
                 .filter_map(|entry| result_by_entry.get(&entry.id).copied())
                 .collect::<Vec<_>>();
             let representative = representative(&group, &results, &result_by_entry)?;
+            let archive = if group.kind == ScanFindingKind::Archive {
+                ArchiveFacts {
+                    hashes: results
+                        .iter()
+                        .flat_map(|result| &result.evidence)
+                        .filter(|evidence| evidence.kind == ScanEvidenceKind::ArchiveSha256)
+                        .map(|evidence| evidence.normalized_value.clone())
+                        .collect(),
+                    files: group
+                        .files
+                        .iter()
+                        .filter_map(|entry| {
+                            let name = entry.relative_path.rsplit('/').next()?;
+                            Some((name.to_owned(), entry.size.clone()?))
+                        })
+                        .collect(),
+                }
+            } else {
+                ArchiveFacts::default()
+            };
             let mut matched = BTreeMap::<String, ScanMatchConfidence>::new();
             let mut candidates = BTreeMap::<String, ScanMatchConfidence>::new();
             for result in &results {
@@ -620,6 +869,8 @@ fn scan_findings(
                     work_code: installation
                         .effective_catalog_work_code()
                         .map(str::to_owned),
+                    installed: None,
+                    update: false,
                 })
                 .or_else(|| {
                     let code = work_code.as_deref()?.to_ascii_uppercase();
@@ -628,6 +879,8 @@ fn scan_findings(
                         installation_id: installation_id.clone(),
                         same_files: false,
                         work_code: Some(code),
+                        installed: None,
+                        update: false,
                     })
                 });
 
@@ -648,6 +901,8 @@ fn scan_findings(
                 volume_count: group.volume_count,
                 incomplete_set: group.incomplete,
                 in_library,
+                release: None,
+                archive,
                 result_id: representative.id.clone(),
                 identity_detected,
                 files: group
@@ -971,7 +1226,9 @@ pub(crate) mod tests_support {
             volume_count: 0,
             incomplete_set: None,
             in_library: None,
+            release: None,
             ignored: false,
+            archive: ArchiveFacts::default(),
             result_id: ScanResultId("result-1".to_owned()),
             identity_detected: work_code.is_some(),
             files: vec![relative_path.to_owned()],
@@ -988,10 +1245,14 @@ mod tests {
     use std::sync::Mutex;
 
     use dla_domain::{
-        CatalogWork,
+        CatalogWork, CatalogWorkDetail,
         installation::{
             InstallationDetection, InstallationOverrides, InstallationPlatform, InstallationStatus,
             LaunchActionKind, LaunchTarget,
+        },
+        package::{
+            ArchiveRetentionPolicy, PackageSourceSet, PackageSourceSetKind,
+            PreparedPackageInstallation,
         },
         scanner::{
             ScanCounters, ScanEntryPresence, ScanMatchCandidate, ScanOptions, ScanRoot, ScanSession,
@@ -999,6 +1260,7 @@ mod tests {
     };
 
     use crate::{
+        catalog::{CatalogContext, CatalogContextQuery, CatalogError, CatalogPage, CatalogQuery},
         identity::{
             ArchiveHash, CatalogArchiveIdentity, CatalogIdentityError, CatalogIdentityReader,
         },
@@ -1625,6 +1887,8 @@ mod tests {
                 installation_id: installation.id.clone(),
                 same_files: true,
                 work_code: None,
+                installed: None,
+                update: false,
             })
         );
     }
@@ -1755,6 +2019,8 @@ mod tests {
                 installation_id: InstallationId("installation-elsewhere".to_owned()),
                 same_files: false,
                 work_code: Some("RJ01000002".to_owned()),
+                installed: None,
+                update: false,
             })
         );
     }
@@ -1778,6 +2044,234 @@ mod tests {
         assert!(finding(&list, "KUNOICHI RED").ignored);
         assert!(!finding(&list, "kanojo").ignored);
         assert_eq!(fixture.ignored.keys.lock().expect("keys").len(), 1);
+    }
+
+    /// The catalog's releases of RJ01000001.
+    struct Releases(Vec<CatalogRom>);
+
+    impl CatalogReader for Releases {
+        fn browse(&self, _: &CatalogQuery) -> Result<CatalogPage, CatalogError> {
+            unimplemented!()
+        }
+        fn context(&self, _: &CatalogContextQuery) -> Result<CatalogContext, CatalogError> {
+            unimplemented!()
+        }
+        fn read(&self, code: &str) -> Result<Option<CatalogWorkDetail>, CatalogError> {
+            Ok((code == "RJ01000001").then(|| CatalogWorkDetail {
+                work: work(code),
+                sample_image_urls: Vec::new(),
+                file_formats: Vec::new(),
+                supported_languages: Vec::new(),
+                miscellanies: Vec::new(),
+                roms: self.0.clone(),
+                related_works: Vec::new(),
+                rating: None,
+                descriptions: Default::default(),
+            }))
+        }
+        fn read_rom_contents(
+            &self,
+            _: &str,
+            _: usize,
+        ) -> Result<Option<dla_domain::CatalogRomContents>, CatalogError> {
+            unimplemented!()
+        }
+    }
+
+    struct Unpacked(Vec<PreparedPackageInstallation>);
+
+    impl PackagePreparationStore for Unpacked {
+        fn read_prepared_package(
+            &self,
+            installation_id: &InstallationId,
+        ) -> Result<Option<PreparedPackageInstallation>, PackagePreparationError> {
+            Ok(self
+                .0
+                .iter()
+                .find(|prepared| &prepared.installation_id == installation_id)
+                .cloned())
+        }
+        fn save_prepared_package(
+            &self,
+            _: &PreparedPackageInstallation,
+        ) -> Result<(), PackagePreparationError> {
+            unimplemented!()
+        }
+    }
+
+    fn release(name: &str, day: &str, version: &str) -> CatalogRom {
+        CatalogRom {
+            name: name.to_owned(),
+            size: "100".to_owned(),
+            crc: String::new(),
+            md5: String::new(),
+            sha1: String::new(),
+            sha256: String::new(),
+            file_count: None,
+            update_date: day.to_owned(),
+            version: version.to_owned(),
+        }
+    }
+
+    fn version(day: &str, number: &str) -> GameVersion {
+        GameVersion {
+            day: day.to_owned(),
+            version: Some(number.to_owned()),
+        }
+    }
+
+    /// A Library with RJ01000001 unpacked as its release of 2026-01-10, and
+    /// a scan of a folder that holds that archive, a newer one and one the
+    /// catalog does not list.
+    fn versions_fixture() -> Fixture {
+        let mut fixture = fixture(snapshot(&[
+            matched("first.zip", "RJ01000001", ScanMatchConfidence::Exact),
+            matched("second.zip", "RJ01000001", ScanMatchConfidence::Exact),
+            matched("unlisted.zip", "RJ01000001", ScanMatchConfidence::Exact),
+            matched("other.zip", "RJ01000002", ScanMatchConfidence::Exact),
+        ]));
+        let installed = InstallationId("installation-installed".to_owned());
+        fixture
+            .store
+            .create(&Installation {
+                id: installed.clone(),
+                scan_root_id: None,
+                root_path: "/elsewhere".to_owned(),
+                platform: InstallationPlatform::Linux,
+                status: InstallationStatus::Ready,
+                detection: InstallationDetection {
+                    source_scan_session_id: None,
+                    catalog_identity: None,
+                    suggested_status: InstallationStatus::Ready,
+                    content_items: Vec::new(),
+                    launch_candidates: Vec::new(),
+                    package_inspection: None,
+                },
+                overrides: InstallationOverrides {
+                    catalog_identity: Some(ManualCatalogIdentity::CatalogWork {
+                        work_code: "RJ01000001".to_owned(),
+                    }),
+                    reviewed_at: Some("2026-10-01T00:00:00Z".to_owned()),
+                    ..InstallationOverrides::default()
+                },
+                discovered_at: "2026-10-01T00:00:00Z".to_owned(),
+                updated_at: "2026-10-01T00:00:00Z".to_owned(),
+            })
+            .expect("installed work");
+        fixture.service = fixture.service.with_versions(
+            Arc::new(Releases(vec![
+                release("first.zip", "2026-01-10", "1.0"),
+                release("second.zip", "2026-02-20", "1.1"),
+            ])),
+            Arc::new(Unpacked(vec![PreparedPackageInstallation {
+                installation_id: installed,
+                destination_root: "/library/RJ01000001".to_owned(),
+                content_root: None,
+                preferred_action: None,
+                source_set: PackageSourceSet {
+                    kind: PackageSourceSetKind::SingleArchive,
+                    volumes: Vec::new(),
+                },
+                archive_retention: ArchiveRetentionPolicy::Keep,
+                sources_deleted: false,
+                source_cleanup_error: None,
+                installed_file_count: 1,
+                installed_bytes: 1,
+                prepared_at: "2026-10-01T00:00:00Z".to_owned(),
+                version: Some(version("2026-01-10", "1.0")),
+            }])),
+        );
+        fixture
+    }
+
+    #[test]
+    fn an_archive_says_its_release_and_whether_it_is_newer_than_the_one_unpacked() {
+        let fixture = versions_fixture();
+        let list = fixture.service.list(&session()).expect("findings");
+
+        let first = finding(&list, "first.zip");
+        assert_eq!(first.release, Some(version("2026-01-10", "1.0")));
+        let in_library = first.in_library.as_ref().expect("in the Library");
+        assert_eq!(in_library.installed, Some(version("2026-01-10", "1.0")));
+        assert!(!in_library.update);
+
+        let second = finding(&list, "second.zip");
+        assert_eq!(second.release, Some(version("2026-02-20", "1.1")));
+        let in_library = second.in_library.as_ref().expect("in the Library");
+        assert!(!in_library.same_files);
+        assert!(in_library.update);
+
+        let unlisted = finding(&list, "unlisted.zip");
+        assert_eq!(unlisted.release, None);
+        assert!(!unlisted.in_library.as_ref().expect("in the Library").update);
+
+        assert_eq!(finding(&list, "other.zip").release, None);
+    }
+
+    #[test]
+    fn only_a_newer_archive_of_an_unpacked_work_is_an_update() {
+        let fixture = versions_fixture();
+        let list = fixture.service.list(&session()).expect("findings");
+        let key = |path: &str| finding(&list, path).key.clone();
+
+        let update = fixture
+            .service
+            .found_update(&session(), &key("second.zip"))
+            .expect("an update");
+        assert_eq!(
+            update.installed,
+            InstallationId("installation-installed".to_owned())
+        );
+        assert_eq!(update.name, "second.zip");
+        assert_eq!(update.work_code.as_deref(), Some("RJ01000001"));
+        assert_eq!(update.release, version("2026-02-20", "1.1"));
+        assert_eq!(update.files, ["second.zip"]);
+
+        let installed = InstallationId("installation-installed".to_owned());
+        let found = fixture
+            .service
+            .update_for(&session(), &installed)
+            .expect("looked")
+            .expect("the newer archive");
+        assert_eq!(found.key, key("second.zip"));
+        assert!(
+            fixture
+                .service
+                .update_for(&session(), &InstallationId("installation-other".to_owned()))
+                .expect("looked")
+                .is_none()
+        );
+
+        for path in ["first.zip", "unlisted.zip", "other.zip"] {
+            assert!(matches!(
+                fixture.service.found_update(&session(), &key(path)),
+                Err(ScanFindingError::NotAnUpdate)
+            ));
+        }
+    }
+
+    #[test]
+    fn hashes_decide_the_release_when_the_scan_took_them() {
+        let mut same_name = release("game.zip", "2026-02-20", "1.1");
+        same_name.sha256 = "b".repeat(64);
+        let mut by_hash = release("game.zip", "2026-01-10", "1.0");
+        by_hash.sha256 = "a".repeat(64);
+        let roms = [same_name, by_hash];
+
+        let hashed = ArchiveFacts {
+            hashes: vec!["A".repeat(64)],
+            files: vec![("renamed.zip".to_owned(), "7".to_owned())],
+        };
+        assert_eq!(
+            release_of(&roms, &hashed),
+            Some(version("2026-01-10", "1.0"))
+        );
+
+        let named = ArchiveFacts {
+            hashes: Vec::new(),
+            files: vec![("game.zip".to_owned(), "100".to_owned())],
+        };
+        assert_eq!(release_of(&roms, &named), None, "two releases fit");
     }
 
     fn work(code: &str) -> CatalogWork {

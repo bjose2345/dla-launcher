@@ -9,7 +9,13 @@ import { GalleryLayoutToggle, useGalleryLayout, WorkGallery } from "./WorkGaller
 import { RelatedWorks } from "./RelatedWorks";
 import { catalogKeys } from "./catalogQueryKeys";
 import { localizedName } from "./localizedNames";
-import type { CatalogDetailGateway, CatalogFacetGroup, CatalogWorkDetail } from "./types";
+import type {
+  CatalogDetailGateway,
+  CatalogFacetGroup,
+  CatalogRom,
+  CatalogWorkDetail,
+  CatalogWorkUpdate,
+} from "./types";
 import { WorkAgeBadge } from "./WorkAgeBadge";
 import { WorkFilesInfo } from "./WorkFilesInfo";
 import { WorkDescription } from "./WorkDescription";
@@ -33,10 +39,13 @@ import { playTimeLabel } from "../library/LibraryPlayTime";
 import { lastPlayedDay } from "../library/libraryHome";
 import { isMediaLaunchAction, mediaActionMessageKey } from "../library/mediaSession";
 import { useMediaPlayback } from "../library/MediaPlaybackProvider";
+import { MissingRuntimeNotice } from "../library/MissingRuntimeNotice";
 import type { LaunchActivity, LibraryGateway, WorkPreference } from "../library/types";
 import { launchActivityIsActive } from "../library/types";
 import { launchPollInterval } from "../library/ActiveLaunchPill";
 import type { DeliveryGateway } from "../delivery/types";
+import type { ScanInstallGateway } from "../scanner/types";
+import { GameUpdateNotice } from "../delivery/GameUpdateNotice";
 import { WorkInstall } from "../delivery/WorkInstall";
 
 interface WorkDetailPageProps {
@@ -52,6 +61,10 @@ interface WorkDetailPageProps {
   onInstallAndroidApp?: (workCode: string) => void;
   /** Install from DLA, where the platform offers it. */
   deliveryGateway?: DeliveryGateway;
+  /** Updates an installed game from an archive on this computer. */
+  installs?: ScanInstallGateway;
+  /** Opens the scan of the user's folder, to look for a game's newer archive. */
+  onFindUpdateOnThisPc?: () => void;
   onOpenExternal: (url: string) => Promise<void>;
 }
 
@@ -67,6 +80,8 @@ export function WorkDetailPage({
   onOpenMedia,
   onInstallAndroidApp,
   deliveryGateway,
+  installs,
+  onFindUpdateOnThisPc,
   onOpenExternal,
 }: WorkDetailPageProps) {
   const { t } = usePresentation();
@@ -103,6 +118,8 @@ export function WorkDetailPage({
       onOpenMedia={onOpenMedia}
       onInstallAndroidApp={onInstallAndroidApp}
       deliveryGateway={deliveryGateway}
+      installs={installs}
+      onFindUpdateOnThisPc={onFindUpdateOnThisPc}
       onOpenExternal={onOpenExternal}
     />
   );
@@ -120,6 +137,8 @@ function WorkDetail({
   onOpenMedia,
   onInstallAndroidApp,
   deliveryGateway,
+  installs,
+  onFindUpdateOnThisPc,
   onOpenExternal,
 }: {
   work: CatalogWorkDetail;
@@ -133,6 +152,8 @@ function WorkDetail({
   onOpenMedia: (installationId: string) => void;
   onInstallAndroidApp?: (workCode: string) => void;
   deliveryGateway?: DeliveryGateway;
+  installs?: ScanInstallGateway;
+  onFindUpdateOnThisPc?: () => void;
   onOpenExternal: (url: string) => Promise<void>;
 }) {
   const { locale, theme, t } = usePresentation();
@@ -339,8 +360,13 @@ function WorkDetail({
               ) : null}
               <WorkLocalActionButton
                 workCode={work.code}
+                workTitle={work.titleEnglish || work.title}
+                latestUpdate={work.latestUpdate}
+                updateBytes={newestReleaseBytes(work.roms, work.latestUpdate)}
                 gateway={libraryGateway}
                 deliveryGateway={deliveryGateway}
+                installs={installs}
+                onFindUpdateOnThisPc={onFindUpdateOnThisPc}
                 onOpenScanner={onOpenScanner}
                 onOpenInstallation={onOpenInstallation}
                 onOpenMedia={onOpenMedia}
@@ -511,18 +537,30 @@ export function WorkLibraryRow({
 /** Play, read, install or review: what the Library can do for a work, found by its code or its Library entry. */
 export function WorkLocalActionButton({
   workCode,
+  workTitle,
   installationId: libraryEntry,
+  latestUpdate,
+  updateBytes,
   gateway,
   deliveryGateway,
+  installs,
+  onFindUpdateOnThisPc,
   onOpenScanner,
   onOpenInstallation,
   onOpenMedia,
   onOpenExternal,
 }: {
   workCode?: string;
+  /** The work's title, for the window that asks before an update. */
+  workTitle?: string;
   installationId?: string;
+  /** The catalog's newest release of the work, to offer an update of an installed game. */
+  latestUpdate?: CatalogWorkUpdate | null;
+  updateBytes?: number | null;
   gateway: LibraryGateway;
   deliveryGateway?: DeliveryGateway;
+  installs?: ScanInstallGateway;
+  onFindUpdateOnThisPc?: () => void;
   onOpenScanner: () => void;
   onOpenInstallation: (installationId: string, intent: "install" | "review") => void;
   onOpenMedia: (installationId: string) => void;
@@ -643,8 +681,34 @@ export function WorkLocalActionButton({
       {launchError && (
         <p className="work-launch-feedback is-error" role="alert">{launchError}</p>
       )}
+      {installationId ? <MissingRuntimeNotice installationId={installationId} gateway={gateway} /> : null}
+      {installationId && workCode ? (
+        <GameUpdateNotice
+          installationId={installationId}
+          workCode={workCode}
+          workTitle={workTitle}
+          latest={latestUpdate}
+          downloadBytes={updateBytes}
+          gateway={gateway}
+          deliveryGateway={deliveryGateway}
+          installs={installs}
+          onFindOnThisPc={onFindUpdateOnThisPc ?? onOpenScanner}
+          onOpenExternal={onOpenExternal}
+        />
+      ) : null}
     </>
   );
+}
+
+/** The size of the archives of the catalog's newest release, when every one has a size. */
+function newestReleaseBytes(roms: CatalogRom[], latest: CatalogWorkUpdate | null | undefined): number | null {
+  if (!latest) return null;
+  const sizes = roms
+    .filter((rom) => rom.updateDate.slice(0, 10) === latest.date.slice(0, 10))
+    .map((rom) => Number(rom.size));
+  return sizes.length > 0 && sizes.every((size) => Number.isFinite(size) && size > 0)
+    ? sizes.reduce((total, size) => total + size, 0)
+    : null;
 }
 
 const METADATA_VISIBLE = 6;

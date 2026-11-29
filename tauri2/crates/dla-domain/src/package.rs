@@ -129,6 +129,63 @@ pub struct CatalogPackageRelease {
     pub update_date: String,
 }
 
+impl CatalogPackageRelease {
+    /// The version this release is, when its day reads as one.
+    pub fn game_version(&self) -> Option<GameVersion> {
+        let day = self.update_date.trim().get(..10)?;
+        let number = self.version.trim();
+        let version = GameVersion {
+            day: day.to_owned(),
+            version: (!number.is_empty()).then(|| number.to_owned()),
+        };
+        version.is_sound().then_some(version)
+    }
+}
+
+/// The folder of the version a game had before an update, kept until the
+/// player deletes it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OldVersion {
+    pub installation_id: crate::installation::InstallationId,
+    pub folder: String,
+    pub version: Option<GameVersion>,
+    pub bytes: u64,
+    pub kept_at: String,
+}
+
+/// A version of a game: the day that release came out, which every release
+/// has, and the number its maker gave it, which many have not.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GameVersion {
+    /// `YYYY-MM-DD`.
+    pub day: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+impl GameVersion {
+    pub fn is_sound(&self) -> bool {
+        let day = self.day.as_bytes();
+        let dated = day.len() == 10
+            && day.iter().enumerate().all(|(index, byte)| match index {
+                4 | 7 => *byte == b'-',
+                _ => byte.is_ascii_digit(),
+            });
+        let numbered = self
+            .version
+            .as_ref()
+            .is_none_or(|version| !version.trim().is_empty());
+        dated && numbered
+    }
+
+    /// The number when the maker gave one, else the day.
+    pub fn label(&self) -> &str {
+        self.version.as_deref().unwrap_or(&self.day)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackageLaunchCandidate {
@@ -232,4 +289,44 @@ pub struct PreparedPackageInstallation {
     pub installed_file_count: u64,
     pub installed_bytes: u64,
     pub prepared_at: String,
+    /// The release unpacked, when the package said which. Kept with the
+    /// unpacked files: a later scan of the folder the work was added from
+    /// reads the archive lying there, which may be an older release.
+    #[serde(default)]
+    pub version: Option<GameVersion>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(update_date: &str, version: &str) -> CatalogPackageRelease {
+        CatalogPackageRelease {
+            rom_position: 0,
+            rom_count: 1,
+            name: "RJ01641149 (2026-11-12).zip".to_owned(),
+            version: version.to_owned(),
+            update_date: update_date.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_release_is_a_version_by_its_day_with_the_makers_number_when_there_is_one() {
+        let numbered = release("2026-11-12", "1.11").game_version().unwrap();
+        assert_eq!(
+            (numbered.day.as_str(), numbered.label()),
+            ("2026-11-12", "1.11")
+        );
+
+        let dated = release("2026-11-12T00:00:00Z", " ").game_version().unwrap();
+        assert_eq!(dated.version, None);
+        assert_eq!(dated.label(), "2026-11-12");
+        assert_eq!(
+            serde_json::to_value(&dated).unwrap(),
+            serde_json::json!({ "day": "2026-11-12" })
+        );
+
+        assert_eq!(release("", "1.0").game_version(), None);
+        assert_eq!(release("12 Nov 2026", "1.0").game_version(), None);
+    }
 }

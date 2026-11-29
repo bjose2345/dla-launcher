@@ -776,6 +776,32 @@ impl GameTranslationService {
         })
     }
 
+    /// After something else changed the game's folder (the cheat script's
+    /// entry in a plugin list the translation plugins are in too): records
+    /// the launcher's files as they are now. Does nothing for a game that
+    /// is not translated.
+    pub fn refresh_files(
+        &self,
+        installation_id: &InstallationId,
+    ) -> Result<(), GameTranslationError> {
+        let Some(mut translation) = self.store.read_game_translation(installation_id)? else {
+            return Ok(());
+        };
+        let (_, root) = self.installation(installation_id)?;
+        let detection = GameEngineDetection {
+            engine: translation.engine,
+            root: translation.game_folder.clone(),
+        };
+        let changes = self
+            .folder
+            .install(&root, &detection, &translation.changes)?;
+        if changes != translation.changes {
+            translation.changes = changes;
+            self.store.save_game_translation(&translation)?;
+        }
+        Ok(())
+    }
+
     fn prepare_game(
         &self,
         installation_id: &InstallationId,

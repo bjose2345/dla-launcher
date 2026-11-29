@@ -35,6 +35,46 @@ use crate::{
 /// The launcher's own script section in a game's scripts.
 pub const OUR_SECTION: i64 = 77_000_001;
 const SECTION_TITLE: &str = "DLA Translation";
+const CHEATS_SECTION: i64 = 77_000_010;
+const CHEATS_TITLE: &str = "DLA Cheats";
+/// One cheat script serves the three generations.
+pub(crate) const CHEATS_SCRIPT: &str = include_str!("../plugins/rpg-maker-rgss/DLA_Cheats.rb");
+
+/// The script sections the launcher adds to a game's scripts. Translation
+/// and cheats each add and remove only their own, and a game may hold
+/// both.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OurSection {
+    Translation,
+    Cheats,
+}
+
+impl OurSection {
+    /// In the order they go into the scripts: the translation's must be
+    /// first, the cheats' may be anywhere.
+    const ALL: [Self; 2] = [Self::Translation, Self::Cheats];
+
+    fn id(self) -> i64 {
+        match self {
+            Self::Translation => OUR_SECTION,
+            Self::Cheats => CHEATS_SECTION,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Translation => SECTION_TITLE,
+            Self::Cheats => CHEATS_TITLE,
+        }
+    }
+
+    fn script(self, generation: Generation) -> &'static str {
+        match self {
+            Self::Translation => generation.script(),
+            Self::Cheats => CHEATS_SCRIPT,
+        }
+    }
+}
 pub const PLACE: &str = "place.txt";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -368,44 +408,131 @@ pub fn install(
                 .ok_or_else(|| {
                     GameTranslationError::folder("the archive's name is not readable")
                 })?;
-            let patch = patch_archive(&path, generation).map_err(|error| {
-                GameTranslationError::folder(format!("{name} could not be changed: {error}"))
-            })?;
             Ok(GameFileChange {
                 path: relative(name)?,
-                kind: GameFileChangeKind::Patched {
-                    at: patch.fields_at,
-                    original: patch.original_fields,
-                    original_bytes: patch.original_bytes,
-                    written_sha256: patch.written_sha256,
-                    written_bytes: patch.written_bytes,
-                },
+                kind: patched(&path, generation, OurSection::Translation)?,
             })
         }
         None => replace_scripts_file(game, generation, relative, previous),
     }
 }
 
-fn patch_archive(path: &Path, generation: Generation) -> io::Result<Patch> {
+fn patched(
+    archive: &Path,
+    generation: Generation,
+    section: OurSection,
+) -> Result<GameFileChangeKind, GameTranslationError> {
+    let name = archive
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("the archive");
+    let patch = patch_archive(archive, generation, section, true)
+        .map_err(|error| {
+            GameTranslationError::folder(format!("{name} could not be changed: {error}"))
+        })?
+        .ok_or_else(|| GameTranslationError::folder(format!("{name} was not changed")))?;
+    Ok(GameFileChangeKind::Patched {
+        at: patch.fields_at,
+        original: patch.original_fields,
+        original_bytes: patch.original_bytes,
+        written_sha256: patch.written_sha256,
+        written_bytes: patch.written_bytes,
+    })
+}
+
+/// Puts the launcher's cheat script among the scripts of a game that keeps
+/// them in an archive, and answers with the archive's name and how it is
+/// changed now. A game with its scripts in a loose file is not offered
+/// cheats: its original could not be kept apart from the translation's.
+pub fn install_cheats(
+    game: &Path,
+    generation: Generation,
+) -> Result<(String, GameFileChangeKind), GameTranslationError> {
+    let path = archive_in(game, generation)
+        .map_err(GameTranslationError::folder)?
+        .ok_or_else(|| GameTranslationError::folder("the game keeps its scripts in no archive"))?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| GameTranslationError::folder("the archive's name is not readable"))?
+        .to_owned();
+    Ok((name, patched(&path, generation, OurSection::Cheats)?))
+}
+
+/// What names the patch that holds these sections. With the translation's
+/// alone it is that script's own fingerprint, as before cheats existed.
+fn patch_fingerprint(generation: Generation, sections: &[OurSection]) -> [u8; 32] {
+    if sections == [OurSection::Translation] {
+        return generation.fingerprint();
+    }
+    let mut digest = Sha256::new();
+    for section in sections {
+        digest.update(section.id().to_le_bytes());
+        digest.update(Sha256::digest(section.script(generation).as_bytes()));
+    }
+    digest.finalize().into()
+}
+
+fn archive_scripts(path: &Path, generation: Generation) -> io::Result<Vec<u8>> {
+    let scripts_name = generation.scripts();
+    ArchiveFile::open(path, generation.archive_format())?
+        .read(path, &scripts_name)?
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("the archive has no {}", scripts_name.replace('/', "\\")),
+            )
+        })
+}
+
+/// The launcher's sections an archive's scripts hold now.
+pub fn sections_in_archive(path: &Path, generation: Generation) -> io::Result<Vec<OurSection>> {
     let format = generation.archive_format();
-    let fingerprint = generation.fingerprint();
-    if let Some(patch) = format.find_patch(path)? {
-        if patch.fingerprint == fingerprint && format.patch_in_use(path, &patch)? {
-            return Ok(patch);
+    match format.find_patch(path)? {
+        Some(patch) if format.patch_in_use(path, &patch)? => {
+            our_sections(&archive_scripts(path, generation)?)
         }
-        // An older script, or a patch left halfway.
+        // No patch, or one left halfway that the engine does not read.
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// Adds `section` to the archive's scripts, or takes it out, leaving the
+/// launcher's other section as it is. `None` when no section is left and
+/// the archive is the game's own again.
+fn patch_archive(
+    path: &Path,
+    generation: Generation,
+    section: OurSection,
+    wanted: bool,
+) -> io::Result<Option<Patch>> {
+    let format = generation.archive_format();
+    let present = sections_in_archive(path, generation)?;
+    let sections = OurSection::ALL
+        .into_iter()
+        .filter(|other| match *other == section {
+            true => wanted,
+            false => present.contains(other),
+        })
+        .collect::<Vec<_>>();
+    let fingerprint = patch_fingerprint(generation, &sections);
+    if let Some(patch) = format.find_patch(path)? {
+        if !sections.is_empty()
+            && patch.fingerprint == fingerprint
+            && format.patch_in_use(path, &patch)?
+        {
+            return Ok(Some(patch));
+        }
+        // Other sections, an older script, or a patch left halfway.
         format.remove_patch(path)?;
     }
-    let scripts_name = generation.scripts();
-    let archive = ArchiveFile::open(path, format)?;
-    let original = archive.read(path, &scripts_name)?.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("the archive has no {}", scripts_name.replace('/', "\\")),
-        )
-    })?;
-    let scripts = with_our_section(&original, generation)?;
-    format.add_patch(path, &scripts_name, &scripts, fingerprint)
+    if sections.is_empty() {
+        return Ok(None);
+    }
+    let scripts = with_our_sections(&archive_scripts(path, generation)?, generation, &sections)?;
+    format
+        .add_patch(path, &generation.scripts(), &scripts, fingerprint)
+        .map(Some)
 }
 
 fn replace_scripts_file(
@@ -441,33 +568,80 @@ fn replace_scripts_file(
     })
 }
 
-/// Removes the launcher's patch from an archive of either format. Returns
-/// whether there was one.
-pub fn remove_archive_patch(path: &Path) -> io::Result<bool> {
-    ArchiveFormat::of_file(path)?.remove_patch(path)
+/// Takes one of the launcher's sections out of an archive of either
+/// format; the other stays. Returns whether the archive held it.
+pub fn remove_from_archive(path: &Path, section: OurSection) -> io::Result<bool> {
+    let generation = match ArchiveFormat::of_file(path)? {
+        ArchiveFormat::Rgss3a => Generation::VxAce,
+        ArchiveFormat::Rgssad => {
+            let vx = path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("rgss2a"));
+            if vx { Generation::Vx } else { Generation::Xp }
+        }
+    };
+    let held = sections_in_archive(path, generation)?.contains(&section);
+    // Also clears a patch left halfway, which holds nothing the engine reads.
+    let patched = generation.archive_format().find_patch(path)?.is_some();
+    if held || patched {
+        patch_archive(path, generation, section, false)?;
+    }
+    Ok(held)
 }
 
-/// The game's script sections with the launcher's first; an earlier copy of
-/// the launcher's is dropped.
+/// The launcher's sections among a scripts file's.
+fn our_sections(scripts: &[u8]) -> io::Result<Vec<OurSection>> {
+    let sections = ruby_marshal::read(scripts)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+    let ids = sections
+        .items()
+        .iter()
+        .filter_map(|section| section.items().first().and_then(Value::as_integer))
+        .collect::<Vec<_>>();
+    Ok(OurSection::ALL
+        .into_iter()
+        .filter(|section| ids.contains(&section.id()))
+        .collect())
+}
+
+/// The game's script sections with the translation's first; an earlier copy
+/// of it is dropped.
 pub fn with_our_section(original: &[u8], generation: Generation) -> io::Result<Vec<u8>> {
+    with_our_sections(original, generation, &[OurSection::Translation])
+}
+
+/// The game's script sections with the launcher's `wanted` ones before
+/// them; earlier copies of any of the launcher's are dropped.
+fn with_our_sections(
+    original: &[u8],
+    generation: Generation,
+    wanted: &[OurSection],
+) -> io::Result<Vec<u8>> {
     let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidData, message.to_owned());
     let strings = generation.strings();
     let sections = ruby_marshal::read(original).map_err(|error| invalid(&error.to_string()))?;
     let sections = sections
         .items()
         .iter()
-        .filter(|section| section.items().first().and_then(Value::as_integer) != Some(OUR_SECTION))
+        .filter(|section| {
+            let id = section.items().first().and_then(Value::as_integer);
+            !OurSection::ALL.iter().any(|ours| id == Some(ours.id()))
+        })
         .collect::<Vec<_>>();
-    let mut code = ZlibEncoder::new(Vec::new(), Compression::default());
-    code.write_all(generation.script().as_bytes())?;
-    let code = code.finish()?;
 
     let mut writer = Writer::new();
-    writer.array(sections.len() + 1);
-    writer.array(3);
-    writer.integer(OUR_SECTION);
-    writer.string(SECTION_TITLE, strings);
-    writer.binary(&code);
+    writer.array(sections.len() + wanted.len());
+    for ours in OurSection::ALL
+        .into_iter()
+        .filter(|ours| wanted.contains(ours))
+    {
+        let mut code = ZlibEncoder::new(Vec::new(), Compression::default());
+        code.write_all(ours.script(generation).as_bytes())?;
+        writer.array(3);
+        writer.integer(ours.id());
+        writer.string(ours.title(), strings);
+        writer.binary(&code.finish()?);
+    }
     for section in sections {
         let parts = section.items();
         let (Some(id), Some(title), Some(code)) = (
@@ -930,9 +1104,113 @@ mod tests {
                 Some(OUR_SECTION)
             );
             assert_eq!(install(game, generation, relative, &[]).unwrap(), change);
-            assert!(remove_archive_patch(&path).unwrap());
+            assert!(remove_from_archive(&path, OurSection::Translation).unwrap());
             assert_eq!(fs::read(&path).unwrap(), archive);
-            assert!(!remove_archive_patch(&path).unwrap());
+            assert!(!remove_from_archive(&path, OurSection::Translation).unwrap());
         }
+    }
+
+    fn section_ids(game: &Path, generation: Generation) -> Vec<i64> {
+        GameData::find(game, generation)
+            .unwrap()
+            .load(&generation.scripts())
+            .unwrap()
+            .items()
+            .iter()
+            .map(|section| section.items()[0].as_integer().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn translation_and_cheats_each_add_and_remove_only_their_own_section() {
+        for (generation, archive) in [
+            (
+                Generation::Xp,
+                rgssad::build(&[(
+                    "Data\\Scripts.rxdata",
+                    &scripts_file(&SECTIONS, Strings::Plain)[..],
+                )]),
+            ),
+            (
+                Generation::Vx,
+                rgssad::build(&[(
+                    "Data\\Scripts.rvdata",
+                    &scripts_file(&SECTIONS, Strings::Plain)[..],
+                )]),
+            ),
+            (
+                Generation::VxAce,
+                rgss3a::build(&[(
+                    "Data\\Scripts.rvdata2",
+                    &scripts_file(&SECTIONS, Strings::Tagged)[..],
+                )]),
+            ),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let game = directory.path();
+            let path = game.join(format!("Game.{}", generation.archive_extension()));
+            fs::write(&path, &archive).unwrap();
+            let relative =
+                |path: &str| RelativePath::parse(path).map_err(GameTranslationError::folder);
+            let own = [12_345, 67_890];
+
+            // Cheats alone, twice the same.
+            let (name, cheats) = install_cheats(game, generation).unwrap();
+            assert_eq!(name, path.file_name().unwrap().to_str().unwrap());
+            assert!(matches!(cheats, GameFileChangeKind::Patched { .. }));
+            assert_eq!(
+                section_ids(game, generation),
+                [&[CHEATS_SECTION][..], &own].concat()
+            );
+            assert_eq!(install_cheats(game, generation).unwrap().1, cheats);
+            assert_eq!(
+                sections_in_archive(&path, generation).unwrap(),
+                [OurSection::Cheats]
+            );
+
+            // The translation joins it and goes first.
+            let translation = install(game, generation, relative, &[]).unwrap();
+            assert_eq!(
+                section_ids(game, generation),
+                [&[OUR_SECTION, CHEATS_SECTION][..], &own].concat()
+            );
+            assert_ne!(translation.kind, cheats);
+            // Each sees the archive as the other left it.
+            assert_eq!(
+                install_cheats(game, generation).unwrap().1,
+                translation.kind
+            );
+
+            // The translation leaves, the cheats stay.
+            assert!(remove_from_archive(&path, OurSection::Translation).unwrap());
+            assert_eq!(
+                section_ids(game, generation),
+                [&[CHEATS_SECTION][..], &own].concat()
+            );
+            assert_eq!(install_cheats(game, generation).unwrap().1, cheats);
+
+            // And the other way round.
+            install(game, generation, relative, &[]).unwrap();
+            assert!(remove_from_archive(&path, OurSection::Cheats).unwrap());
+            assert_eq!(
+                section_ids(game, generation),
+                [&[OUR_SECTION][..], &own].concat()
+            );
+            assert!(!remove_from_archive(&path, OurSection::Cheats).unwrap());
+            assert!(remove_from_archive(&path, OurSection::Translation).unwrap());
+            assert_eq!(fs::read(&path).unwrap(), archive);
+        }
+    }
+
+    #[test]
+    fn cheats_are_not_put_into_a_loose_scripts_file() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::create_dir_all(directory.path().join("Data")).unwrap();
+        fs::write(
+            directory.path().join("Data/Scripts.rvdata2"),
+            scripts_file(&SECTIONS, Strings::Tagged),
+        )
+        .unwrap();
+        assert!(install_cheats(directory.path(), Generation::VxAce).is_err());
     }
 }

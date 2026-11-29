@@ -1,3 +1,5 @@
+import type { GameVersion } from "../library/types";
+
 export type ScanStatus =
   | "queued"
   | "running"
@@ -115,7 +117,17 @@ export interface ScanFinding {
   /** Why an archive set is incomplete: parts no file holds, and files to rename so 7-Zip finds them. */
   incompleteSet: { missingParts: number[]; renames: Array<{ from: string; to: string }> } | null;
   /** The Library entry for this work, and the catalog work it is matched to now. */
-  inLibrary: { installationId: string; sameFiles: boolean; workCode: string | null } | null;
+  inLibrary: {
+    installationId: string;
+    sameFiles: boolean;
+    workCode: string | null;
+    /** The version the Library entry has, when the launcher knows it. */
+    installed?: GameVersion | null;
+    /** This archive holds a newer release of the unpacked work, which it can be updated to. */
+    update?: boolean;
+  } | null;
+  /** The release an archive holds, when the catalog knows the archive. */
+  release?: GameVersion | null;
   ignored: boolean;
 }
 
@@ -200,6 +212,21 @@ export interface ScanInstallGateway {
   selectInstallFolder(): Promise<ScanInstallView | null>;
   installArchive(installationId: string, takenFolder?: TakenFolderChoice): Promise<ScanInstallView>;
   cancelInstall(installationId: string): Promise<ScanInstallView>;
+  /** Updates an installed work from a found archive that holds a newer release of it. */
+  updateFromFinding?(sessionId: string, key: string, keepOld: boolean): Promise<ScanInstallView>;
+  /** The newer release of an installed work that the last scan found as an archive, if its files are still there. */
+  findUpdateOnThisPc?(installationId: string): Promise<UpdateOnThisPc | null>;
+}
+
+/** An archive on this computer that holds a newer release of an installed work. */
+export interface UpdateOnThisPc {
+  sessionId: string;
+  key: string;
+  /** The archive's path below the scanned folder. */
+  name: string;
+  /** The scanned folder. */
+  folder: string;
+  release: GameVersion;
 }
 
 export interface ScanIssue {

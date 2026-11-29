@@ -28,9 +28,9 @@ use dla_delivery::{DeliveryClient, Dial};
 use dla_domain::{
     delivery::{
         DeliveryArchive, DeliveryJob, DeliveryJobId, DeliveryPhase, DeliveryProblem,
-        DeliveryProgress,
+        DeliveryProgress, GameUpdateRequest,
     },
-    installation::InstallationStatus,
+    installation::{InstallationId, InstallationStatus},
     package::{ArchiveRetentionPolicy, PackagePreparationStage},
     scanner::ScanMatchOutcome,
 };
@@ -41,7 +41,9 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::{
-    delivery_access::EmbeddedAccess, package_preparation::PackagePreparationController,
+    delivery_access::EmbeddedAccess,
+    game_update::{GameUpdates, NewRelease, NotRead, Updated},
+    package_preparation::PackagePreparationController,
     scanner::ScanController,
 };
 
@@ -221,6 +223,8 @@ pub struct DeliveryController {
     running: Mutex<Option<(DeliveryJobId, Arc<JobControl>)>>,
     worker: AtomicBool,
     revision: AtomicU64,
+    records: Option<Arc<dyn dla_application::installation::InstallationStore>>,
+    prepared: Option<Arc<dyn dla_application::package_preparation::PackagePreparationStore>>,
 }
 
 fn platform() -> &'static str {
@@ -277,7 +281,69 @@ impl DeliveryController {
             running: Mutex::new(None),
             worker: AtomicBool::new(false),
             revision: AtomicU64::new(0),
+            records: None,
+            prepared: None,
         }
+    }
+
+    /// Lets the controller read the installed works, to update them.
+    pub fn with_installations(
+        mut self,
+        records: Arc<dyn dla_application::installation::InstallationStore>,
+        prepared: Arc<dyn dla_application::package_preparation::PackagePreparationStore>,
+    ) -> Self {
+        self.records = Some(records);
+        self.prepared = Some(prepared);
+        self
+    }
+
+    /// Brings an installed work to the newest release the Archive has. The
+    /// work must be unpacked into a folder of its own, from archives that
+    /// say which release they are; where they came from does not matter.
+    pub fn update_installation(
+        self: &Arc<Self>,
+        installation_id: InstallationId,
+        keep_old: bool,
+    ) -> Result<DeliveryView, DeliveryError> {
+        let not_updatable =
+            |detail: &str| DeliveryError::problem(DeliveryProblem::NotInArchive, detail);
+        let installation = self
+            .records
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .read(&installation_id)
+            .map_err(|error| not_updatable(&error.to_string()))?
+            .ok_or_else(|| not_updatable("the work is not in the Library"))?;
+        let work = installation
+            .effective_catalog_work_code()
+            .ok_or_else(|| not_updatable("the work is not a catalog work"))?
+            .to_owned();
+        let prepared = self
+            .prepared
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .read_prepared_package(&installation_id)
+            .map_err(|error| not_updatable(&error.to_string()))?
+            .ok_or_else(|| not_updatable("the work is not unpacked into a folder of its own"))?;
+        let installed = installation
+            .installed_version(Some(&prepared))
+            .ok_or_else(|| {
+                not_updatable("the launcher does not know which version is installed")
+            })?;
+        // Beside the work's folder, on the drive the new version goes to.
+        let staged_in = Path::new(&prepared.destination_root)
+            .parent()
+            .map(|parent| parent.to_string_lossy().into_owned())
+            .ok_or_else(|| not_updatable("the installed work has no folder beside it"))?;
+        self.update(
+            &work,
+            &staged_in,
+            &installed.day,
+            GameUpdateRequest {
+                installation_id,
+                keep_old,
+            },
+        )
     }
 
     fn signed_in(&self) -> bool {
@@ -393,6 +459,33 @@ impl DeliveryController {
             &dla_sqlite::current_timestamp(),
         )?;
         log::info!(target: "dla::delivery", "event=queued job_id={} work_code={}", job.id.0, job.work_code);
+        self.kick();
+        self.changed();
+        self.view()
+    }
+
+    /// Queues the newer release of an installed work, to bring the work to
+    /// it. `staged_in` is the folder the work's own folder lies in, and
+    /// `installed_day` the day its installed release came out.
+    pub fn update(
+        self: &Arc<Self>,
+        work_code: &str,
+        staged_in: &str,
+        installed_day: &str,
+        update: GameUpdateRequest,
+    ) -> Result<DeliveryView, DeliveryError> {
+        if self.client.is_none() {
+            return Err(unavailable());
+        }
+        let job = self.service.queue_update(
+            work_code,
+            staged_in,
+            installed_day,
+            update,
+            DeliveryJobId(Uuid::new_v4().to_string()),
+            &dla_sqlite::current_timestamp(),
+        )?;
+        log::info!(target: "dla::delivery", "event=update_queued job_id={} work_code={}", job.id.0, job.work_code);
         self.kick();
         self.changed();
         self.view()
@@ -616,6 +709,7 @@ pub struct ShellInstaller {
     preparation: Arc<PackagePreparationController>,
     review: Arc<InstallationReviewService>,
     known: Arc<KnownDigests>,
+    updates: Option<Arc<GameUpdates>>,
 }
 
 impl ShellInstaller {
@@ -632,17 +726,23 @@ impl ShellInstaller {
             preparation,
             review,
             known,
+            updates: None,
         }
     }
 
-    fn identify_and_prepare(
+    pub fn with_updates(mut self, updates: Arc<GameUpdates>) -> Self {
+        self.updates = Some(updates);
+        self
+    }
+
+    /// Reads the verified archives in the staging folder as the work, and
+    /// makes or refreshes its installation.
+    fn identify(
         &self,
         work_code: &str,
         staging_folder: &str,
-        install_folder: &str,
         control: &dyn DeliveryControl,
-        progress: InstallProgress<'_>,
-    ) -> Result<LocalInstallOutcome, DeliveryError> {
+    ) -> Result<dla_domain::installation::Installation, DeliveryError> {
         let session = match self
             .scanner
             .scan_folder_now(Path::new(staging_folder), &ControlCancellation(control))
@@ -676,13 +776,85 @@ impl ShellInstaller {
                     "the downloaded archives were not recognised as {work_code}"
                 ))
             })?;
-        let installation = self
-            .installations
+        self.installations
             .create_or_refresh(CreateInstallationFromScanRequest {
                 session_id: session.session.id.clone(),
                 selected_result_id: selected.result.id.clone(),
             })
+            .map_err(install_problem)
+    }
+
+    /// Brings an installed work to the newer release in the staging folder.
+    /// The release is unpacked into a folder of its own beside the one in
+    /// use; until the installation plays from it, every way out leaves the
+    /// old version as it was.
+    fn update(
+        &self,
+        work_code: &str,
+        staging_folder: &str,
+        update: &GameUpdateRequest,
+        control: &dyn DeliveryControl,
+        progress: InstallProgress<'_>,
+    ) -> Result<LocalInstallOutcome, DeliveryError> {
+        let updates = self
+            .updates
+            .as_ref()
+            .ok_or_else(|| install_problem("updates are not available here"))?;
+        let id = &update.installation_id;
+        let cancelled = || control.check().is_err();
+        let observe = |update: &dla_domain::package::PackagePreparationProgress| {
+            let phase = match update.stage {
+                PackagePreparationStage::Extracting => DeliveryPhase::Unpacking,
+                _ => DeliveryPhase::Installing,
+            };
+            progress(
+                phase,
+                update.counters.processed_bytes,
+                update.counters.total_bytes,
+            );
+        };
+        let outcome = updates
+            .update(
+                &self.preparation,
+                id,
+                NewRelease {
+                    folder: staging_folder,
+                    retention: ArchiveRetentionPolicy::DeleteAfterVerifiedInstall,
+                    keep_old: update.keep_old,
+                },
+                || match self.identify(work_code, staging_folder, control) {
+                    Ok(read) => Ok(read),
+                    Err(error @ (DeliveryError::Cancelled | DeliveryError::Paused)) => {
+                        Err(NotRead::Stopped(error))
+                    }
+                    Err(error) => Err(NotRead::Failed(error.to_string())),
+                },
+                &cancelled,
+                &observe,
+            )
             .map_err(install_problem)?;
+        match outcome {
+            Updated::Installed => Ok(LocalInstallOutcome::Installed(id.clone())),
+            Updated::NeedsReview(detail) => {
+                Ok(LocalInstallOutcome::NeedsReview(id.clone(), detail))
+            }
+            Updated::Stopped(error) => Err(error),
+            Updated::Cancelled => {
+                control.check()?;
+                Err(DeliveryError::Cancelled)
+            }
+        }
+    }
+
+    fn identify_and_prepare(
+        &self,
+        work_code: &str,
+        staging_folder: &str,
+        install_folder: &str,
+        control: &dyn DeliveryControl,
+        progress: InstallProgress<'_>,
+    ) -> Result<LocalInstallOutcome, DeliveryError> {
+        let installation = self.identify(work_code, staging_folder, control)?;
         let cancelled = || control.check().is_err();
         let observe = |update: &dla_domain::package::PackagePreparationProgress| {
             let phase = match update.stage {
@@ -700,6 +872,7 @@ impl ShellInstaller {
             install_folder.to_owned(),
             PackageDestinationConflictPolicy::Refuse,
             ArchiveRetentionPolicy::DeleteAfterVerifiedInstall,
+            None,
             &cancelled,
             &observe,
         ) {
@@ -759,6 +932,7 @@ impl LocalInstaller for ShellInstaller {
         staging_folder: &str,
         install_folder: &str,
         archives: &[DeliveryArchive],
+        update: Option<&GameUpdateRequest>,
         control: &dyn DeliveryControl,
         progress: InstallProgress<'_>,
     ) -> Result<LocalInstallOutcome, DeliveryError> {
@@ -769,8 +943,16 @@ impl LocalInstaller for ShellInstaller {
         for (path, archive) in paths.iter().zip(archives) {
             self.known.remember(path, &archive.sha256);
         }
-        let outcome =
-            self.identify_and_prepare(work_code, staging_folder, install_folder, control, progress);
+        let outcome = match update {
+            Some(update) => self.update(work_code, staging_folder, update, control, progress),
+            None => self.identify_and_prepare(
+                work_code,
+                staging_folder,
+                install_folder,
+                control,
+                progress,
+            ),
+        };
         self.known.forget(&paths);
         outcome
     }

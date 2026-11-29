@@ -8,6 +8,7 @@ import type {
   ScanSessionView,
   ScannerGateway,
   SelectedScanRoot,
+  UpdateOnThisPc,
 } from "@dla-launcher/shared-ui/scanner";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -45,6 +46,12 @@ export const tauriScannerGateway: ScannerGateway = {
   },
   addFindings(sessionId, findings): Promise<ScanAddResponse> {
     return invoke("add_scan_findings", { request: { sessionId, findings } });
+  },
+  updateFromFinding(sessionId, key, keepOld): Promise<ScanInstallView> {
+    return invoke("update_from_scan_finding", { sessionId, key, keepOld });
+  },
+  findUpdateOnThisPc(installationId): Promise<UpdateOnThisPc | null> {
+    return invoke("find_update_on_this_pc", { installationId });
   },
   browseIssues(request): Promise<ScanIssuePage> {
     return invoke("browse_library_scan_issues", { request });

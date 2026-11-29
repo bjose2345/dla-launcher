@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   findingName,
+  findingRelease,
   findingSection,
   findingWorkCodes,
   groupFindings,
@@ -48,6 +49,37 @@ describe("scan findings", () => {
     expect(groups.ready).toEqual([added]);
     expect(groups.ignored).toEqual([ignored]);
     expect(groups.library).toEqual([]);
+  });
+
+  it("lists an archive that is a newer version of a game in the Library first, and keeps it there", () => {
+    const installed = { day: "2021-11-15", version: "1.02" };
+    const inLibrary = { installationId: "installation-1", sameFiles: false, workCode: "RJ01000001", installed };
+    const newer = finding({
+      key: "entry:new",
+      kind: "archive",
+      release: { day: "2021-12-05", version: "1.03" },
+      inLibrary: { ...inLibrary, update: true },
+    });
+    const older = finding({
+      key: "entry:old",
+      kind: "archive",
+      release: { day: "2021-10-01" },
+      inLibrary: { ...inLibrary, update: false },
+    });
+    const same = finding({ key: "entry:same", kind: "archive", release: installed, inLibrary });
+
+    expect(findingRelease(newer)).toBe("newer");
+    expect(findingRelease(older)).toBe("older");
+    expect(findingRelease(same)).toBe("same");
+    expect(findingRelease(finding({ kind: "archive", inLibrary }))).toBeNull();
+
+    expect(findingSection(newer, false)).toBe("update");
+    expect(findingSection(older, false)).toBe("library");
+    // Once updated, the archive is no longer newer; its row stays to say so.
+    const updated = { ...newer, inLibrary: { ...inLibrary, update: false } };
+    const groups = groupFindings([updated, older], new Set([updated.key]), new Set([updated.key]));
+    expect(groups.update).toEqual([updated]);
+    expect(groups.library).toEqual([older]);
   });
 
   it("collects every named work once", () => {

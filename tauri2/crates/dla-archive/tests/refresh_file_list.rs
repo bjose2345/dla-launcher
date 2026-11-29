@@ -105,6 +105,7 @@ fn a_game_the_launcher_unpacked_stays_ready_while_its_start_file_is_there() {
             installed_file_count: 7,
             installed_bytes: 28,
             prepared_at: "2026-10-30T00:00:00Z".to_owned(),
+            version: None,
         })
         .expect("prepared package");
     let service = LibraryMaintenanceService::new(

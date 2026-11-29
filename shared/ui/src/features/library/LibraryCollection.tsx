@@ -42,6 +42,8 @@ export interface LibraryCollectionEntry {
   /** Installed files, or the scanned files of a work that was not unpacked. */
   fileCount: number;
   health: InstallationHealthReport | null;
+  /** The catalog has a newer release than the one unpacked. */
+  updateAvailable?: boolean;
 }
 
 export function LibraryCollection({
@@ -235,6 +237,9 @@ const LibraryCollectionCard = memo(function LibraryCollectionCard({
         <span className="library-collection-meta">
           <span title={creator}>{creator}</span>
           {code ? <code>{code}</code> : null}
+          {entry.updateAvailable
+            ? <span className="library-collection-update">{t("update.mark")}</span>
+            : null}
         </span>
         {showPlayTime && entry.launchTotals ? <LibraryPlayTime totals={entry.launchTotals} /> : null}
       </div>

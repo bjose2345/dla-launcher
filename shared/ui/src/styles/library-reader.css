@@ -542,6 +542,18 @@
   font-size: 0.82rem;
 }
 
+/* The card lays its parts out in a column, where the notice's own basis
+   (a full row beside a download box) would be the card's whole height. */
+.library-feature-copy .game-update {
+  flex: none;
+  margin-top: 14px;
+  font-size: 0.82rem;
+}
+
+.library-feature-copy .game-update-notice > div {
+  flex-basis: 160px;
+}
+
 .library-feature-confirm > span {
   flex: 1 1 220px;
 }

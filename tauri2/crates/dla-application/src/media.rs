@@ -1806,6 +1806,7 @@ mod tests {
             installed_file_count: 5,
             installed_bytes: 245,
             prepared_at: "2026-08-13T00:00:00Z".to_owned(),
+            version: None,
         };
         let inventory_item = |path: &str, media_type| MediaInventoryItem {
             relative_path: RelativePath::parse(path).expect("inventory path"),
@@ -1888,6 +1889,7 @@ mod tests {
             installed_file_count: 5,
             installed_bytes: 5,
             prepared_at: "2026-10-28T00:00:00Z".to_owned(),
+            version: None,
         };
         let inventory_item = |path: &str, media_type| MediaInventoryItem {
             relative_path: RelativePath::parse(path).expect("inventory path"),
@@ -2013,6 +2015,7 @@ mod tests {
             installed_file_count: 13,
             installed_bytes: 1,
             prepared_at: "2026-10-01T00:00:00Z".to_owned(),
+            version: None,
         }
     }
 

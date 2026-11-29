@@ -15,6 +15,10 @@ added only when the user imports a `.dla` package, available from the
 > DLA Launcher is pre-release software. Back up irreplaceable files and review
 > destructive confirmations carefully.
 
+## Video
+
+https://github.com/user-attachments/assets/c986dbfb-a035-496b-9a50-90c4514733a6
+
 ## Screenshots
 
 ### Catalog
@@ -29,7 +33,9 @@ added only when the user imports a `.dla` package, available from the
 
 - Import and atomically switch versioned `.dla` catalog packages.
 - Browse and search catalog data locally, including Japanese text.
-- Scan user-selected folders and retain explainable matching evidence.
+- Scan user-selected folders and retain explainable matching evidence. An
+  archive says which release of its work it holds, and whether that is newer
+  or older than the one installed.
 - Review, prepare, verify, relocate, repair, launch, and remove installations.
 - Play supported local audio and video and read images and PDF documents.
 - Translate Japanese games into English with the player's own translator
@@ -39,9 +45,29 @@ added only when the user imports a `.dla` package, available from the
   translation puts the game back as it was.
 - Enlarge older games that open in a small window: through gamescope on Linux
   and Magpie on Windows, from the **Display** tab of a game's Edit details.
+- Use cheats in RPG Maker MV, MZ, VX Ace, VX and XP games, from the **Cheats**
+  tab of a game's Edit details: money, levels, no damage, no random battles,
+  and what a game's own sheet adds, such as an open gallery. A game has cheats
+  once a [cheat sheet](#cheat-sheets) exists for it. Sheets are data, free for
+  every user, built into the release and refreshed from this repository. The
+  saves are backed up first, and turning a cheat off puts back what it
+  changed.
+- Keep a history of a game's saves in the **Saves** tab, for RPG Maker and
+  WOLF RPG games: a backup after playing, before cheats, before a restore,
+  before an update, and whenever the player asks. Any backup can be restored.
+- On Linux, tell the player when a Windows game needs an RPG Maker runtime
+  (XP, VX or VX Ace) that the Wine prefix lacks, and install it from its
+  maker's download site on request.
+- On Linux, notice when a game under Wine has closed its window but never
+  ended, and end what is left of it, so it does not show as running.
 - Download and install works from the DLA archive with an Elite subscription,
   signing in with the subscriber's own account inside the launcher; transfers
   are verified, resumable, and unpacked with the bundled 7-Zip.
+- Update an installed game to its newer release and keep its saves,
+  translation and cheats. The new version comes from a newer archive the
+  scanner found on the computer, which stays where it is, or from the DLA
+  archive with an Elite subscription. The earlier version stays in its own
+  folder until the player deletes it.
 - Handle read-only work deep links on desktop and Android.
 - Inspect and install a user-selected standalone APK through Android's system
   confirmation flow, then associate, observe, and launch the installed app.
@@ -49,6 +75,38 @@ added only when the user imports a `.dla` package, available from the
 
 Linux and Windows are the active desktop targets. Android has emulator-backed
 runtime coverage. macOS and iOS are not currently release targets.
+
+## Support the project
+
+DLA Launcher is free and open source. To support its development, join on
+[Patreon](https://www.patreon.com/c/DLALauncher).
+
+## Cheat sheets
+
+A cheat sheet is one small data file a work, under `shared/cheats/works/`. It
+names the engines it is for, the game versions the cheats were tried on, and
+the cheats, each with one effect out of a closed list (`money_max`,
+`level_max`, `no_damage`, `no_encounters`, `variables`). A sheet holds no code
+and nothing of a game's text or pictures, so it can only switch what the
+launcher's own script already does.
+
+The launcher is built with `shared/cheats/sheets.json`, the one file packed
+from the work files, and fetches the same file from this repository's `main`
+branch. A sheet merged here therefore reaches installed launchers without a
+new release.
+
+```bash
+cd tauri2
+cargo run -p dla-game-translation --example cheat_sheet -- scan "<game folder>" RJ000000 2026-11-12
+cargo run -p dla-game-translation --example cheat_sheet -- check ../shared/cheats/works/RJ000000.json "<game folder>"
+cargo run -p dla-game-translation --example cheat_sheet -- pack ../shared/cheats
+```
+
+`scan` reads an RPG Maker MV or MZ game and prints what a cheat could be
+about, with a first sheet for the work; the day is the day that version of the
+game came out. `check` reads a sheet against the game and says what the sheet
+cannot do there. `pack` writes the published file; raise a sheet's `revision`
+with each change, since the launcher uses the later one.
 
 ## Linux support
 
@@ -153,6 +211,7 @@ not prove that native dialogs, storage, launch, media, or Android flows work.
 shared/ui/           Framework-neutral React product UI and localization
 shared/contracts/    Versioned interchange and application schemas
 shared/fixtures/     Synthetic, test-only contract and media fixtures
+shared/cheats/       Cheat sheets: one data file a work, and the published file
 tauri2/crates/       Rust domain, application, and adapter crates
 tauri2/src-tauri/    Tauri composition root and platform configuration
 tauri2/ui/           Thin Tauri frontend gateway and router

@@ -16,6 +16,7 @@ export type {
   ScannerGateway,
   ScannerRootPreferenceGateway,
   SelectedScanRoot,
+  UpdateOnThisPc,
 } from "./types";
 export { scanInstallsKey, scannerRootPreferenceKey } from "./types";
 export { useScanInstalls } from "./useScanInstalls";

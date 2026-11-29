@@ -2,6 +2,9 @@
 //! engine, adding the plugin, handing it what it needs before each start,
 //! and putting every file back when translation is removed.
 
+pub mod cheat_scan;
+mod cheat_sheets;
+mod cheats;
 mod enigma;
 pub mod pairing;
 mod rgss;
@@ -13,6 +16,7 @@ mod rpg_maker_data;
 mod rpg_maker_settings;
 mod ruby_files;
 mod ruby_marshal;
+mod saves;
 mod script_texts;
 mod vx_ace;
 mod vx_ace_data;
@@ -42,6 +46,15 @@ use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
 use crate::rgss::Generation;
+
+pub use crate::{
+    cheat_sheets::{
+        BUILT_IN_CHEAT_SHEETS, CheatSheetFile, PUBLISHED_CHEAT_SHEETS, PublishedCheatSheets,
+        pack_cheat_sheets,
+    },
+    cheats::DesktopCheatFolder,
+    saves::DesktopSaveFiles,
+};
 
 /// The plugin's own folder inside the game's: what the launcher hands it,
 /// the translations it shows, and its log.
@@ -249,7 +262,7 @@ impl GameFolder for DesktopGameFolder {
             },
             (true, None) => GameFileChange {
                 kind: GameFileChangeKind::Changed {
-                    original: rpg_maker::remove_our_plugins(&list)
+                    original: rpg_maker::without_launcher_plugins(&list)
                         .map_err(|_| unknown_list())?
                         .into_bytes(),
                     written_sha256: sha256(list.as_bytes()),
@@ -263,7 +276,12 @@ impl GameFolder for DesktopGameFolder {
                 folder.replace(PLUGIN_LIST, added.as_bytes())?;
                 GameFileChange {
                     kind: GameFileChangeKind::Changed {
-                        original: list.into_bytes(),
+                        // The cheat script's entry is the launcher's too:
+                        // putting this back must not name a script that
+                        // may be gone by then.
+                        original: rpg_maker::without_launcher_plugins(&list)
+                            .map_err(|_| unknown_list())?
+                            .into_bytes(),
                         written_sha256: sha256(added.as_bytes()),
                         written_bytes: added.len() as u64,
                     },
@@ -296,9 +314,11 @@ impl GameFolder for DesktopGameFolder {
                 // The archive's own record of the patch puts it back; an
                 // archive a game update replaced has none.
                 GameFileChangeKind::Patched { .. } if path.is_file() => {
-                    rgss::remove_archive_patch(&path).map_err(|error| {
-                        GameTranslationError::folder(format!("{}: {error}", path.display()))
-                    })?;
+                    rgss::remove_from_archive(&path, rgss::OurSection::Translation).map_err(
+                        |error| {
+                            GameTranslationError::folder(format!("{}: {error}", path.display()))
+                        },
+                    )?;
                 }
                 // The game's own data goes back before the launcher's
                 // folders go, so the game is whole at every step.

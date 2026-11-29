@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod android_app;
 pub mod android_package;
+pub mod cheat;
 pub mod delivery;
 pub mod game_engine;
 pub mod installation;
@@ -11,6 +12,7 @@ pub mod maintenance;
 pub mod media;
 pub mod own_work;
 pub mod package;
+pub mod save_backup;
 pub mod scanner;
 pub mod translation;
 

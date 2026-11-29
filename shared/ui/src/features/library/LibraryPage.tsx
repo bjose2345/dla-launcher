@@ -26,6 +26,7 @@ import { catalogKeys } from "../catalog/catalogQueryKeys";
 import { localizedName, workTitle } from "../catalog/localizedNames";
 import type { ScanInstallGateway } from "../scanner/types";
 import type { SearchGateway } from "../search/types";
+import { GameUpdateNotice } from "../delivery/GameUpdateNotice";
 import type { DeliveryGateway } from "../delivery/types";
 import { shownGamesKey } from "../translation/GameTranslationTab";
 import { TranslatedWorksProvider } from "../translation/TranslatedWorks";
@@ -35,6 +36,7 @@ import {
   LibraryCollection,
   type LibraryCollectionEntry,
 } from "./LibraryCollection";
+import { availableUpdate } from "./gameUpdate";
 import { LibraryArtwork } from "./LibraryArtwork";
 import { LibraryPersonalization } from "./LibraryPersonalization";
 import { LibraryShelves } from "./LibraryShelves";
@@ -105,6 +107,7 @@ export function LibraryPage({
   translationGateway,
   deliveryGateway,
   onOpenTranslationSettings,
+  onFindUpdateOnThisPc,
   onOpenExternal,
 }: {
   gateway: LibraryGateway;
@@ -130,6 +133,8 @@ export function LibraryPage({
   onOpenOwnWork?: (installationId: string) => void;
   onReinstallAndroidApp?: (workCode: string) => void | Promise<void>;
   onOpenTranslationSettings?: () => void;
+  /** Opens the scan of the user's folder, to look for a game's newer archive. */
+  onFindUpdateOnThisPc?: () => void;
   onOpenExternal?: (url: string) => Promise<void>;
 }) {
   const { includeUnreviewed, locale, t } = usePresentation();
@@ -237,6 +242,11 @@ export function LibraryPage({
       latestLaunch: launches.data?.find((activity) => activity.installationId === installation.id) ?? null,
       launchTotals: totalsByInstallation.get(installation.id) ?? null,
       health: healthByInstallation.get(installation.id) ?? null,
+      updateAvailable: availableUpdate(
+        installation,
+        preparedByInstallation.get(installation.id),
+        code ? workByCode.get(code)?.latestUpdate : null,
+      ) !== null,
       fileCount: preparedByInstallation.get(installation.id)?.installedFileCount
         ?? installation.detection.contentItems.length,
     };
@@ -551,6 +561,10 @@ export function LibraryPage({
                   ? () => void onOpenWork(featured.work!.code)
                   : onOpenOwnWork ? () => onOpenOwnWork(featured.installation.id) : undefined}
                 onBrowse={browse ? () => browse(featured.installation.id) : undefined}
+                deliveryGateway={deliveryGateway}
+                installs={installs}
+                onFindUpdateOnThisPc={onFindUpdateOnThisPc}
+                onOpenExternal={onOpenExternal}
               />
             ) : null}
 
@@ -808,10 +822,20 @@ function LibraryFeature({
   onManage,
   onOpenWork,
   onBrowse,
+  deliveryGateway,
+  installs,
+  onFindUpdateOnThisPc,
+  onOpenExternal,
 }: {
   ref?: Ref<HTMLElement>;
   entry: LibraryCollectionEntry;
   gateway: LibraryGateway;
+  /** Updates a game from the Archive, where downloads work. */
+  deliveryGateway?: DeliveryGateway;
+  /** Updates a game from an archive on this computer. */
+  installs?: ScanInstallGateway;
+  onFindUpdateOnThisPc?: () => void;
+  onOpenExternal?: (url: string) => Promise<void>;
   preferEnglish: boolean;
   busy: boolean;
   /** Stopping the running game. */
@@ -1021,6 +1045,20 @@ function LibraryFeature({
               {t("common.cancel")}
             </button>
           </div>
+        ) : null}
+        {work && entry.updateAvailable ? (
+          <GameUpdateNotice
+            installationId={entry.installation.id}
+            workCode={work.code}
+            workTitle={title}
+            latest={work.latestUpdate}
+            showsProgress
+            gateway={gateway}
+            deliveryGateway={deliveryGateway}
+            installs={installs}
+            onFindOnThisPc={onFindUpdateOnThisPc}
+            onOpenExternal={onOpenExternal}
+          />
         ) : null}
       </div>
     </section>

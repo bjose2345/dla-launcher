@@ -185,8 +185,18 @@ impl LauncherFileChanges for SqliteLibraryStore {
         &self,
         installation_id: &InstallationId,
     ) -> Result<Vec<GameFileChange>, LibraryMaintenanceError> {
-        self.with_connection(|connection| read_changes(connection, installation_id))
-            .map_err(LibraryMaintenanceError::persistence)
+        self.with_connection(|connection| {
+            let mut changes = read_changes(connection, installation_id)?;
+            // The plugin list is changed for translation and for cheats; one
+            // record a path, the translation's when it has one.
+            for change in crate::cheat::read_cheat_changes(connection, installation_id)? {
+                if !changes.iter().any(|known| known.path == change.path) {
+                    changes.push(change);
+                }
+            }
+            Ok(changes)
+        })
+        .map_err(LibraryMaintenanceError::persistence)
     }
 }
 

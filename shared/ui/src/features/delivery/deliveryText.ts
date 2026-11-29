@@ -15,6 +15,12 @@ export function patronPlansUrl(locale: string): string {
   return `https://dlsitearchive.com/${locale}/patron/plans`;
 }
 
+/**
+ * DLA's page on Patreon. The address is also on the opener allow list of
+ * both builds (`capabilities/default.json`); change the three together.
+ */
+export const patreonPageUrl = "https://www.patreon.com/c/DLALauncher";
+
 /** One line describing where a job stands. */
 export function jobStatusText(
   t: Translate,

@@ -1480,6 +1480,7 @@ dependencies = [
  "lz4_flex",
  "serde_json",
  "sha2 0.11.0",
+ "ureq",
  "walkdir",
 ]
 
@@ -1497,6 +1498,7 @@ dependencies = [
  "time",
  "ureq",
  "windows-sys 0.61.2",
+ "x11rb",
  "zip",
 ]
 

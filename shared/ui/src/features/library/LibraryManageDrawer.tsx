@@ -75,6 +75,8 @@ import type {
 } from "./types";
 import { packagePreparationPercent, usePackagePreparationProgress } from "./usePackagePreparationProgress";
 
+import { GameCheatsTab, gameCheatsQuery, versionLabel } from "./GameCheatsTab";
+import { GameSavesTab, gameSavesQuery } from "./GameSavesTab";
 import { launchActivityIsActive, manageTabs, type ManageTab } from "./types";
 import { pluralText } from "../../i18n/pluralText";
 
@@ -99,6 +101,8 @@ const tabLabelKeys = {
   files: "library.manage.tab.installedFiles",
   display: "library.manage.tab.display",
   translation: "library.manage.tab.translation",
+  cheats: "library.manage.tab.cheats",
+  saves: "library.manage.tab.saves",
 } as const satisfies Record<ManageTab, string>;
 
 /** A work the launcher can start: the only kind it can translate. */
@@ -217,15 +221,31 @@ export function LibraryManageDrawer({
   const preferEnglish = locale !== "ja-JP";
   const current = installation.data;
   const title = current ? libraryDisplayTitle(current, work.data, preferEnglish) : "";
+  const offersCheats = Boolean(gateway.readGameCheats && current && isGame(current));
+  const offersSaves = Boolean(gateway.readGameSaves && current && isGame(current));
   const tabs = manageTabs.filter((value) => (
     value === "translation"
       ? Boolean(translationGateway && current && isGame(current))
-      : value === "display"
-        ? Boolean(gateway.readLaunchOptions && current && isApp(current))
-        : true
+      : value === "cheats"
+        ? offersCheats
+        : value === "saves"
+          ? offersSaves
+          : value === "display"
+            ? Boolean(gateway.readLaunchOptions && current && isApp(current))
+            : true
   ));
+  // The Cheats tab is there for every game, and opens only for the ones the
+  // launcher has cheats for.
+  const cheats = useQuery({ ...gameCheatsQuery(gateway, installationId), enabled: offersCheats });
+  const cheatsAvailable = Boolean(cheats.data?.available);
+  // The same for Saves and the games whose saves the launcher can find.
+  const saves = useQuery({ ...gameSavesQuery(gateway, installationId), enabled: offersSaves });
+  const savesAvailable = Boolean(saves.data?.available);
+  const closed = (value: ManageTab) => (
+    (value === "cheats" && !cheatsAvailable) || (value === "saves" && !savesAvailable)
+  );
   const untranslatable = untranslatableLanguage(detail.data?.supportedLanguages.map((language) => language.code));
-  const shownTab = tabs.includes(tab) ? tab : "general";
+  const shownTab = tabs.includes(tab) && !closed(tab) ? tab : "general";
   const launch = useMutation({
     mutationFn: () => gateway.launchInstallation(installationId),
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["library", "launches"] }),
@@ -234,7 +254,7 @@ export function LibraryManageDrawer({
   const launched = useQuery({
     queryKey: ["library", "launches", "recent"],
     queryFn: () => gateway.listRecentLaunches(50),
-    enabled: shownTab === "translation" && Boolean(translationGateway),
+    enabled: (shownTab === "translation" && Boolean(translationGateway)) || shownTab === "cheats" || shownTab === "saves",
     select: (activities) => activities.find((activity) => (
       activity.installationId === installationId && launchActivityIsActive(activity.status)
     )) ?? null,
@@ -313,6 +333,14 @@ export function LibraryManageDrawer({
               aria-selected={shownTab === value}
               className={shownTab === value ? "active" : undefined}
               key={value}
+              disabled={closed(value)}
+              title={
+                value === "cheats" && !cheatsAvailable && !cheats.isLoading
+                  ? t("library.cheats.none")
+                  : value === "saves" && !savesAvailable && !saves.isLoading
+                    ? t("library.saves.unknown")
+                    : undefined
+              }
               onClick={() => setTab(value)}
             >
               {t(tabLabelKeys[value])}
@@ -388,8 +416,17 @@ export function LibraryManageDrawer({
               }}
             />
           ) : null}
+          {current && shownTab === "files" && gateway.listOldVersions ? (
+            <OldVersionsSection installationId={installationId} gateway={gateway} />
+          ) : null}
           {current && shownTab === "display" ? (
             <DisplayTab installationId={installationId} gateway={gateway} />
+          ) : null}
+          {current && shownTab === "cheats" ? (
+            <GameCheatsTab installationId={installationId} gateway={gateway} />
+          ) : null}
+          {current && shownTab === "saves" ? (
+            <GameSavesTab installationId={installationId} gateway={gateway} gameRunning={playing !== null} />
           ) : null}
           {current && shownTab === "translation" && translationGateway ? (
             detail.isLoading ? (
@@ -1491,6 +1528,65 @@ function OrderInput({ value, label, onCommit }: { value: string; label: string; 
         if (text !== value) onCommit(text);
       }}
     />
+  );
+}
+
+/** The folders of versions an update replaced, each kept until the user deletes it. */
+function OldVersionsSection({ installationId, gateway }: { installationId: string; gateway: LibraryGateway }) {
+  const { t, locale } = usePresentation();
+  const queryClient = useQueryClient();
+  const queryKey = ["library", "old-versions", installationId] as const;
+  const versions = useQuery({
+    queryKey,
+    queryFn: () => gateway.listOldVersions!(installationId),
+    staleTime: 0,
+  });
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const remove = useMutation({
+    mutationFn: (folder: string) => gateway.deleteOldVersion!(installationId, folder),
+    onSuccess: (left) => {
+      queryClient.setQueryData(queryKey, left);
+      setDeleting(null);
+    },
+  });
+  if (!versions.data || versions.data.length === 0) return null;
+  return (
+    <section className="library-manage-field">
+      <h3>{t("library.oldVersions.title")}</h3>
+      <p className="library-manage-help">{t("library.oldVersions.help")}</p>
+      {remove.error ? (
+        <p className="app-callout" role="alert">
+          <AlertTriangle aria-hidden="true" />{t("common.requestFailed", { error: String(remove.error) })}
+        </p>
+      ) : null}
+      <ul className="library-old-versions">
+        {versions.data.map((version) => {
+          const name = version.version ? versionLabel(version.version) : null;
+          return (
+            <li key={version.folder}>
+              <div>
+                <strong>{name ? t("library.oldVersions.version", { version: name }) : t("library.oldVersions.unknown")}</strong>
+                <span>{formatByteSize(version.bytes, locale)} · {version.folder}</span>
+              </div>
+              {deleting === version.folder ? (
+                <ConfirmRow
+                  question={t("library.oldVersions.deleteQuestion")}
+                  confirmLabel={t("library.oldVersions.delete")}
+                  danger
+                  busy={remove.isPending}
+                  onConfirm={() => remove.mutate(version.folder)}
+                  onCancel={() => setDeleting(null)}
+                />
+              ) : (
+                <button className="app-button" type="button" onClick={() => setDeleting(version.folder)}>
+                  {t("library.oldVersions.delete")}
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 

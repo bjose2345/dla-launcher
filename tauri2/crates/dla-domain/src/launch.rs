@@ -75,6 +75,25 @@ impl TryFrom<String> for WindowScale {
     }
 }
 
+/// A runtime some games need on the system beside them. A game names the
+/// one it needs and stops at once when the system does not have it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameRuntime {
+    RpgMakerXp,
+    RpgMakerVx,
+    RpgMakerVxAce,
+}
+
+/// A runtime a game needs that the system lacks.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingRuntime {
+    pub runtime: GameRuntime,
+    /// The size of the download that installs it.
+    pub download_bytes: u64,
+}
+
 #[cfg(test)]
 mod window_scale_tests {
     use super::WindowScale;

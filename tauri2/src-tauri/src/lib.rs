@@ -1,4 +1,5 @@
 mod catalog_import;
+mod cheats;
 #[cfg(feature = "chromium")]
 mod chromium;
 mod commands;
@@ -7,6 +8,7 @@ mod cover_protocol;
 mod delivery;
 #[cfg(desktop)]
 mod delivery_access;
+mod game_update;
 mod launch;
 #[cfg(desktop)]
 mod library_add;
@@ -17,6 +19,7 @@ mod package_preparation;
 mod protocol_workers;
 mod read_only_navigation;
 mod render_recovery;
+mod saves;
 mod scan_installs;
 mod scanner;
 mod search;
@@ -420,7 +423,7 @@ pub fn run() {
                     Arc::clone(&installation_store),
                     Arc::clone(&package_preparation_store),
                     maintenance_store,
-                    maintenance_filesystem,
+                    Arc::clone(&maintenance_filesystem),
                     package_manifest_reader,
                     Arc::clone(&package_installer),
                 )
@@ -433,12 +436,26 @@ pub fn run() {
             let launch_executor: Arc<dyn LaunchExecutor> = Arc::new(
                 DesktopLaunchExecutor::new()
                     .with_locale_remulator(locale_remulator.clone())
-                    .with_magpie(magpie.clone()),
+                    .with_magpie(magpie.clone())
+                    .with_runtime_downloads(data_directory.join("tools").join("rtp")),
             );
+            let save_backup_store: Arc<dyn dla_application::save_backups::SaveBackupStore> =
+                library.clone();
+            let saves = Arc::new(dla_application::save_backups::SaveBackupService::new(
+                Arc::clone(&installation_store),
+                Arc::clone(&package_preparation_store),
+                save_backup_store,
+                Arc::new(dla_game_translation::DesktopSaveFiles::new(
+                    data_directory.join("library/save-backups"),
+                )),
+            ));
             let launch_activity_store: Arc<dyn LaunchActivityStore> =
                 Arc::new(ObservedLaunchActivityStore::new(
                     library.clone(),
-                    Arc::new(launch::TauriLaunchActivityEvents::new(app.handle().clone())),
+                    Arc::new(launch::TauriLaunchActivityEvents::new(
+                        app.handle().clone(),
+                        Arc::clone(&saves),
+                    )),
                 ));
             let launch_clock: Arc<dyn LaunchClock> = Arc::new(SystemLaunchClock);
             let launch_options: Arc<dyn LaunchOptionStore> = library.clone();
@@ -529,6 +546,31 @@ pub fn run() {
                 Arc::clone(&launch),
                 app.handle().clone(),
             ));
+            let cheat_store: Arc<dyn dla_application::cheats::CheatStore> = library.clone();
+            // A loopback stand-in for trying a sheet before it is published.
+            let published_sheets = std::env::var("DLA_LAUNCHER_CHEAT_SHEETS")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| dla_game_translation::PUBLISHED_CHEAT_SHEETS.to_owned());
+            let cheat_sheets = Arc::new(dla_application::cheat_sheets::CheatSheetShelf::new(
+                dla_game_translation::BUILT_IN_CHEAT_SHEETS,
+                Arc::new(dla_game_translation::CheatSheetFile::new(
+                    cache_directory.join("cheats/sheets.json"),
+                )),
+                Arc::new(dla_game_translation::PublishedCheatSheets::at(
+                    &published_sheets,
+                )),
+            )?);
+            let cheats = Arc::new(dla_application::cheats::CheatService::new(
+                Arc::clone(&installation_store),
+                Arc::clone(&package_preparation_store),
+                cheat_store,
+                Arc::new(dla_game_translation::DesktopCheatFolder::new()),
+                cheat_sheets.clone(),
+                saves.clone(),
+            ));
+            #[cfg(desktop)]
+            cheats::watch_published_sheets(Arc::clone(&cheat_sheets));
             let media_sessions: Arc<dyn MediaSessionStore> = library.clone();
             let audio_tracks: Arc<dyn AudioTrackStore> = library.clone();
             let media_inventory: Arc<dyn MediaInventoryReader> =
@@ -582,6 +624,23 @@ pub fn run() {
                 )),
                 app.handle().clone(),
             ));
+            let old_version_store: Arc<dyn dla_application::game_update::OldVersionStore> =
+                library.clone();
+            let old_versions = Arc::new(dla_application::game_update::OldVersions::new(
+                old_version_store,
+                Arc::clone(&maintenance_filesystem),
+            ));
+            let game_updates = Arc::new(game_update::GameUpdates {
+                carry: Arc::new(dla_application::game_update::GameUpdateCarryOver::new(
+                    Arc::clone(&saves),
+                    translation.shared_games(),
+                    Arc::clone(&cheats),
+                )),
+                old_versions: Arc::clone(&old_versions),
+                prepared: Arc::clone(&package_preparation_store),
+                records: Arc::clone(&installation_store),
+                maintenance: Arc::clone(&maintenance),
+            });
             #[cfg(desktop)]
             let delivery = {
                 use dla_application::delivery::{DeliveryService, DeliveryStore};
@@ -607,39 +666,57 @@ pub fn run() {
                         Some(data_directory.join("delivery/manifests.json")),
                     )),
                     Arc::new(FileTransfer::new(remote)),
-                    Arc::new(delivery::ShellInstaller::new(
-                        Arc::clone(&scanner),
-                        Arc::clone(&installation_from_scan),
-                        Arc::clone(&package_preparation),
-                        Arc::clone(&installation_review),
-                        known_digests,
-                    )),
+                    Arc::new(
+                        delivery::ShellInstaller::new(
+                            Arc::clone(&scanner),
+                            Arc::clone(&installation_from_scan),
+                            Arc::clone(&package_preparation),
+                            Arc::clone(&installation_review),
+                            known_digests,
+                        )
+                        .with_updates(Arc::clone(&game_updates)),
+                    ),
                 ));
                 service.reconcile_after_restart(&current_timestamp())?;
-                Arc::new(delivery::DeliveryController::new(
-                    service,
-                    client,
-                    forward,
-                    app.handle().clone(),
-                ))
+                Arc::new(
+                    delivery::DeliveryController::new(
+                        service,
+                        client,
+                        forward,
+                        app.handle().clone(),
+                    )
+                    .with_installations(
+                        Arc::clone(&installation_store),
+                        Arc::clone(&package_preparation_store),
+                    ),
+                )
             };
             let ignored_findings: Arc<dyn IgnoredScanFindingStore> = library.clone();
-            let scan_findings = Arc::new(ScanFindingService::new(
-                installation_scan_source,
-                ignored_findings,
-                Arc::clone(&installation_store),
-                installation_from_scan,
-                Arc::clone(&installation_review),
-            ));
+            let scan_findings = Arc::new(
+                ScanFindingService::new(
+                    installation_scan_source,
+                    ignored_findings,
+                    Arc::clone(&installation_store),
+                    installation_from_scan,
+                    Arc::clone(&installation_review),
+                )
+                .with_versions(
+                    Arc::clone(&catalog_reader),
+                    Arc::clone(&package_preparation_store),
+                ),
+            );
             let install_folders: Arc<dyn InstallFolderStore> = library.clone();
-            let scan_installs = Arc::new(scan_installs::ScanInstallController::new(
-                Arc::clone(&scan_findings),
-                Arc::clone(&package_preparation),
-                Arc::clone(&installation_review),
-                Arc::clone(&maintenance),
-                Arc::clone(&install_folders),
-                app.handle().clone(),
-            ));
+            let scan_installs = Arc::new(
+                scan_installs::ScanInstallController::new(
+                    Arc::clone(&scan_findings),
+                    Arc::clone(&package_preparation),
+                    Arc::clone(&installation_review),
+                    Arc::clone(&maintenance),
+                    Arc::clone(&install_folders),
+                    app.handle().clone(),
+                )
+                .with_updates(game_updates),
+            );
             #[cfg(desktop)]
             let library_add = Arc::new(library_add::LibraryAddController::new(
                 Arc::clone(&scanner),
@@ -727,6 +804,10 @@ pub fn run() {
                 locale_remulator,
                 magpie,
                 translation,
+                cheats,
+                cheat_sheets,
+                saves,
+                old_versions,
                 media,
                 personalized_voice,
                 native_video: Arc::new(native_video::NativeVideoController::default()),
@@ -786,6 +867,8 @@ pub fn run() {
             commands::list_scan_findings,
             commands::set_scan_finding_ignored,
             commands::add_scan_findings,
+            commands::update_from_scan_finding,
+            commands::find_update_on_this_pc,
             commands::read_scan_installs,
             commands::install_library_archive,
             commands::cancel_scan_install,
@@ -816,6 +899,7 @@ pub fn run() {
             commands::delivery_sign_in,
             commands::delivery_sign_out,
             commands::delivery_install,
+            commands::delivery_update,
             commands::delivery_pause,
             commands::delivery_resume,
             commands::delivery_cancel,
@@ -842,6 +926,10 @@ pub fn run() {
             commands::start_package_preparation,
             commands::cancel_package_preparation,
             commands::read_package_preparation_progress,
+            commands::list_old_versions,
+            commands::delete_old_version,
+            commands::read_missing_runtime,
+            commands::install_missing_runtime,
             commands::launch_library_installation,
             commands::stop_library_launch,
             commands::list_recent_launches,
@@ -850,6 +938,17 @@ pub fn run() {
             translation::read_translation_settings,
             translation::save_translation_settings,
             translation::test_translator,
+            cheats::read_game_cheats,
+            cheats::check_cheat_sheets,
+            cheats::turn_on_game_cheats,
+            cheats::turn_off_game_cheats,
+            cheats::set_game_cheat,
+            saves::read_game_saves,
+            saves::back_up_game_saves,
+            saves::restore_game_saves,
+            saves::delete_game_save_backup,
+            saves::keep_game_save_backup,
+            saves::set_game_saves_after_playing,
             translation::read_game_translation,
             translation::list_shown_game_translations,
             translation::turn_on_game_translation,

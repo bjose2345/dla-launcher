@@ -171,6 +171,10 @@ pub struct AppState {
     pub locale_remulator: dla_launch::LocaleRemulator,
     pub magpie: dla_launch::Magpie,
     pub translation: Arc<crate::translation::TranslationController>,
+    pub cheats: Arc<dla_application::cheats::CheatService>,
+    pub cheat_sheets: Arc<dla_application::cheat_sheets::CheatSheetShelf>,
+    pub saves: Arc<dla_application::save_backups::SaveBackupService>,
+    pub old_versions: Arc<dla_application::game_update::OldVersions>,
     pub media: Arc<MediaService>,
     pub personalized_voice: Arc<PersonalizedVoiceQueueService>,
     pub native_video: Arc<NativeVideoController>,
@@ -916,6 +920,37 @@ pub fn read_package_preparation_progress(
     Ok(state.package_preparation.latest())
 }
 
+/// A runtime the installation's game needs and the system lacks.
+#[tauri::command]
+pub async fn read_missing_runtime(
+    state: tauri::State<'_, AppState>,
+    installation_id: String,
+) -> Result<Option<dla_domain::launch::MissingRuntime>, String> {
+    let service = Arc::clone(&state.launch);
+    blocking(move || service.missing_runtime(&InstallationId(installation_id))).await
+}
+
+/// Fetches and installs that runtime; answers with what is still missing.
+#[tauri::command]
+pub async fn install_missing_runtime(
+    state: tauri::State<'_, AppState>,
+    installation_id: String,
+) -> Result<Option<dla_domain::launch::MissingRuntime>, String> {
+    let service = Arc::clone(&state.launch);
+    blocking(move || {
+        let installation_id = InstallationId(installation_id);
+        let left = service.install_missing_runtime(&installation_id)?;
+        log::info!(
+            target: "dla::launch",
+            "event=runtime_installed installation_id={} still_missing={}",
+            installation_id.0,
+            left.is_some()
+        );
+        Ok::<_, dla_application::launch::LaunchError>(left)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn launch_library_installation(
     state: tauri::State<'_, AppState>,
@@ -923,8 +958,19 @@ pub async fn launch_library_installation(
 ) -> Result<LaunchActivity, String> {
     let service = Arc::clone(&state.launch);
     let translation = Arc::clone(&state.translation);
+    let cheats = Arc::clone(&state.cheats);
     blocking(move || {
         let installation_id = InstallationId(installation_id);
+        // Before the translation plugins record the plugin list: the cheat
+        // script's entry is in it. A problem with cheats never keeps a game
+        // from starting.
+        if let Err(error) = cheats.refresh(&installation_id) {
+            log::warn!(
+                target: "dla::cheats",
+                "event=cheats_unavailable installation_id={} error={error}",
+                installation_id.0
+            );
+        }
         let program = translation.before_launch(&installation_id);
         let result = service.launch(LaunchInstallationRequest {
             installation_id,
@@ -1687,6 +1733,63 @@ pub async fn add_scan_findings(
     blocking(move || controller.add(request)).await
 }
 
+/// Updates an installed work from an archive the scan found, which holds a
+/// newer release of it. The archive stays where it is.
+#[tauri::command]
+pub async fn update_from_scan_finding(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    key: String,
+    keep_old: bool,
+) -> Result<ScanInstallView, String> {
+    let controller = Arc::clone(&state.scan_installs);
+    blocking(move || controller.update(&ScanSessionId(session_id), &key, keep_old)).await
+}
+
+/// The newer release of an installed work that the last scan of the
+/// player's folder found as an archive, when its files are still there.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateOnThisPc {
+    session_id: String,
+    key: String,
+    name: String,
+    folder: String,
+    release: dla_domain::package::GameVersion,
+}
+
+#[tauri::command]
+pub async fn find_update_on_this_pc(
+    state: tauri::State<'_, AppState>,
+    installation_id: String,
+) -> Result<Option<UpdateOnThisPc>, String> {
+    let scanner = Arc::clone(&state.scanner);
+    let findings = Arc::clone(&state.scan_findings);
+    blocking(move || -> Result<Option<UpdateOnThisPc>, String> {
+        let Some(latest) = scanner.read_latest().map_err(display_error)? else {
+            return Ok(None);
+        };
+        let found = findings
+            .update_for(&latest.session.id, &InstallationId(installation_id))
+            .map_err(display_error)?;
+        Ok(found
+            .filter(|update| {
+                update
+                    .files
+                    .iter()
+                    .all(|file| std::path::Path::new(&update.folder).join(file).is_file())
+            })
+            .map(|update| UpdateOnThisPc {
+                session_id: update.session_id.0,
+                key: update.key,
+                name: update.name,
+                folder: update.folder,
+                release: update.release,
+            }))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn install_library_archive(
     state: tauri::State<'_, AppState>,
@@ -2166,6 +2269,49 @@ pub async fn delivery_install(
     work_code: String,
 ) -> Result<DeliveryView, DeliveryFailure> {
     delivery_call(state, move |delivery| delivery.install(&work_code)).await
+}
+
+/// Brings an installed work to the newest release the Archive has; the
+/// version in use is kept beside the new one, or deleted once the new one
+/// is in place.
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn delivery_update(
+    state: tauri::State<'_, AppState>,
+    installation_id: String,
+    keep_old: bool,
+) -> Result<DeliveryView, DeliveryFailure> {
+    delivery_call(state, move |delivery| {
+        delivery.update_installation(InstallationId(installation_id), keep_old)
+    })
+    .await
+}
+
+/// The folders of versions an update replaced, newest first.
+#[tauri::command]
+pub async fn list_old_versions(
+    state: tauri::State<'_, AppState>,
+    installation_id: String,
+) -> Result<Vec<dla_domain::package::OldVersion>, String> {
+    let old_versions = Arc::clone(&state.old_versions);
+    blocking(move || old_versions.list(&InstallationId(installation_id))).await
+}
+
+/// Deletes the folder of a version an update replaced.
+#[tauri::command]
+pub async fn delete_old_version(
+    state: tauri::State<'_, AppState>,
+    installation_id: String,
+    folder: String,
+) -> Result<Vec<dla_domain::package::OldVersion>, String> {
+    let old_versions = Arc::clone(&state.old_versions);
+    blocking(move || {
+        let installation_id = InstallationId(installation_id);
+        let left = old_versions.delete(&installation_id, &folder)?;
+        log::info!(target: "dla::delivery", "event=old_version_deleted installation_id={}", installation_id.0);
+        Ok::<_, dla_application::game_update::GameUpdateError>(left)
+    })
+    .await
 }
 
 #[cfg(desktop)]

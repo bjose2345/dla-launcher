@@ -4,7 +4,7 @@ use dla_application::package_preparation::{PackagePreparationError, PackagePrepa
 use dla_domain::{
     installation::{InstallationId, RelativePath},
     package::{
-        ArchiveRetentionPolicy, PackageLaunchCandidate, PackageSourceSet,
+        ArchiveRetentionPolicy, GameVersion, PackageLaunchCandidate, PackageSourceSet,
         PreparedPackageInstallation,
     },
 };
@@ -22,7 +22,8 @@ impl PackagePreparationStore for SqliteLibraryStore {
                 .query_row(
                     "SELECT destination_root, content_root, preferred_action, source_set,
                             archive_retention, sources_deleted, source_cleanup_error,
-                            installed_file_count, installed_bytes, prepared_at
+                            installed_file_count, installed_bytes, prepared_at,
+                            version_day, version_number
                     FROM library_prepared_package
                      WHERE installation_id = ?1",
                     params![installation_id.0],
@@ -45,7 +46,8 @@ impl PackagePreparationStore for SqliteLibraryStore {
             let sql = format!(
                 "SELECT installation_id, destination_root, content_root, preferred_action,
                         source_set, archive_retention, sources_deleted, source_cleanup_error,
-                        installed_file_count, installed_bytes, prepared_at
+                        installed_file_count, installed_bytes, prepared_at,
+                        version_day, version_number
                  FROM library_prepared_package
                  WHERE installation_id IN ({placeholders})"
             );
@@ -81,8 +83,8 @@ impl PackagePreparationStore for SqliteLibraryStore {
                 "INSERT INTO library_prepared_package
                  (installation_id, destination_root, content_root, preferred_action, source_set,
                   archive_retention, sources_deleted, source_cleanup_error, installed_file_count,
-                  installed_bytes, prepared_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                  installed_bytes, prepared_at, version_day, version_number)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT(installation_id) DO UPDATE SET
                     destination_root = excluded.destination_root,
                     content_root = excluded.content_root,
@@ -93,7 +95,9 @@ impl PackagePreparationStore for SqliteLibraryStore {
                     source_cleanup_error = excluded.source_cleanup_error,
                     installed_file_count = excluded.installed_file_count,
                     installed_bytes = excluded.installed_bytes,
-                    prepared_at = excluded.prepared_at",
+                    prepared_at = excluded.prepared_at,
+                    version_day = excluded.version_day,
+                    version_number = excluded.version_number",
                 params![
                     prepared.installation_id.0,
                     prepared.destination_root,
@@ -106,6 +110,14 @@ impl PackagePreparationStore for SqliteLibraryStore {
                     installed_file_count,
                     installed_bytes,
                     prepared.prepared_at,
+                    prepared
+                        .version
+                        .as_ref()
+                        .map(|version| version.day.as_str()),
+                    prepared
+                        .version
+                        .as_ref()
+                        .and_then(|version| version.version.as_deref()),
                 ],
             )?;
             Ok(())
@@ -145,6 +157,15 @@ fn read_prepared_package_row(
         installed_file_count: sqlite_u64(offset + 7, file_count)?,
         installed_bytes: sqlite_u64(offset + 8, installed_bytes)?,
         prepared_at: row.get(offset + 9)?,
+        version: row
+            .get::<_, Option<String>>(offset + 10)?
+            .map(|day| -> rusqlite::Result<GameVersion> {
+                Ok(GameVersion {
+                    day,
+                    version: row.get(offset + 11)?,
+                })
+            })
+            .transpose()?,
     })
 }
 
@@ -263,6 +284,10 @@ mod tests {
             installed_file_count: 42,
             installed_bytes: 2048,
             prepared_at: "2026-08-08T00:01:00Z".to_owned(),
+            version: Some(GameVersion {
+                day: "2026-08-01".to_owned(),
+                version: Some("1.02".to_owned()),
+            }),
         };
         store
             .save_prepared_package(&prepared)

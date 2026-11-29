@@ -6,10 +6,13 @@ import {
   File,
   Folder,
   LoaderCircle,
+  RefreshCw,
 } from "lucide-react";
 import { useState } from "react";
 
 import { ActionMenu } from "../../app/ActionMenu";
+import { errorMessage } from "../../app/errorMessage";
+import { basename } from "../../basename";
 import { ProgressBar } from "../../app/ProgressBar";
 import { displayPath } from "../../displayPath";
 import { formatByteSize } from "../../formatByteSize";
@@ -18,12 +21,14 @@ import { usePresentation } from "../../preferences/PresentationProvider";
 import { CatalogWorkPicker } from "../catalog/CatalogWorkPicker";
 import type { CatalogDetailGateway, CatalogWork } from "../catalog/types";
 import { WorkCardImage } from "../catalog/WorkCardImage";
+import { GameUpdateDialog } from "../delivery/GameUpdateDialog";
 import { localizedName, workTitle } from "../catalog/localizedNames";
+import { versionLabel } from "../library/GameCheatsTab";
 import type { ManageTab } from "../library/LibraryManageDrawer";
 import type { PackagePreparationProgress } from "../library/types";
 import { packagePreparationPercent } from "../library/usePackagePreparationProgress";
 import type { SearchGateway } from "../search/types";
-import { findingConfidence, findingName } from "./scanFindings";
+import { findingConfidence, findingName, findingRelease } from "./scanFindings";
 import type {
   AddScanFinding,
   ScanFinding,
@@ -35,6 +40,8 @@ import { pluralText } from "../../i18n/pluralText";
 export type RowOutcome =
   | { kind: "added"; installationId: string; workCode: string | null }
   | { kind: "installing"; installationId: string; workCode: string | null }
+  /** The archive is updating, or has updated, the work in the Library. */
+  | { kind: "updating"; installationId: string; workCode: string | null }
   | { kind: "refused"; refusal: ScanFindingRefusal };
 
 type RowStatus =
@@ -43,6 +50,7 @@ type RowStatus =
   | "queued"
   | "installing"
   | "installed"
+  | "updated"
   | "needs_review"
   | "failed"
   | "cancelled"
@@ -61,6 +69,7 @@ export function ScanFindingRow({
   catalogGateway,
   searchGateway,
   onAdd,
+  onUpdate,
   onIgnore,
   onUndo,
   onManage,
@@ -76,6 +85,8 @@ export function ScanFindingRow({
   catalogGateway: Pick<CatalogDetailGateway, "readWorks">;
   searchGateway?: Pick<SearchGateway, "search">;
   onAdd: (item: AddScanFinding) => void;
+  /** Updates the work in the Library from this archive; absent where that can't be done. */
+  onUpdate?: (keepOld: boolean) => Promise<void>;
   onIgnore: (ignored: boolean) => void;
   onUndo: () => void;
   onManage: (installationId: string, tab: ManageTab) => void;
@@ -85,8 +96,28 @@ export function ScanFindingRow({
   const preferEnglish = locale !== "ja-JP";
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<CatalogWork | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [updateProblem, setUpdateProblem] = useState<string | null>(null);
 
   const status = rowStatus(finding, outcome, install);
+  const release = findingRelease(finding);
+  // After an update that did not go through, the archive is still the newer one.
+  const canUpdate = Boolean(onUpdate && finding.inLibrary?.update)
+    && (status === "in_library" || (outcome?.kind === "updating"
+      && ["failed", "cancelled"].includes(status)));
+  const update = async (keepOld: boolean) => {
+    setUpdating(true);
+    setUpdateProblem(null);
+    try {
+      await onUpdate!(keepOld);
+      setAsking(false);
+    } catch (error) {
+      setUpdateProblem(errorMessage(error));
+    } finally {
+      setUpdating(false);
+    }
+  };
   const workCode = (outcome && outcome.kind !== "refused" ? outcome.workCode : null)
     ?? (outcome ? null : finding.inLibrary?.workCode)
     ?? finding.workCode;
@@ -132,6 +163,15 @@ export function ScanFindingRow({
               {t(confidence === "exact" ? "scanner.match.exact" : "scanner.match.strong")}
             </span>
           ) : null}
+          {finding.release ? (
+            <span className={`scan-finding-chip${release === "newer" ? " is-newer" : ""}`}>
+              {t(release === "newer"
+                ? "scanner.release.newer"
+                : release === "older" ? "scanner.release.older" : "scanner.release.version", {
+                version: versionLabel(finding.release),
+              })}
+            </span>
+          ) : null}
           {workCode ? <code>{workCode}</code> : null}
         </div>
         <code className="scan-finding-path" title={finding.relativePath || displayPath(rootPath)}>
@@ -166,14 +206,28 @@ export function ScanFindingRow({
           </button>
         ) : null}
 
-        {status === "added" || status === "installed" || status === "in_library" ? (
+        {canUpdate ? (
+          <button className="app-button is-primary" type="button" disabled={busy} onClick={() => setAsking(true)}>
+            <RefreshCw aria-hidden="true" />
+            {t("update.update")}
+          </button>
+        ) : null}
+
+        {status === "in_library" && !canUpdate && release === "older" ? (
+          <span className="scan-finding-status">{t("scanner.status.olderVersion")}</span>
+        ) : null}
+
+        {status === "added" || status === "installed" || status === "updated"
+          || (status === "in_library" && !canUpdate && release !== "older") ? (
           <span className="scan-finding-status is-done">
             <CheckCircle2 aria-hidden="true" />
             {t(status === "installed"
               ? "scanner.status.installed"
-              : status === "in_library" && !finding.inLibrary?.sameFiles
-                ? "scanner.status.anotherCopy"
-                : "scanner.status.added")}
+              : status === "updated"
+                ? "scanner.status.updated"
+                : status === "in_library" && !finding.inLibrary?.sameFiles && release !== "same"
+                  ? "scanner.status.anotherCopy"
+                  : "scanner.status.added")}
           </span>
         ) : null}
 
@@ -208,13 +262,14 @@ export function ScanFindingRow({
           </>
         ) : null}
 
-        {["added", "installed", "needs_review", "queued", "installing"].includes(status) && outcome ? (
+        {["added", "installed", "needs_review", "queued", "installing"].includes(status)
+          && outcome && outcome.kind !== "updating" ? (
           <button className="scan-text-button" type="button" disabled={busy} onClick={onUndo}>
             {t(status === "queued" || status === "installing" ? "scanner.cancelInstall" : "scanner.undo")}
           </button>
         ) : null}
 
-        {installationId && ["added", "installed", "needs_review", "in_library"].includes(status) ? (
+        {installationId && ["added", "installed", "updated", "needs_review", "in_library"].includes(status) ? (
           <ActionMenu
             label={t("scanner.more", { name: title })}
             items={[
@@ -225,12 +280,36 @@ export function ScanFindingRow({
           />
         ) : null}
 
-        {status === "failed" || status === "refused" || status === "cancelled" ? (
+        {(status === "failed" || status === "refused" || status === "cancelled") && outcome?.kind !== "updating" ? (
           <button className="scan-text-button" type="button" disabled={busy} onClick={() => onAdd({ key: finding.key })}>
             {t("scanner.tryAgain")}
           </button>
         ) : null}
       </div>
+
+      {asking && finding.release && finding.inLibrary?.installed ? (
+        <GameUpdateDialog
+          workTitle={title}
+          newest={versionLabel(finding.release)}
+          installed={versionLabel(finding.inLibrary.installed)}
+          sources={[{
+            id: "file",
+            icon: <Archive aria-hidden="true" />,
+            title: t("update.sourceThisPc"),
+            detail: t("update.sourceThisPcDetail", { name, folder: basename(rootPath) }),
+          }]}
+          pending={updating}
+          problem={updateProblem}
+          onClose={() => {
+            setAsking(false);
+            setUpdateProblem(null);
+          }}
+          onConfirm={(_, keepOld) => void update(keepOld)}
+        />
+      ) : null}
+      {outcome?.kind === "updating" && (status === "failed" || status === "needs_review") && install?.detail ? (
+        <p className="scan-finding-note is-problem">{t("common.technicalDetail", { detail: install.detail })}</p>
+      ) : null}
 
       {status === "failed" && install?.conflict ? (
         <p className="scan-finding-note is-problem">
@@ -239,7 +318,7 @@ export function ScanFindingRow({
             {t("folderTaken.choose")}
           </button>
         </p>
-      ) : status === "failed" && install?.detail ? (
+      ) : status === "failed" && install?.detail && outcome?.kind !== "updating" ? (
         <p className="scan-finding-note is-problem">{t("common.technicalDetail", { detail: install.detail })}</p>
       ) : null}
 
@@ -393,6 +472,9 @@ function rowStatus(
   if (outcome?.kind === "added") return "added";
   if (outcome?.kind === "refused") return "refused";
   if (outcome?.kind === "installing") return install?.status ?? "queued";
+  if (outcome?.kind === "updating") {
+    return install?.status === "installed" ? "updated" : install?.status ?? "queued";
+  }
   if (finding.inLibrary) return "in_library";
   if (finding.ignored) return "ignored";
   return "open";

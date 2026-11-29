@@ -363,6 +363,7 @@ mod tests {
             installed_file_count: 4,
             installed_bytes: 25,
             prepared_at: "2026-08-13T00:00:00Z".to_owned(),
+            version: None,
         };
         let media_store = Arc::new(MemoryMediaStore::default());
         let service = MediaService::new(

@@ -86,8 +86,21 @@ pub struct DeliveryJob {
     pub problem: Option<DeliveryProblem>,
     pub detail: Option<String>,
     pub installation_id: Option<InstallationId>,
+    /// Set for a job that brings an installed work to its newer release.
+    #[serde(default)]
+    pub update: Option<GameUpdateRequest>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+/// An installed work to bring to the newer release a job downloads. The new
+/// version goes into a folder of its own beside the one in use, which is
+/// kept or deleted once the new one is in place.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameUpdateRequest {
+    pub installation_id: InstallationId,
+    pub keep_old: bool,
 }
 
 impl DeliveryJob {

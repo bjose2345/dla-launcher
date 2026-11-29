@@ -2,6 +2,8 @@ import type {
   ArchiveRetentionPolicy,
   AudioWaveform,
   FileNameReport,
+  GameCheats,
+  GameSaves,
   Installation,
   InstallationHealthReport,
   InstallationImage,
@@ -15,6 +17,8 @@ import type {
   LocalPersonalization,
   MaintenanceCleanupReport,
   MediaSession,
+  MissingRuntime,
+  OldVersion,
   MediaSessionItem,
   NativeVideoControlRequest,
   NativeVideoState,
@@ -161,6 +165,51 @@ export const tauriLibraryGateway: LibraryGateway = {
   },
   stopLaunch(activityId: string): Promise<LaunchActivity> {
     return invoke("stop_library_launch", { activityId });
+  },
+  readGameCheats: __DLA_TARGET_PLATFORM__ === "android"
+    ? undefined
+    : (installationId: string): Promise<GameCheats> => invoke("read_game_cheats", { installationId }),
+  turnOnGameCheats(installationId: string): Promise<GameCheats> {
+    return invoke("turn_on_game_cheats", { installationId });
+  },
+  turnOffGameCheats(installationId: string): Promise<GameCheats> {
+    return invoke("turn_off_game_cheats", { installationId });
+  },
+  setGameCheat(installationId: string, cheat: string, on: boolean): Promise<GameCheats> {
+    return invoke("set_game_cheat", { installationId, cheat, on });
+  },
+  checkCheatSheets(installationId: string): Promise<GameCheats> {
+    return invoke("check_cheat_sheets", { installationId });
+  },
+  readMissingRuntime: __DLA_TARGET_PLATFORM__ === "android"
+    ? undefined
+    : (installationId: string): Promise<MissingRuntime | null> => invoke("read_missing_runtime", { installationId }),
+  installMissingRuntime(installationId: string): Promise<MissingRuntime | null> {
+    return invoke("install_missing_runtime", { installationId });
+  },
+  listOldVersions: __DLA_TARGET_PLATFORM__ === "android"
+    ? undefined
+    : (installationId: string): Promise<OldVersion[]> => invoke("list_old_versions", { installationId }),
+  deleteOldVersion(installationId: string, folder: string): Promise<OldVersion[]> {
+    return invoke("delete_old_version", { installationId, folder });
+  },
+  readGameSaves: __DLA_TARGET_PLATFORM__ === "android"
+    ? undefined
+    : (installationId: string): Promise<GameSaves> => invoke("read_game_saves", { installationId }),
+  backUpGameSaves(installationId: string, label: string): Promise<GameSaves> {
+    return invoke("back_up_game_saves", { installationId, label });
+  },
+  restoreGameSaves(installationId: string, backupId: string): Promise<GameSaves> {
+    return invoke("restore_game_saves", { installationId, backupId });
+  },
+  deleteGameSaveBackup(installationId: string, backupId: string): Promise<GameSaves> {
+    return invoke("delete_game_save_backup", { installationId, backupId });
+  },
+  keepGameSaveBackup(installationId: string, backupId: string, kept: boolean, label: string): Promise<GameSaves> {
+    return invoke("keep_game_save_backup", { installationId, backupId, kept, label });
+  },
+  setGameSavesAfterPlaying(installationId: string, on: boolean): Promise<GameSaves> {
+    return invoke("set_game_saves_after_playing", { installationId, on });
   },
   listRecentLaunches(limit: number): Promise<LaunchActivity[]> {
     return invoke("list_recent_launches", { limit });

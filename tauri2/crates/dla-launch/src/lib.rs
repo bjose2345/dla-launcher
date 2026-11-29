@@ -19,12 +19,18 @@ use dla_domain::{
 };
 use sha2::{Digest, Sha256};
 
+#[cfg(any(target_os = "linux", test))]
+mod closed_game;
 mod enlarged;
 mod locale;
 mod magpie;
 #[cfg(any(target_os = "windows", test))]
 mod plain_drive;
 mod release;
+#[cfg(target_os = "linux")]
+mod rtp;
+#[cfg(any(target_os = "windows", test))]
+mod started_programs;
 #[cfg(target_os = "windows")]
 mod windows_process;
 
@@ -45,6 +51,10 @@ impl LaunchClock for SystemLaunchClock {
 
 struct DesktopManagedProcess {
     child: Child,
+    /// Set for a game started through Wine, whose process may stay after
+    /// its window has closed.
+    #[cfg(target_os = "linux")]
+    closed: Option<closed_game::ClosedGameWatch>,
 }
 
 impl ManagedLaunchProcess for DesktopManagedProcess {
@@ -53,14 +63,28 @@ impl ManagedLaunchProcess for DesktopManagedProcess {
     }
 
     fn try_wait(&mut self) -> Result<Option<LaunchProcessExit>, LaunchError> {
-        self.child
+        let exit = self
+            .child
             .try_wait()
             .map(|status| {
                 status.map(|status| LaunchProcessExit {
                     exit_code: status.code(),
                 })
             })
-            .map_err(|error| LaunchError::adapter(format!("could not monitor process: {error}")))
+            .map_err(|error| LaunchError::adapter(format!("could not monitor process: {error}")))?;
+        #[cfg(target_os = "linux")]
+        if exit.is_none()
+            && let Some(closed) = &mut self.closed
+            && closed.gone()
+        {
+            // The player closed the game; what is left of it only waits.
+            log::info!(target: "dla::launch", "event=game_ended_after_its_window_closed");
+            closed.end_started();
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            return Ok(Some(LaunchProcessExit { exit_code: Some(0) }));
+        }
+        Ok(exit)
     }
 
     fn terminate(&mut self) -> Result<(), LaunchError> {
@@ -72,9 +96,14 @@ impl ManagedLaunchProcess for DesktopManagedProcess {
         {
             return Ok(());
         }
+        #[cfg(target_os = "windows")]
+        let started = started_programs::StartedPrograms::of(self.child.id());
         self.child
             .kill()
-            .map_err(|error| LaunchError::adapter(format!("could not stop process: {error}")))
+            .map_err(|error| LaunchError::adapter(format!("could not stop process: {error}")))?;
+        #[cfg(target_os = "windows")]
+        started.end();
+        Ok(())
     }
 
     fn wait(&mut self) -> Result<LaunchProcessExit, LaunchError> {
@@ -94,6 +123,7 @@ pub struct DesktopLaunchExecutor {
     gamescope_binary: String,
     locale: Option<LocaleRemulator>,
     magpie: Option<Magpie>,
+    runtime_downloads: Option<PathBuf>,
 }
 
 impl DesktopLaunchExecutor {
@@ -105,7 +135,14 @@ impl DesktopLaunchExecutor {
             gamescope_binary: gamescope_binary(),
             locale: None,
             magpie: None,
+            runtime_downloads: None,
         }
+    }
+
+    /// Keeps the runtimes it fetches for games in this folder, on Linux.
+    pub fn with_runtime_downloads(mut self, folder: PathBuf) -> Self {
+        self.runtime_downloads = Some(folder);
+        self
     }
 
     /// Runs the works the player asked for in a Japanese locale through
@@ -130,6 +167,7 @@ impl DesktopLaunchExecutor {
             gamescope_binary: "gamescope".to_owned(),
             locale: None,
             magpie: None,
+            runtime_downloads: None,
         }
     }
 }
@@ -507,7 +545,50 @@ impl Default for DesktopLaunchExecutor {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl DesktopLaunchExecutor {
+    /// The program of a Windows game the plan starts through Wine, and the
+    /// loader it starts with.
+    fn wine_game(&self, plan: &LaunchExecutionPlan) -> Option<(PathBuf, &str)> {
+        if plan.action != LaunchActionKind::LaunchExecutable
+            || select_adapter(plan).ok()? != LaunchAdapter::LinuxWine
+        {
+            return None;
+        }
+        let target = resolve_launch_target(&plan.root_path, &plan.relative_target, None).ok()?;
+        let wine = self.wine_program(&target);
+        Some((target, wine))
+    }
+}
+
 impl LaunchExecutor for DesktopLaunchExecutor {
+    #[cfg(target_os = "linux")]
+    fn missing_runtime(
+        &self,
+        plan: &LaunchExecutionPlan,
+    ) -> Result<Option<dla_domain::launch::MissingRuntime>, LaunchError> {
+        Ok(self
+            .wine_game(plan)
+            .and_then(|(target, wine)| rtp::missing(&target, wine))
+            .map(rtp::Rtp::missing))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn install_runtime(
+        &self,
+        plan: &LaunchExecutionPlan,
+        runtime: dla_domain::launch::GameRuntime,
+    ) -> Result<(), LaunchError> {
+        let (_, wine) = self
+            .wine_game(plan)
+            .ok_or_else(|| LaunchError::adapter("the work does not start through Wine"))?;
+        let downloads = self
+            .runtime_downloads
+            .as_ref()
+            .ok_or_else(|| LaunchError::adapter("the launcher has no folder for runtimes"))?;
+        rtp::install(rtp::of(runtime), wine, downloads)
+    }
+
     fn execute(&self, plan: &LaunchExecutionPlan) -> Result<LaunchExecutionResult, LaunchError> {
         if plan.action != LaunchActionKind::LaunchExecutable {
             return Err(LaunchError::adapter(
@@ -561,7 +642,12 @@ impl LaunchExecutor for DesktopLaunchExecutor {
                 .map(|process| Box::new(process) as Box<dyn ManagedLaunchProcess>)
         } else {
             start(false).map(|child| {
-                Box::new(DesktopManagedProcess { child }) as Box<dyn ManagedLaunchProcess>
+                Box::new(DesktopManagedProcess {
+                    #[cfg(target_os = "linux")]
+                    closed: (adapter == LaunchAdapter::LinuxWine)
+                        .then(|| closed_game::ClosedGameWatch::new(child.id())),
+                    child,
+                }) as Box<dyn ManagedLaunchProcess>
             })
         };
         let process = process.map_err(|error| {

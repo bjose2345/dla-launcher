@@ -11,6 +11,7 @@ export const tauriDeliveryGateway: DeliveryGateway = {
   signIn: (username, password) => invoke("delivery_sign_in", { username, password }),
   signOut: () => invoke("delivery_sign_out"),
   install: (workCode) => invoke("delivery_install", { workCode }),
+  updateInstallation: (installationId, keepOld) => invoke("delivery_update", { installationId, keepOld }),
   pause: (jobId) => invoke("delivery_pause", { jobId }),
   resume: (jobId) => invoke("delivery_resume", { jobId }),
   cancel: (jobId) => invoke("delivery_cancel", { jobId }),

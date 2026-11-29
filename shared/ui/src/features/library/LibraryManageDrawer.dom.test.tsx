@@ -205,6 +205,61 @@ describe("LibraryManageDrawer", () => {
     expect(screen.getByRole("button", { name: "Find in catalog…" })).toBeTruthy();
   });
 
+  it("keeps the Cheats tab closed for a game the launcher has no cheats for, and opens it for one it has", async () => {
+    const none = libraryGateway();
+    none.readGameCheats = vi.fn().mockResolvedValue({
+      installationId: "installation-1", available: false, on: false, tested: [], installed: null, revision: 0, sheetsCheckedAt: null, cheats: [],
+    });
+    const first = renderDrawer(none);
+
+    const closed = await screen.findByRole("tab", { name: "Cheats" });
+    await waitFor(() => expect(closed.getAttribute("title")).toBe("No cheats for this work yet."));
+    expect(closed).toHaveProperty("disabled", true);
+    first.unmount();
+
+    const some = libraryGateway();
+    some.readGameCheats = vi.fn().mockResolvedValue({
+      installationId: "installation-1",
+      available: true,
+      on: false,
+      tested: [{ day: "2026-11-12", version: "1.11" }],
+      installed: null,
+      cheats: [{ id: "max_money", name: {}, on: false, changesSave: true }],
+      revision: 1,
+      sheetsCheckedAt: null,
+    });
+    renderDrawer(some);
+
+    const open = await screen.findByRole("tab", { name: "Cheats" });
+    await waitFor(() => expect(open).toHaveProperty("disabled", false));
+    fireEvent.click(open);
+    expect(await screen.findByRole("switch", { name: /Cheats for this game/ })).toBeTruthy();
+  });
+
+  it("keeps the Saves tab closed for a game whose saves the launcher cannot find, and opens it for one it can", async () => {
+    const unknown = libraryGateway();
+    unknown.readGameSaves = vi.fn().mockResolvedValue({
+      installationId: "installation-1", available: false, afterPlaying: true, files: 0, bytes: 0, backedUp: false, installed: null, backups: [],
+    });
+    const first = renderDrawer(unknown);
+
+    const closed = await screen.findByRole("tab", { name: "Saves" });
+    await waitFor(() => expect(closed.getAttribute("title")).toBe("The launcher does not know where this game keeps its saves."));
+    expect(closed).toHaveProperty("disabled", true);
+    first.unmount();
+
+    const known = libraryGateway();
+    known.readGameSaves = vi.fn().mockResolvedValue({
+      installationId: "installation-1", available: true, afterPlaying: true, files: 22, bytes: 380928, backedUp: false, installed: null, backups: [],
+    });
+    renderDrawer(known);
+
+    const open = await screen.findByRole("tab", { name: "Saves" });
+    await waitFor(() => expect(open).toHaveProperty("disabled", false));
+    fireEvent.click(open);
+    expect(await screen.findByRole("button", { name: "Back up now" })).toBeTruthy();
+  });
+
   it("chooses what the work starts with, marking the recommended file", async () => {
     const gateway = libraryGateway();
     renderDrawer(gateway);

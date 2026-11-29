@@ -18,7 +18,7 @@ import { AnimatedDots } from "../../app/AnimatedDots";
 import { ProgressBar, timeLeftText } from "../../app/ProgressBar";
 import { DeliverySignIn } from "../delivery/DeliverySignIn";
 import { formatFileSize } from "../library/imageViewerModel";
-import { patronPlansUrl } from "../delivery/deliveryText";
+import { EliteWays } from "../delivery/EliteWays";
 import type { DeliveryGateway } from "../delivery/types";
 import { acceptDeliveryView } from "../delivery/useDelivery";
 import { usePresentation } from "../../preferences/PresentationProvider";
@@ -396,9 +396,7 @@ function PackRow({
           <p className="translation-pack-offer">
             <span><Lock aria-hidden="true" />{t("translation.pack.forElite")}</span>
           </p>
-          <button className="library-manage-link" type="button" onClick={() => onOpenPlans(patronPlansUrl(locale))}>
-            {t("delivery.plansLink")}
-          </button>
+          <EliteWays layout="line" onOpen={onOpenPlans} />
         </div>
       ) : null}
       {pack.access === "sign_in" ? (
@@ -415,9 +413,7 @@ function PackRow({
             </div>
           ) : null}
           {/* Only Elite members have a DLA account. */}
-          <button className="library-manage-link" type="button" onClick={() => onOpenPlans(patronPlansUrl(locale))}>
-            {t("delivery.plansLink")}
-          </button>
+          <EliteWays layout="line" onOpen={onOpenPlans} />
         </div>
       ) : null}
       {error ? (

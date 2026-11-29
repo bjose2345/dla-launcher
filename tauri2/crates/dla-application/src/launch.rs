@@ -14,8 +14,8 @@ use dla_domain::{
         LaunchTarget, MediaType, RelativePath,
     },
     launch::{
-        LaunchActivity, LaunchActivityId, LaunchActivityStatus, LaunchAdapter, PictureFilter,
-        WindowScale,
+        GameRuntime, LaunchActivity, LaunchActivityId, LaunchActivityStatus, LaunchAdapter,
+        MissingRuntime, PictureFilter, WindowScale,
     },
     translation::UnpackedProgram,
 };
@@ -156,6 +156,27 @@ impl LaunchError {
 
 pub trait LaunchExecutor: Send + Sync {
     fn execute(&self, plan: &LaunchExecutionPlan) -> Result<LaunchExecutionResult, LaunchError>;
+
+    /// A runtime the work's program needs and the system lacks. Nothing
+    /// where the executor cannot tell.
+    fn missing_runtime(
+        &self,
+        _plan: &LaunchExecutionPlan,
+    ) -> Result<Option<MissingRuntime>, LaunchError> {
+        Ok(None)
+    }
+
+    /// Fetches the runtime from its maker and installs it where the work's
+    /// program runs.
+    fn install_runtime(
+        &self,
+        _plan: &LaunchExecutionPlan,
+        _runtime: GameRuntime,
+    ) -> Result<(), LaunchError> {
+        Err(LaunchError::adapter(
+            "runtimes cannot be installed on this system",
+        ))
+    }
 }
 
 pub trait ManagedLaunchProcess: Send {
@@ -457,6 +478,39 @@ impl LaunchService {
         self.activities
             .read_launch_activity(activity_id)?
             .ok_or_else(|| LaunchError::ActivityNotFound(activity_id.0.clone()))
+    }
+
+    /// A runtime the installation's game needs and the system lacks. Nothing
+    /// for a work that cannot be started as it is.
+    pub fn missing_runtime(
+        &self,
+        installation_id: &InstallationId,
+    ) -> Result<Option<MissingRuntime>, LaunchError> {
+        let installation = self
+            .installations
+            .read(installation_id)?
+            .ok_or_else(|| LaunchError::NotFound(installation_id.0.clone()))?;
+        match self.build_plan(&installation) {
+            Ok(plan) => self.executor.missing_runtime(&plan),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Installs the runtime the installation's game lacks, and answers with
+    /// what it still lacks afterwards.
+    pub fn install_missing_runtime(
+        &self,
+        installation_id: &InstallationId,
+    ) -> Result<Option<MissingRuntime>, LaunchError> {
+        let installation = self
+            .installations
+            .read(installation_id)?
+            .ok_or_else(|| LaunchError::NotFound(installation_id.0.clone()))?;
+        let plan = self.build_plan(&installation)?;
+        if let Some(missing) = self.executor.missing_runtime(&plan)? {
+            self.executor.install_runtime(&plan, missing.runtime)?;
+        }
+        self.executor.missing_runtime(&plan)
     }
 
     /// Whether a game this launcher started is still running.
@@ -1301,6 +1355,7 @@ mod tests {
             installed_file_count: 1,
             installed_bytes: 7,
             prepared_at: "2026-08-09T00:00:00Z".to_owned(),
+            version: None,
         }
     }
 

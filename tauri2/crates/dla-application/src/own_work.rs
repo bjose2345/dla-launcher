@@ -849,6 +849,7 @@ mod tests {
             installed_file_count: 2,
             installed_bytes: 10,
             prepared_at: "2026-10-28T00:00:00Z".to_owned(),
+            version: None,
         };
         let (service, artwork, inventory) = service(
             installation(&[], &[]),

@@ -158,6 +158,9 @@ const supportRoute = createRoute({
 const scannerRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/scanner",
+  validateSearch: (search: Record<string, unknown>): { scan?: "start" } => ({
+    scan: search.scan === "start" ? "start" as const : undefined,
+  }),
   component: ScannerRoute,
 });
 
@@ -358,9 +361,12 @@ function launcherNavigation(
 
 function ScannerRoute() {
   const navigate = scannerRoute.useNavigate();
+  const { scan } = scannerRoute.useSearch();
   return (
     <LazyRoute>
       <ScannerPage
+        scanOnOpen={scan === "start"}
+        onScannedOnOpen={() => navigate({ to: "/scanner", search: {}, replace: true })}
         gateway={tauriScannerGateway}
         libraryGateway={tauriLibraryGateway}
         catalogGateway={tauriCatalogGateway}
@@ -390,6 +396,7 @@ function LibraryRoute() {
         catalogGateway={tauriCatalogGateway}
         searchGateway={tauriSearchGateway}
         installs={__DLA_TARGET_PLATFORM__ === "android" ? undefined : tauriScannerGateway}
+        onFindUpdateOnThisPc={() => navigate({ to: "/scanner", search: { scan: "start" } })}
         addGateway={__DLA_TARGET_PLATFORM__ === "android" ? undefined : tauriLibraryAddGateway}
         manage={manage
           ? {
@@ -554,6 +561,8 @@ function WorkRoute() {
           params: { installationId },
         })}
         deliveryGateway={deliveryGateway}
+        installs={__DLA_TARGET_PLATFORM__ === "android" ? undefined : tauriScannerGateway}
+        onFindUpdateOnThisPc={() => navigate({ to: "/scanner", search: { scan: "start" } })}
         onInstallAndroidApp={__DLA_TARGET_PLATFORM__ === "android"
           ? (work) => navigate({ to: "/android-packages", search: { work } })
           : undefined}

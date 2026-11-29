@@ -4,9 +4,9 @@ use std::sync::Arc;
 use dla_domain::{
     installation::{Installation, InstallationId, ManualCatalogIdentity},
     package::{
-        ArchiveRetentionPolicy, PackageInspection, PackagePreparationCounters,
-        PackagePreparationProgress, PackagePreparationStage, PackageSafety, PackageSourceSet,
-        PackageSourceSetKind, PreparedPackageInstallation,
+        ArchiveRetentionPolicy, CatalogPackageRelease, PackageInspection,
+        PackagePreparationCounters, PackagePreparationProgress, PackagePreparationStage,
+        PackageSafety, PackageSourceSet, PackageSourceSetKind, PreparedPackageInstallation,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,10 @@ pub struct ExecutePackagePreparationRequest {
     pub destination_conflict_policy: PackageDestinationConflictPolicy,
     pub archive_retention: ArchiveRetentionPolicy,
     pub prepared_at: String,
+    /// An update: the work is installed, and its newer release, whose
+    /// archives are in this folder, goes into a folder of its own beside
+    /// the one in use, which is left as it is.
+    pub update_from: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -221,13 +225,22 @@ impl PackagePreparationService {
             .package_inspection
             .clone()
             .ok_or(PackagePreparationError::MissingInspection)?;
-        if let Some(prepared) = self
-            .preparations
-            .read_prepared_package(&request.installation_id)?
-        {
-            return Err(PackagePreparationError::AlreadyPrepared(
-                prepared.destination_root,
-            ));
+        match (
+            self.preparations
+                .read_prepared_package(&request.installation_id)?,
+            request.update_from.is_some(),
+        ) {
+            (Some(prepared), false) => {
+                return Err(PackagePreparationError::AlreadyPrepared(
+                    prepared.destination_root,
+                ));
+            }
+            (None, true) => {
+                return Err(PackagePreparationError::adapter(
+                    "the work to update is not installed",
+                ));
+            }
+            _ => {}
         }
         if inspection.safety != PackageSafety::Safe {
             return Err(PackagePreparationError::UnsafePackage);
@@ -248,7 +261,16 @@ impl PackagePreparationService {
             "Validating destination, package volumes, and available disk space",
         ))?;
 
-        let destination_name = destination_name(&installation, &inspection);
+        let destination_name = match request.update_from {
+            Some(_) => versioned_destination_name(&installation, &inspection),
+            None => destination_name(&installation, &inspection),
+        };
+        // An update's archives were downloaded apart from where the work
+        // was first added from.
+        let source_root = request
+            .update_from
+            .clone()
+            .unwrap_or_else(|| installation.root_path.clone());
         let destination_preview =
             self.inspect_destination_preview(PackageDestinationInspection {
                 installation_id: request.installation_id.clone(),
@@ -268,7 +290,7 @@ impl PackagePreparationService {
         let execution = PackageInstallExecution {
             operation_id: request.operation_id.clone(),
             installation_id: request.installation_id.clone(),
-            source_root: installation.root_path.clone(),
+            source_root: source_root.clone(),
             destination_parent: request.destination_parent.clone(),
             destination_name,
             destination_conflict_policy: request.destination_conflict_policy,
@@ -293,6 +315,10 @@ impl PackagePreparationService {
             installed_file_count: extracted.installed_file_count,
             installed_bytes: extracted.installed_bytes,
             prepared_at: request.prepared_at,
+            version: inspection
+                .catalog_release
+                .as_ref()
+                .and_then(CatalogPackageRelease::game_version),
         };
         if let Err(error) = self.preparations.save_prepared_package(&prepared) {
             let _ = self.installer.rollback(&prepared.destination_root);
@@ -311,7 +337,7 @@ impl PackagePreparationService {
             })?;
             match self
                 .installer
-                .delete_sources(&installation.root_path, &prepared.source_set)
+                .delete_sources(&source_root, &prepared.source_set)
             {
                 Ok(()) => prepared.sources_deleted = true,
                 Err(error) => prepared.source_cleanup_error = Some(error.to_string()),
@@ -371,6 +397,28 @@ impl PackagePreparationService {
         }
         Ok(preview)
     }
+}
+
+/// The folder of a newer release beside the one in use: always named by
+/// its version, so it is never the folder the work is played from now.
+fn versioned_destination_name(
+    installation: &Installation,
+    inspection: &PackageInspection,
+) -> String {
+    let named = destination_name(installation, inspection);
+    let Some(release) = inspection.catalog_release.as_ref() else {
+        return named;
+    };
+    if release.rom_count > 1 && release.rom_position > 0 {
+        return named;
+    }
+    let label = [release.version.as_str(), release.update_date.as_str()]
+        .into_iter()
+        .find(|value| !value.trim().is_empty())
+        .map(str::trim)
+        .map(sanitize_directory_name)
+        .unwrap_or_else(|| "update".to_owned());
+    sanitize_directory_name(&format!("{named} ({label})"))
 }
 
 fn destination_name(installation: &Installation, inspection: &PackageInspection) -> String {
@@ -469,8 +517,8 @@ mod tests {
             RelativePath,
         },
         package::{
-            ArchiveFormat, CatalogPackageRelease, InstallPlan, PackageClassification,
-            PackageContentKind, PackageSourceSetKind, SourceArtifact, SourceArtifactKind,
+            ArchiveFormat, GameVersion, InstallPlan, PackageClassification, PackageContentKind,
+            PackageSourceSetKind, SourceArtifact, SourceArtifactKind,
         },
         scanner::ScanEntryId,
     };
@@ -535,7 +583,7 @@ mod tests {
             &self,
             _installation_id: &InstallationId,
         ) -> Result<Option<PreparedPackageInstallation>, PackagePreparationError> {
-            Ok(None)
+            Ok(self.saved.lock().expect("preparations").last().cloned())
         }
 
         fn save_prepared_package(
@@ -561,6 +609,7 @@ mod tests {
         destination_preview: Mutex<Option<PackageDestinationPreview>>,
         commits: AtomicUsize,
         deletes: AtomicUsize,
+        deleted_from: Mutex<Vec<String>>,
     }
 
     impl PackageInstaller for RecordingInstaller {
@@ -619,10 +668,14 @@ mod tests {
 
         fn delete_sources(
             &self,
-            _source_root: &str,
+            source_root: &str,
             _source_set: &PackageSourceSet,
         ) -> Result<(), PackagePreparationError> {
             self.deletes.fetch_add(1, Ordering::AcqRel);
+            self.deleted_from
+                .lock()
+                .expect("deleted from")
+                .push(source_root.to_owned());
             if self.delete_error {
                 Err(PackagePreparationError::adapter("cleanup fixture failure"))
             } else {
@@ -818,6 +871,99 @@ mod tests {
         assert_eq!(preparations.saved.lock().expect("preparations").len(), 2);
     }
 
+    #[test]
+    fn an_update_unpacks_the_download_beside_the_folder_in_use_and_keeps_its_version() {
+        let preparations = Arc::new(MemoryPreparations {
+            saved: Mutex::new(Vec::new()),
+            fail_next_save: std::sync::atomic::AtomicBool::new(false),
+        });
+        let installer = Arc::new(recording_installer(false, false));
+        service(Arc::clone(&preparations), Arc::clone(&installer))
+            .execute(
+                request(ArchiveRetentionPolicy::Keep),
+                &PackagePreparationCancellationToken::default(),
+                &NoopProgress,
+            )
+            .expect("first installation");
+        let mut newer = installation();
+        newer
+            .detection
+            .package_inspection
+            .as_mut()
+            .expect("inspection")
+            .catalog_release = Some(CatalogPackageRelease {
+            rom_position: 0,
+            rom_count: 1,
+            name: "RJ000001.zip".to_owned(),
+            version: "1.12".to_owned(),
+            update_date: "2026-12-01".to_owned(),
+        });
+        let service = PackagePreparationService::new(
+            Arc::new(MemoryInstallations {
+                installation: newer,
+            }),
+            Arc::clone(&preparations) as Arc<dyn PackagePreparationStore>,
+            Arc::clone(&installer) as Arc<dyn PackageInstaller>,
+        );
+
+        let updated = service
+            .execute(
+                ExecutePackagePreparationRequest {
+                    update_from: Some("/library/.dla-downloads/RJ000001".to_owned()),
+                    ..request(ArchiveRetentionPolicy::DeleteAfterVerifiedInstall)
+                },
+                &PackagePreparationCancellationToken::default(),
+                &NoopProgress,
+            )
+            .expect("update");
+
+        let executions = installer.executions.lock().expect("executions");
+        assert_eq!(
+            executions[1].source_root,
+            "/library/.dla-downloads/RJ000001"
+        );
+        assert_eq!(executions[1].destination_name, "RJ000001 (1.12)");
+        // The archives the work was first added from are the user's own.
+        assert_eq!(
+            installer
+                .deleted_from
+                .lock()
+                .expect("deleted from")
+                .as_slice(),
+            ["/library/.dla-downloads/RJ000001"]
+        );
+        assert_eq!(
+            updated.version,
+            Some(GameVersion {
+                day: "2026-12-01".to_owned(),
+                version: Some("1.12".to_owned()),
+            })
+        );
+    }
+
+    #[test]
+    fn an_update_needs_the_work_unpacked() {
+        let preparations = Arc::new(MemoryPreparations {
+            saved: Mutex::new(Vec::new()),
+            fail_next_save: std::sync::atomic::AtomicBool::new(false),
+        });
+        let installer = Arc::new(recording_installer(false, false));
+
+        let error = service(preparations, Arc::clone(&installer))
+            .execute(
+                ExecutePackagePreparationRequest {
+                    update_from: Some("/library/.dla-downloads/RJ000001".to_owned()),
+                    ..request(ArchiveRetentionPolicy::Keep)
+                },
+                &PackagePreparationCancellationToken::default(),
+                &NoopProgress,
+            )
+            .expect_err("nothing to update");
+
+        assert!(matches!(error, PackagePreparationError::Adapter(_)));
+        assert!(installer.executions.lock().expect("executions").is_empty());
+    }
+
     fn service(
         preparations: Arc<MemoryPreparations>,
         installer: Arc<RecordingInstaller>,
@@ -840,11 +986,13 @@ mod tests {
             destination_preview: Mutex::new(None),
             commits: AtomicUsize::new(0),
             deletes: AtomicUsize::new(0),
+            deleted_from: Mutex::new(Vec::new()),
         }
     }
 
     fn request(archive_retention: ArchiveRetentionPolicy) -> ExecutePackagePreparationRequest {
         ExecutePackagePreparationRequest {
+            update_from: None,
             operation_id: "operation".to_owned(),
             installation_id: InstallationId("installation".to_owned()),
             destination_parent: "/library".to_owned(),

@@ -352,7 +352,7 @@ end
                             .unwrap()
                             .strip_suffix(".png")
                             .unwrap()
-                            .to_owned(),
+                            .replace(std::path::MAIN_SEPARATOR, "/"),
                         png: fs::read(entry.path()).unwrap(),
                     })
                     .collect::<Vec<_>>()

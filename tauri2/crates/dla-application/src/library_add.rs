@@ -668,6 +668,8 @@ mod tests {
             installation_id: InstallationId("installation-9".to_owned()),
             same_files: true,
             work_code: None,
+            installed: None,
+            update: false,
         });
         let mut mixed = found("source-1", "directory:b", LibraryAddPlacement::Move);
         mixed.finding.state = ScanFindingState::Mixed;

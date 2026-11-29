@@ -42,12 +42,143 @@
 }
 
 .delivery-dialog-plans {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
   margin: 18px 0 0;
   color: var(--app-muted);
   font-size: 0.8rem;
+}
+
+.delivery-ways {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.delivery-way {
+  display: grid;
+  gap: 2px;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--app-border);
+  background: var(--app-backdrop);
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.delivery-way:hover {
+  box-shadow: inset 0 0 0 1px var(--color-primary);
+}
+
+.delivery-way.is-selected {
+  box-shadow: inset 0 0 0 2px var(--color-primary);
+  background: color-mix(in oklch, var(--color-primary) 10%, var(--app-backdrop));
+}
+
+.delivery-way:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.delivery-way span {
+  color: var(--app-muted);
+  font-size: 0.76rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+/* The update window: where the new version comes from, what is kept, and
+   what happens to the version in use. */
+.game-update-dialog {
+  width: min(520px, 100%);
+}
+
+.game-update-dialog .delivery-dialog-body {
+  padding-top: 24px;
+}
+
+.game-update-dialog .delivery-dialog-lead {
+  margin-bottom: 4px;
+}
+
+.game-update-dialog h3,
+.game-update-old legend {
+  margin: 16px 0 6px;
+  padding: 0;
+  color: var(--app-muted);
+  font-size: 0.72rem;
+  font-weight: 750;
+}
+
+.game-update-kept {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  font-size: 0.84rem;
+  list-style: none;
+}
+
+.game-update-kept li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.game-update-kept svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--color-success);
+}
+
+.game-update-old {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: 0.86rem;
+}
+
+.game-update-old label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.game-update-dialog .delivery-problem {
+  margin-top: 12px;
+}
+
+.game-update-dialog .delivery-dialog-actions {
+  margin-top: 18px;
+}
+
+.delivery-way strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-base-content);
+  font-size: 0.86rem;
+  font-weight: 750;
+}
+
+.delivery-way svg {
+  width: 15px;
+  height: 15px;
+}
+
+.delivery-ways-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0;
+  font-size: 0.82rem;
 }
 
 .delivery-work-hint {

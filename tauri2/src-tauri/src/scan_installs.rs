@@ -15,18 +15,22 @@ use dla_application::{
         PackageDestinationConflictPolicy, PackageDestinationState, PackagePreparationError,
     },
     scan_findings::{
-        AddScanFindingsRequest, AddedScanFinding, ScanFindingError, ScanFindingRefusal,
-        ScanFindingService,
+        AddScanFindingsRequest, AddedScanFinding, FoundUpdate, ScanFindingError,
+        ScanFindingRefusal, ScanFindingService,
     },
 };
 use dla_domain::{
     installation::{InstallationId, InstallationStatus, ManualCatalogIdentity},
     package::ArchiveRetentionPolicy,
+    scanner::ScanSessionId,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use crate::package_preparation::PackagePreparationController;
+use crate::{
+    game_update::{GameUpdates, NewRelease, NotRead, Updated},
+    package_preparation::PackagePreparationController,
+};
 
 pub const SCAN_INSTALLS_CHANGED_EVENT: &str = "scan-installs-changed";
 
@@ -106,6 +110,14 @@ struct Queued {
     identity: Option<ManualCatalogIdentity>,
     retention: ArchiveRetentionPolicy,
     policy: PackageDestinationConflictPolicy,
+    /// Set when the archive is a newer release of the installed work
+    /// `installation_id` names, which is brought to it.
+    update: Option<QueuedUpdate>,
+}
+
+struct QueuedUpdate {
+    found: FoundUpdate,
+    keep_old: bool,
 }
 
 #[derive(Default)]
@@ -124,6 +136,7 @@ pub struct ScanInstallController {
     review: Arc<InstallationReviewService>,
     maintenance: Arc<LibraryMaintenanceService>,
     folders: Arc<dyn InstallFolderStore>,
+    updates: Option<Arc<GameUpdates>>,
     app: AppHandle,
     state: Mutex<State>,
     worker: AtomicBool,
@@ -149,11 +162,19 @@ impl ScanInstallController {
             review,
             maintenance,
             folders,
+            updates: None,
             app,
             state: Mutex::new(State::default()),
             worker: AtomicBool::new(false),
             revision: AtomicU64::new(0),
         }
+    }
+
+    /// With these, an archive that is a newer release of an installed work
+    /// can update it.
+    pub fn with_updates(mut self, updates: Arc<GameUpdates>) -> Self {
+        self.updates = Some(updates);
+        self
     }
 
     pub fn view(&self) -> ScanInstallView {
@@ -308,6 +329,19 @@ impl ScanInstallController {
         retention: ArchiveRetentionPolicy,
         policy: PackageDestinationConflictPolicy,
     ) -> bool {
+        self.enqueue_item(
+            install,
+            Queued {
+                installation_id: InstallationId(String::new()),
+                identity,
+                retention,
+                policy,
+                update: None,
+            },
+        )
+    }
+
+    fn enqueue_item(&self, install: ScanInstall, mut item: Queued) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
@@ -324,14 +358,48 @@ impl ScanInstallController {
         state
             .installs
             .retain(|existing| existing.installation_id != install.installation_id);
-        state.queue.push_back(Queued {
-            installation_id: install.installation_id.clone(),
-            identity,
-            retention,
-            policy,
-        });
+        item.installation_id = install.installation_id.clone();
+        state.queue.push_back(item);
         state.installs.push(install);
         true
+    }
+
+    /// Queues the update of an installed work from an archive the scan
+    /// found, which holds a newer release of it. The archive stays where it
+    /// is.
+    pub fn update(
+        self: &Arc<Self>,
+        session_id: &ScanSessionId,
+        key: &str,
+        keep_old: bool,
+    ) -> Result<ScanInstallView, ScanFindingError> {
+        if self.updates.is_none() {
+            return Err(ScanFindingError::Failed(
+                "updates are not available here".to_owned(),
+            ));
+        }
+        let found = self.findings.found_update(session_id, key)?;
+        let install = ScanInstall {
+            installation_id: found.installed.clone(),
+            key: found.key.clone(),
+            name: found.name.clone(),
+            work_code: found.work_code.clone(),
+            status: ScanInstallStatus::Queued,
+            detail: None,
+            conflict: None,
+        };
+        let item = Queued {
+            installation_id: found.installed.clone(),
+            identity: None,
+            retention: ArchiveRetentionPolicy::Keep,
+            policy: PackageDestinationConflictPolicy::Refuse,
+            update: Some(QueuedUpdate { found, keep_old }),
+        };
+        if self.enqueue_item(install, item) {
+            self.kick();
+            self.changed();
+        }
+        Ok(self.view())
     }
 
     /// Installs an archive the Library already records but has not unpacked,
@@ -370,6 +438,7 @@ impl ScanInstallController {
     /// Stops a queued or running install and forgets the work, as Undo does;
     /// the scanned archives stay where they are.
     pub fn cancel(&self, installation_id: &InstallationId) -> ScanInstallView {
+        // A queued update names a work that is in the Library and stays.
         let removed_from_queue = {
             let mut state = self
                 .state
@@ -379,8 +448,8 @@ impl ScanInstallController {
                 .queue
                 .iter()
                 .position(|item| &item.installation_id == installation_id);
-            if let Some(position) = queued {
-                state.queue.remove(position);
+            let removed = queued.and_then(|position| state.queue.remove(position));
+            if removed.is_some() {
                 set_status(
                     &mut state,
                     installation_id,
@@ -390,10 +459,12 @@ impl ScanInstallController {
             } else if let Some(cancel) = state.cancels.get(installation_id) {
                 cancel.cancel();
             }
-            queued.is_some()
+            removed.map(|item| item.update.is_some())
         };
-        if removed_from_queue {
-            self.forget(installation_id);
+        if let Some(update) = removed_from_queue {
+            if !update {
+                self.forget(installation_id);
+            }
             self.changed();
         }
         self.view()
@@ -452,7 +523,8 @@ impl ScanInstallController {
 
     fn install(&self, (queued, cancel): (Queued, CancellationToken)) {
         let id = queued.installation_id.clone();
-        let conflict = (queued.policy == PackageDestinationConflictPolicy::Refuse)
+        let updating = queued.update.is_some();
+        let conflict = (!updating && queued.policy == PackageDestinationConflictPolicy::Refuse)
             .then(|| self.conflict(&id))
             .flatten();
         let (status, detail) = match &conflict {
@@ -463,9 +535,11 @@ impl ScanInstallController {
                     conflict.folder_name
                 )),
             ),
+            None if updating => self.update_installed(queued, &cancel),
             None => self.prepare_and_confirm(queued, &cancel),
         };
-        if status == ScanInstallStatus::Cancelled {
+        // An update that stopped leaves the installed work as it was.
+        if status == ScanInstallStatus::Cancelled && !updating {
             self.forget(&id);
         }
         log::info!(
@@ -509,6 +583,44 @@ impl ScanInstallController {
         })
     }
 
+    /// Brings the installed work to the release in the found archive, as
+    /// an update from the Archive does, and keeps the archive.
+    fn update_installed(
+        &self,
+        queued: Queued,
+        cancel: &CancellationToken,
+    ) -> (ScanInstallStatus, Option<String>) {
+        let (Some(updates), Some(update)) = (&self.updates, queued.update) else {
+            return (
+                ScanInstallStatus::Failed,
+                Some("updates are not available here".to_owned()),
+            );
+        };
+        let cancelled = || cancel.is_cancelled();
+        let outcome = updates.update(
+            &self.preparation,
+            &queued.installation_id,
+            NewRelease {
+                folder: &update.found.folder,
+                retention: ArchiveRetentionPolicy::Keep,
+                keep_old: update.keep_old,
+            },
+            || {
+                self.findings
+                    .read_update(&update.found)
+                    .map_err(|error| NotRead::<()>::Failed(error.to_string()))
+            },
+            &cancelled,
+            &|_| {},
+        );
+        match outcome {
+            Ok(Updated::Installed) => (ScanInstallStatus::Installed, None),
+            Ok(Updated::NeedsReview(detail)) => (ScanInstallStatus::NeedsReview, Some(detail)),
+            Ok(Updated::Cancelled | Updated::Stopped(())) => (ScanInstallStatus::Cancelled, None),
+            Err(error) => (ScanInstallStatus::Failed, Some(error)),
+        }
+    }
+
     fn prepare_and_confirm(
         &self,
         queued: Queued,
@@ -530,6 +642,7 @@ impl ScanInstallController {
             folder,
             queued.policy,
             queued.retention,
+            None,
             &cancelled,
             &|_| {},
         ) {

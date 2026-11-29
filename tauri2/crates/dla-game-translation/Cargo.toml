@@ -16,6 +16,7 @@ hex.workspace = true
 lz4_flex.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+ureq.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]

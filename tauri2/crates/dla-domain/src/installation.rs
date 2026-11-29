@@ -2,7 +2,7 @@ use std::{collections::HashSet, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::package::PackageInspection;
+use crate::package::{GameVersion, PackageInspection, PreparedPackageInstallation};
 use crate::scanner::{ScanMatchConfidence, ScanRootId, ScanSessionId};
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
@@ -373,6 +373,29 @@ impl InstallationDetection {
 }
 
 impl Installation {
+    /// The version of the game as installed, when it came from a package
+    /// that says which release it is.
+    pub fn game_version(&self) -> Option<GameVersion> {
+        self.detection
+            .package_inspection
+            .as_ref()?
+            .catalog_release
+            .as_ref()?
+            .game_version()
+    }
+
+    /// The version of the game in the folder it is played from: the one
+    /// unpacked there, or for a work unpacked before the launcher kept
+    /// that, the one its package says.
+    pub fn installed_version(
+        &self,
+        prepared: Option<&PreparedPackageInstallation>,
+    ) -> Option<GameVersion> {
+        prepared
+            .and_then(|prepared| prepared.version.clone())
+            .or_else(|| self.game_version())
+    }
+
     pub fn effective_catalog_work_code(&self) -> Option<&str> {
         match &self.overrides.catalog_identity {
             Some(ManualCatalogIdentity::CatalogWork { work_code }) => Some(work_code),

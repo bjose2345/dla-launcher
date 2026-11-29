@@ -2761,6 +2761,78 @@ button.catalog-page.ellipsis {
   color: var(--color-error);
 }
 
+.runtime-notice {
+  display: flex;
+  flex: 0 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-left: 2px solid var(--color-warning);
+  background: color-mix(in srgb, var(--color-base-200) 92%, transparent);
+  color: var(--color-base-content);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.runtime-notice > svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--color-warning);
+}
+
+.runtime-notice > div {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.runtime-notice p {
+  margin: 2px 0 0;
+}
+
+.runtime-notice-problem {
+  color: var(--color-error);
+}
+
+.game-update {
+  display: grid;
+  flex: 0 0 100%;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin: 8px 0 0;
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.game-update-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border-left: 2px solid var(--color-primary);
+  background: color-mix(in srgb, var(--color-base-200) 92%, transparent);
+  color: var(--color-base-content);
+}
+
+.game-update-notice > svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--color-primary);
+}
+
+.game-update-notice > div {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.game-update p {
+  margin: 2px 0 0;
+}
+
 .work-data-panel .work-data-wide {
   grid-column: 1 / -1;
 }

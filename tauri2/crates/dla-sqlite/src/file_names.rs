@@ -362,6 +362,7 @@ mod tests {
                 installed_file_count: 1,
                 installed_bytes: 1,
                 prepared_at: "2026-10-30T00:00:00Z".to_owned(),
+                version: None,
             })
             .expect("prepared package");
         store

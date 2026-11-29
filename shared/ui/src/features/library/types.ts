@@ -173,6 +173,8 @@ export interface PreparedPackageInstallation {
   installedFileCount: number;
   installedBytes: number;
   preparedAt: string;
+  /** The release unpacked; absent for a work unpacked before this was kept. */
+  version?: GameVersion | null;
 }
 
 export interface SelectedInstallationDestination {
@@ -666,6 +668,29 @@ export interface LibraryGateway {
   uninstallInstallation(installationId: string): Promise<void>;
   /** Opens the work's folder in the system file manager, on desktop. */
   openInstallationFolder?(installationId: string): Promise<void>;
+  /** Cheats for a game, where the launcher can start games. */
+  readGameCheats?(installationId: string): Promise<GameCheats>;
+  turnOnGameCheats?(installationId: string): Promise<GameCheats>;
+  turnOffGameCheats?(installationId: string): Promise<GameCheats>;
+  setGameCheat?(installationId: string, cheat: string, on: boolean): Promise<GameCheats>;
+  /** Looks for newer cheat sheets now; answers with the game's cheats as they then are. */
+  checkCheatSheets?(installationId: string): Promise<GameCheats>;
+  /** A runtime the game needs and the system lacks; nothing where the launcher cannot tell. */
+  readMissingRuntime?(installationId: string): Promise<MissingRuntime | null>;
+  /** Fetches the runtime from its maker and installs it; answers with what is still missing. */
+  installMissingRuntime?(installationId: string): Promise<MissingRuntime | null>;
+  /** The folders of versions an update replaced, newest first. */
+  listOldVersions?(installationId: string): Promise<OldVersion[]>;
+  deleteOldVersion?(installationId: string, folder: string): Promise<OldVersion[]>;
+  /** Backups of a game's saves, where the launcher can start games. */
+  readGameSaves?(installationId: string): Promise<GameSaves>;
+  backUpGameSaves?(installationId: string, label: string): Promise<GameSaves>;
+  /** Refused while a game runs; the saves it replaces are backed up first. */
+  restoreGameSaves?(installationId: string, backupId: string): Promise<GameSaves>;
+  deleteGameSaveBackup?(installationId: string, backupId: string): Promise<GameSaves>;
+  /** Names a backup and says whether it stays until the user deletes it. */
+  keepGameSaveBackup?(installationId: string, backupId: string, kept: boolean, label: string): Promise<GameSaves>;
+  setGameSavesAfterPlaying?(installationId: string, on: boolean): Promise<GameSaves>;
   /** How a work starts, on desktop. */
   readLaunchOptions?(installationId: string): Promise<LaunchOptions>;
   saveLaunchOptions?(installationId: string, options: LaunchOptionsRequest): Promise<LaunchOptions>;
@@ -829,7 +854,7 @@ export function packagePreparationNeedsPreparedRefresh(
     && operationIsTerminal(progress.stage);
 }
 
-export const manageTabs = ["general", "files", "display", "translation"] as const;
+export const manageTabs = ["general", "files", "display", "translation", "cheats", "saves"] as const;
 export type ManageTab = (typeof manageTabs)[number];
 
 export type OwnWorkKind = "images" | "manga" | "game" | "voice" | "video" | "document";
@@ -859,3 +884,88 @@ export interface InstallationImage {
   sizeBytes: number | null;
 }
 
+export interface GameCheat {
+  /** Names the cheat; the launcher has words for the ones many games share. */
+  id: string;
+  /** The sheet's own name for a cheat of one game, by language code; `en` is there when any is. */
+  name: Record<string, string>;
+  on: boolean;
+  /** The cheat changes values a save keeps; turning it off puts them back. */
+  changesSave: boolean;
+}
+
+export type GameRuntime = "rpg_maker_xp" | "rpg_maker_vx" | "rpg_maker_vx_ace";
+
+/** A runtime a game needs that the system lacks. */
+export interface MissingRuntime {
+  runtime: GameRuntime;
+  /** The size of the download that installs it. */
+  downloadBytes: number;
+}
+
+/** A version of a game: the day that release came out, and its maker's number when it has one. */
+export interface GameVersion {
+  day: string;
+  version?: string;
+}
+
+/** The folder of the version a game had before an update, kept until the user deletes it. */
+export interface OldVersion {
+  installationId: string;
+  folder: string;
+  version: GameVersion | null;
+  bytes: number;
+  keptAt: string;
+}
+
+export type SaveBackupReason = "manual" | "after_playing" | "before_cheats" | "before_restore" | "before_update";
+
+/** One copy of a game's saves in the launcher's own folder. */
+export interface SaveBackup {
+  id: string;
+  installationId: string;
+  madeAt: string;
+  reason: SaveBackupReason;
+  /** The user's name for it; empty until they give one. */
+  label: string;
+  /** Stays until the user deletes it. */
+  kept: boolean;
+  files: number;
+  bytes: number;
+  fingerprint: string;
+  /** The version of the game the saves were made with, when the launcher knew it. */
+  version: GameVersion | null;
+}
+
+export interface GameSaves {
+  installationId: string;
+  /** The launcher knows where this game keeps its saves. */
+  available: boolean;
+  /** Backs the saves up when a played game changed them. */
+  afterPlaying: boolean;
+  /** The game's save files as they are now. */
+  files: number;
+  bytes: number;
+  /** A backup holds the saves as they are now. */
+  backedUp: boolean;
+  /** The version of the game installed, when the launcher knows it. */
+  installed: GameVersion | null;
+  /** Newest first. */
+  backups: SaveBackup[];
+}
+
+export interface GameCheats {
+  installationId: string;
+  /** The launcher has cheats for the game as it is installed. */
+  available: boolean;
+  on: boolean;
+  /** The game versions the cheats were tried on. */
+  tested: GameVersion[];
+  /** The version installed, when the launcher knows it. */
+  installed: GameVersion | null;
+  /** The revision of the work's cheat sheet; 0 without one. */
+  revision: number;
+  /** When the launcher last looked for newer sheets, since it started. */
+  sheetsCheckedAt: string | null;
+  cheats: GameCheat[];
+}

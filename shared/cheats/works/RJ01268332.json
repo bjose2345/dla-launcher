@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "work": "RJ01268332",
+  "revision": 1,
+  "engines": ["rpg_maker_vx_ace"],
+  "tested": [{ "day": "2025-09-22", "version": "2.01" }],
+  "cheats": [
+    { "id": "max_money", "effect": { "type": "money_max" } },
+    { "id": "max_level", "effect": { "type": "level_max" } },
+    { "id": "no_damage", "effect": { "type": "no_damage" } },
+    { "id": "no_encounters", "effect": { "type": "no_encounters" } }
+  ]
+}

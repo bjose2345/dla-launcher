@@ -22,6 +22,13 @@ const FIRST_ENTRY: &str = r#"{"name":"DLA_TranslateSettings","status":true,"desc
 const LAST_ENTRY: &str = r#"{"name":"DLA_Translate","status":true,"description":"Machine translation from DLA Launcher, with your own translator. Must be last.","parameters":{}}"#;
 const NAMES: [&str; 2] = ["DLA_TranslateSettings", "DLA_Translate"];
 
+pub const CHEATS_PLUGIN: (&str, &str) = (
+    "DLA_Cheats.js",
+    include_str!("../plugins/rpg-maker/DLA_Cheats.js"),
+);
+const CHEATS_ENTRY: &str = r#"{"name":"DLA_Cheats","status":true,"description":"Cheats from DLA Launcher. Added and removed by the launcher.","parameters":{}}"#;
+const CHEATS_NAME: &str = "DLA_Cheats";
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct UnknownLayout;
 
@@ -71,20 +78,80 @@ pub fn remove_our_plugins(list: &str) -> Result<String, UnknownLayout> {
         }
     }
     if lists_our_plugins(&removed)? {
-        removed = remove_lines(&removed)?;
+        removed = remove_lines(&removed, is_ours)?;
     }
     entries(&removed)?;
     Ok(removed)
 }
 
+/// Whether the plugin list loads the launcher's cheat script.
+pub fn lists_cheats(list: &str) -> Result<bool, UnknownLayout> {
+    Ok(entries(list)?.iter().any(is_cheats))
+}
+
+/// The list with the cheat script added after the game's own plugins, and
+/// before the translation plugin, which stays last. `remove_cheats` takes
+/// exactly these bytes out again.
+pub fn add_cheats(list: &str) -> Result<String, UnknownLayout> {
+    entries(list)?;
+    let (open, close) = bounds(list).ok_or(UnknownLayout)?;
+    let added = if let Some(last) = list.find(LAST_ENTRY) {
+        format!("{}{CHEATS_ENTRY},\n{}", &list[..last], &list[last..])
+    } else {
+        let body = &list[open + 1..close];
+        let kept = body.trim_end();
+        if kept.trim().is_empty() {
+            format!("{}\n{CHEATS_ENTRY}{}", &list[..=open], &list[open + 1..])
+        } else {
+            let end = open + 1 + kept.len();
+            format!("{},\n{CHEATS_ENTRY}{}", &list[..end], &list[end..])
+        }
+    };
+    entries(&added)?;
+    Ok(added)
+}
+
+/// The list without the launcher's cheat script, everything else unchanged.
+pub fn remove_cheats(list: &str) -> Result<String, UnknownLayout> {
+    let mut removed = list.to_owned();
+    for candidate in [
+        format!("{CHEATS_ENTRY},\n"),
+        format!(",\n{CHEATS_ENTRY}"),
+        format!("\n{CHEATS_ENTRY}"),
+    ] {
+        if let Some(at) = removed.find(&candidate) {
+            removed.replace_range(at..at + candidate.len(), "");
+            break;
+        }
+    }
+    if lists_cheats(&removed)? {
+        removed = remove_lines(&removed, is_cheats)?;
+    }
+    entries(&removed)?;
+    Ok(removed)
+}
+
+/// The game's own list: without any plugin the launcher added, whichever of
+/// its features added it.
+pub fn without_launcher_plugins(list: &str) -> Result<String, UnknownLayout> {
+    let mut own = list.to_owned();
+    if lists_cheats(&own)? {
+        own = remove_cheats(&own)?;
+    }
+    if lists_our_plugins(&own)? {
+        own = remove_our_plugins(&own)?;
+    }
+    Ok(own)
+}
+
 // After the editor saved the list again: one plugin per line.
-fn remove_lines(list: &str) -> Result<String, UnknownLayout> {
+fn remove_lines(list: &str, removed: fn(&Value) -> bool) -> Result<String, UnknownLayout> {
     let mut lines = list
         .split_inclusive('\n')
         .filter(|line| {
             let entry = line.trim().trim_end_matches(',');
             serde_json::from_str::<Value>(entry)
-                .map(|value| !is_ours(&value))
+                .map(|value| !removed(&value))
                 .unwrap_or(true)
         })
         .map(str::to_owned)
@@ -107,6 +174,14 @@ fn is_ours(entry: &Value) -> bool {
     entry["name"]
         .as_str()
         .is_some_and(|name| NAMES.contains(&name))
+}
+
+fn is_cheats(entry: &Value) -> bool {
+    entry["name"].as_str() == Some(CHEATS_NAME)
+}
+
+pub(crate) fn is_launcher_plugin(entry: &Value) -> bool {
+    is_ours(entry) || is_cheats(entry)
 }
 
 fn bounds(list: &str) -> Option<(usize, usize)> {

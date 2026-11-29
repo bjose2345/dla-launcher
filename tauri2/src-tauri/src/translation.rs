@@ -114,6 +114,10 @@ impl TranslationController {
         &self.games
     }
 
+    pub fn shared_games(&self) -> Arc<GameTranslationService> {
+        Arc::clone(&self.games)
+    }
+
     pub fn settings(&self) -> TranslationSettingsView {
         view(&self.saved.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -475,13 +479,31 @@ pub async fn turn_on_game_translation(
     installation_id: String,
 ) -> Result<GameTranslationView, String> {
     let translation = Arc::clone(&state.translation);
+    let cheats = Arc::clone(&state.cheats);
     blocking(move || {
-        translation.games().turn_on(
-            &InstallationId(installation_id),
-            dla_sqlite::current_timestamp(),
-        )
+        let installation_id = InstallationId(installation_id);
+        let view = translation
+            .games()
+            .turn_on(&installation_id, dla_sqlite::current_timestamp())?;
+        refresh_cheats(&cheats, &installation_id);
+        Ok::<_, dla_application::game_translation::GameTranslationError>(view)
     })
     .await
+}
+
+// The translation plugins and the cheat script share the plugin list: after
+// the translation changed it, the cheat script's entry and record follow.
+fn refresh_cheats(
+    cheats: &dla_application::cheats::CheatService,
+    installation_id: &InstallationId,
+) {
+    if let Err(error) = cheats.refresh(installation_id) {
+        log::warn!(
+            target: "dla::cheats",
+            "event=cheats_not_refreshed installation_id={} error={error}",
+            installation_id.0
+        );
+    }
 }
 
 #[tauri::command]
@@ -505,7 +527,14 @@ pub async fn remove_game_translation(
     installation_id: String,
 ) -> Result<(), String> {
     let translation = Arc::clone(&state.translation);
-    blocking(move || translation.games().remove(&InstallationId(installation_id))).await
+    let cheats = Arc::clone(&state.cheats);
+    blocking(move || {
+        let installation_id = InstallationId(installation_id);
+        translation.games().remove(&installation_id)?;
+        refresh_cheats(&cheats, &installation_id);
+        Ok::<_, dla_application::game_translation::GameTranslationError>(())
+    })
+    .await
 }
 
 #[tauri::command]

@@ -4,7 +4,8 @@ import { createPortal } from "react-dom";
 
 import { useModalDialog } from "../../app/useModalDialog";
 import { usePresentation } from "../../preferences/PresentationProvider";
-import { patronPlansUrl, problemText } from "./deliveryText";
+import { problemText } from "./deliveryText";
+import { EliteWays } from "./EliteWays";
 import { deliveryFailure, type DeliveryGateway, type DeliveryProblem, type DeliveryView } from "./types";
 
 /**
@@ -23,7 +24,7 @@ export function DeliverySignIn({
   onClose: () => void;
   onOpenExternal?: (url: string) => Promise<void>;
 }) {
-  const { locale, t } = usePresentation();
+  const { t } = usePresentation();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [pending, setPending] = useState(false);
@@ -135,16 +136,10 @@ export function DeliverySignIn({
             </div>
           </form>
           {onOpenExternal && (
-            <p className="delivery-dialog-plans">
+            <div className="delivery-dialog-plans">
               <span>{t("delivery.plansPrompt")}</span>
-              <button
-                className="delivery-link"
-                type="button"
-                onClick={() => void onOpenExternal(patronPlansUrl(locale))}
-              >
-                {t("delivery.plansLink")}
-              </button>
-            </p>
+              <EliteWays layout="buttons" onOpen={(url) => void onOpenExternal(url)} />
+            </div>
           )}
         </div>
       </section>

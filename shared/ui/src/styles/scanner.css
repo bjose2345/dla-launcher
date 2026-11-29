@@ -164,6 +164,11 @@
   text-align: center;
 }
 
+.scan-count.is-update {
+  background: color-mix(in oklch, var(--color-primary) 18%, transparent);
+  color: var(--color-primary);
+}
+
 .scan-count.is-ready {
   background: color-mix(in oklch, var(--color-success) 18%, transparent);
   color: var(--color-success);
@@ -291,6 +296,12 @@
   box-shadow: none;
   background: color-mix(in oklch, var(--color-success) 16%, transparent);
   color: var(--color-success);
+}
+
+.scan-finding-chip.is-newer {
+  box-shadow: none;
+  background: color-mix(in oklch, var(--color-primary) 16%, transparent);
+  color: var(--color-primary);
 }
 
 .scan-finding-path {

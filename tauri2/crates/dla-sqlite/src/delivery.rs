@@ -127,6 +127,7 @@ mod tests {
             problem: None,
             detail: None,
             installation_id: None,
+            update: None,
             created_at: created_at.to_owned(),
             updated_at: created_at.to_owned(),
         }

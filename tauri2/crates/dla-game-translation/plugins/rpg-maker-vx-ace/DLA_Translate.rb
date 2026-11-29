@@ -772,6 +772,50 @@ module DLA_Translate
         end
       end
     RUBY
+    ["skill tree requirements", <<-'RUBY'],
+      if defined?(Window_k_Infomation_Window) && RPG::Skill.method_defined?(:ex_help)
+        class Window_k_Infomation_Window
+          alias_method :dla_translate_skill_requirements_refresh, :refresh
+          def refresh
+            skill = @skill_point_window && @skill_point_window.item
+            source = skill && skill.ex_help
+            english = DLA_Translate.shown(source)
+            rows = english.split("\n") if english
+            @dla_requirements = [source, rows] if rows && rows.size > 1
+            extra = @dla_requirements ? (rows.size - 1) * line_height : 0
+            delta = extra - @dla_requirements_extra.to_i
+            if delta != 0
+              self.height += delta
+              self.y -= delta
+              [@skill_info_window, @skill_point_window.status_window].compact.each do |window|
+                window.y -= delta
+              end
+              create_contents
+              @dla_requirements_extra = extra
+            end
+            dla_translate_skill_requirements_refresh
+          ensure
+            @dla_requirements = nil
+          end
+
+          def draw_text(*args)
+            return super unless @dla_requirements && args[4] == @dla_requirements[0]
+            x, y, width, row_height = args
+            width = [width, contents_width - x].min
+            rows = @dla_requirements[1]
+            size = contents.font.size
+            while contents.font.size > 14 && rows.any? { |row| text_size(row).width > width }
+              contents.font.size -= 2
+            end
+            rows.each_with_index do |row, index|
+              super(x, y + index * row_height, width, row_height, row)
+            end
+          ensure
+            contents.font.size = size if size
+          end
+        end
+      end
+    RUBY
     ["monster dictionary", <<-'RUBY'],
       if defined?(MDic_Text::H) && defined?(Window_MonsterDictionaryStatus) &&
           Window_MonsterDictionaryStatus.method_defined?(:setting_text)

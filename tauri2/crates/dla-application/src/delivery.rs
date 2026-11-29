@@ -4,7 +4,7 @@ use dla_domain::{
     CatalogRom,
     delivery::{
         DeliveryArchive, DeliveryJob, DeliveryJobId, DeliveryPhase, DeliveryProblem,
-        DeliveryProgress, DeliveryStatus,
+        DeliveryProgress, DeliveryStatus, GameUpdateRequest,
     },
     installation::InstallationId,
 };
@@ -111,12 +111,18 @@ pub trait LocalInstaller: Send + Sync {
     /// Identifies the verified archives, creates the installation, and
     /// prepares it into the install folder, deleting the archives once
     /// committed.
+    ///
+    /// With `update`, the work is installed already: its newer release goes
+    /// into a folder of its own, the saves and the launcher's changes are
+    /// carried over, and the installation then plays from the new folder.
+    #[allow(clippy::too_many_arguments)]
     fn install(
         &self,
         work_code: &str,
         staging_folder: &str,
         install_folder: &str,
         archives: &[DeliveryArchive],
+        update: Option<&GameUpdateRequest>,
         control: &dyn DeliveryControl,
         progress: InstallProgress<'_>,
     ) -> Result<LocalInstallOutcome, DeliveryError>;
@@ -335,9 +341,44 @@ impl DeliveryService {
             problem: None,
             detail: None,
             installation_id: None,
+            update: None,
             created_at: now.to_owned(),
             updated_at: now.to_owned(),
         };
+        self.store.save_delivery_job(&job)?;
+        Ok(job)
+    }
+
+    /// Queues the newest release of a work that is installed, to update it.
+    /// `installed_day` is the day the installed release came out: a release
+    /// that is not newer is refused. `install_folder` is the folder the
+    /// work's own folder lies in: the download is staged there, on the same
+    /// drive the new version is unpacked to.
+    pub fn queue_update(
+        &self,
+        work_code: &str,
+        install_folder: &str,
+        installed_day: &str,
+        update: GameUpdateRequest,
+        id: DeliveryJobId,
+        now: &str,
+    ) -> Result<DeliveryJob, DeliveryError> {
+        let mut job = self.queue(work_code, install_folder, id, now)?;
+        if job.update.is_some() || job.status != DeliveryStatus::Queued {
+            return Ok(job);
+        }
+        let newer = job.update_date.trim().get(..10).unwrap_or_default() > installed_day;
+        if !newer {
+            job.status = DeliveryStatus::Cancelled;
+            job.updated_at = now.to_owned();
+            self.store.save_delivery_job(&job)?;
+            return Err(DeliveryError::problem(
+                DeliveryProblem::NotInArchive,
+                "the Archive has no newer release of this work",
+            ));
+        }
+        job.installation_id = Some(update.installation_id.clone());
+        job.update = Some(update);
         self.store.save_delivery_job(&job)?;
         Ok(job)
     }
@@ -504,6 +545,7 @@ impl DeliveryService {
             staging,
             &job.install_folder,
             &job.archives,
+            job.update.as_ref(),
             control,
             &installing,
         )
@@ -791,7 +833,9 @@ mod tests {
         }
     }
 
-    struct Installer(LocalInstallOutcome);
+    /// Answers with the outcome it was given, and remembers the update it
+    /// was last asked for.
+    struct Installer(LocalInstallOutcome, Mutex<Option<GameUpdateRequest>>);
 
     impl LocalInstaller for Installer {
         fn install(
@@ -800,9 +844,11 @@ mod tests {
             _: &str,
             install_folder: &str,
             archives: &[DeliveryArchive],
+            update: Option<&GameUpdateRequest>,
             _: &dyn DeliveryControl,
             progress: InstallProgress<'_>,
         ) -> Result<LocalInstallOutcome, DeliveryError> {
+            *self.1.lock().unwrap() = update.cloned();
             assert_eq!(work_code, "RJ01055431");
             assert_eq!(install_folder, "/games");
             assert!(archives.iter().all(|archive| archive.complete));
@@ -855,29 +901,38 @@ mod tests {
         store: Arc<Store>,
         locator: Arc<Locator>,
         transfer: Arc<Transfer>,
+        installer: Arc<Installer>,
     }
 
     fn fixture(outcome: LocalInstallOutcome) -> Fixture {
+        fixture_of(
+            outcome,
+            vec![
+                rom("RJ01055431.part1.exe", "100", 'a', "", ""),
+                rom("RJ01055431.part2.rar", "50", 'b', "", ""),
+            ],
+        )
+    }
+
+    fn fixture_of(outcome: LocalInstallOutcome, roms: Vec<CatalogRom>) -> Fixture {
         let store = Arc::new(Store::default());
         let locator = Arc::new(Locator::default());
         let transfer = Arc::new(Transfer::default());
-        let roms = vec![
-            rom("RJ01055431.part1.exe", "100", 'a', "", ""),
-            rom("RJ01055431.part2.rar", "50", 'b', "", ""),
-        ];
+        let installer = Arc::new(Installer(outcome, Mutex::new(None)));
         let service = DeliveryService::new(
             Arc::new(Catalog(roms)),
             store.clone(),
             Arc::new(Folders::default()),
             locator.clone(),
             transfer.clone(),
-            Arc::new(Installer(outcome)),
+            installer.clone(),
         );
         Fixture {
             service,
             store,
             locator,
             transfer,
+            installer,
         }
     }
 
@@ -887,6 +942,73 @@ mod tests {
 
     fn now() -> String {
         "2026-10-07T21:00:00Z".to_owned()
+    }
+
+    #[test]
+    fn an_update_downloads_the_newer_release_for_the_installed_work() {
+        let installed = InstallationId("installation".into());
+        let f = fixture_of(
+            LocalInstallOutcome::Installed(installed.clone()),
+            vec![
+                rom(
+                    "RJ01055431 (2026-11-12).zip",
+                    "100",
+                    'a',
+                    "2026-11-12",
+                    "1.11",
+                ),
+                rom(
+                    "RJ01055431 (2026-12-01).zip",
+                    "120",
+                    'b',
+                    "2026-12-01",
+                    "1.12",
+                ),
+            ],
+        );
+        let update = GameUpdateRequest {
+            installation_id: installed.clone(),
+            keep_old: true,
+        };
+
+        // The release installed is the newest: there is nothing to update to.
+        assert!(matches!(
+            f.service.queue_update(
+                "RJ01055431",
+                "/games",
+                "2026-12-01",
+                update.clone(),
+                id("none"),
+                &now()
+            ),
+            Err(DeliveryError::Problem {
+                problem: DeliveryProblem::NotInArchive,
+                ..
+            })
+        ));
+        assert!(f.service.next_queued().unwrap().is_none());
+
+        let job = f
+            .service
+            .queue_update(
+                "RJ01055431",
+                "/games",
+                "2026-11-12",
+                update.clone(),
+                id("one"),
+                &now(),
+            )
+            .unwrap();
+        assert_eq!((job.version.as_str(), job.total_bytes()), ("1.12", 120));
+        assert_eq!(job.update, Some(update.clone()));
+        assert_eq!(job.installation_id, Some(installed.clone()));
+
+        let done = f
+            .service
+            .run(&id("one"), &Control::never(), &Sink::default(), &now)
+            .unwrap();
+        assert_eq!(done.status, DeliveryStatus::Installed);
+        assert_eq!(*f.installer.1.lock().unwrap(), Some(update));
     }
 
     #[test]

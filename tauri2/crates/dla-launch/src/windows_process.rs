@@ -20,6 +20,8 @@ use windows_sys::Win32::{
     },
 };
 
+use crate::started_programs::StartedPrograms;
+
 pub struct GameProcess {
     handle: HANDLE,
     id: u32,
@@ -91,6 +93,7 @@ impl ManagedLaunchProcess for GameProcess {
         if self.try_wait()?.is_some() {
             return Ok(());
         }
+        let started = StartedPrograms::of(self.id);
         // SAFETY: the handle is valid and was opened with PROCESS_TERMINATE.
         if unsafe { TerminateProcess(self.handle, 1) } == 0 {
             return Err(LaunchError::adapter(format!(
@@ -98,6 +101,7 @@ impl ManagedLaunchProcess for GameProcess {
                 std::io::Error::last_os_error()
             )));
         }
+        started.end();
         Ok(())
     }
 

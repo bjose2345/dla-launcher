@@ -18,6 +18,10 @@ zip.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+log = "=0.4.34"
+x11rb = "=0.13.2"
+
 [target.'cfg(windows)'.dependencies]
 log = "=0.4.34"
 windows-sys = { version = "=0.61.2", features = [

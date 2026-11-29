@@ -77,6 +77,8 @@ export function ScannerPage({
   deliveryGateway,
   onOpenTranslationSettings,
   onOpenExternal,
+  scanOnOpen,
+  onScannedOnOpen,
 }: {
   gateway: ScannerGateway;
   libraryGateway: LibraryGateway;
@@ -92,6 +94,10 @@ export function ScannerPage({
   deliveryGateway?: DeliveryGateway;
   onOpenTranslationSettings?: () => void;
   onOpenExternal?: (url: string) => Promise<void>;
+  /** Scans the usual folder on opening, as when the user came to look for a newer archive. */
+  scanOnOpen?: boolean;
+  /** Called once that scan was started, so opening the page again does not scan again. */
+  onScannedOnOpen?: () => void;
 }) {
   const { locale, t } = usePresentation();
   const queryClient = useQueryClient();
@@ -275,7 +281,8 @@ export function ScannerPage({
     mutationFn: async (keys: string[]) => {
       for (const key of keys) {
         const outcome = outcomes[key];
-        if (!outcome || outcome.kind === "refused") continue;
+        // An update names a work that was in the Library before, and stays.
+        if (!outcome || outcome.kind === "refused" || outcome.kind === "updating") continue;
         const install = installs.data?.installs.find((item) => item.installationId === outcome.installationId);
         if (outcome.kind === "installing" && install && scanInstallIsActive(install.status)) {
           acceptScanInstallView(queryClient, await gateway.cancelInstall(outcome.installationId));
@@ -372,11 +379,32 @@ export function ScannerPage({
   const active = isActive(view?.session.status);
   const starting = startPreferred.isPending || startSelected.isPending;
   const canScanDefault = !active && !starting && !rootPreference.isPending && Boolean(rootPreference.data?.canPrepare);
+  const [scannedOnOpen, setScannedOnOpen] = useState(false);
+  useEffect(() => {
+    if (!scanOnOpen || scannedOnOpen || !canScanDefault) return;
+    setScannedOnOpen(true);
+    startPreferred.mutate();
+    onScannedOnOpen?.();
+    // The scan starts once, when it first can.
+  }, [scanOnOpen, scannedOnOpen, canScanDefault]);
   const requestError = startPreferred.error ?? startSelected.error ?? cancel.error ?? add.error ?? undo.error
     ?? ignore.error ?? findings.error ?? latest.error;
   const staying = new Set(Object.keys(outcomes));
-  const groups = groupFindings(list, staying);
-  const readyToAdd = groups.ready.filter((finding) => !outcomes[finding.key] && !finding.inLibrary);
+  const groups = groupFindings(
+    list,
+    staying,
+    new Set(Object.keys(outcomes).filter((key) => outcomes[key]?.kind === "updating")),
+  );
+  // Of two archives of one work, "Add all" takes the newer release only.
+  const readyToAdd = groups.ready.filter((finding) => (
+    !outcomes[finding.key]
+      && !finding.inLibrary
+      && !groups.ready.some((other) => (
+        other.workCode !== null
+          && other.workCode === finding.workCode
+          && Boolean(finding.release && other.release && other.release.day > finding.release.day)
+      ))
+  ));
   const busy = add.isPending || undo.isPending || ignore.isPending;
   const rootPath = findings.data?.rootPath ?? view?.root.displayPath ?? "";
   const archivesFound = list.some((finding) => finding.kind === "archive" && !finding.inLibrary && !finding.ignored);
@@ -401,6 +429,23 @@ export function ScannerPage({
         catalogGateway={catalogGateway}
         searchGateway={searchGateway}
         onAdd={(item) => add.mutate([item])}
+        onUpdate={gateway.updateFromFinding && sessionId && finding.inLibrary
+          ? async (keepOld) => {
+            const inLibrary = finding.inLibrary!;
+            acceptScanInstallView(
+              queryClient,
+              await gateway.updateFromFinding!(sessionId, finding.key, keepOld),
+            );
+            setOutcomes((current) => ({
+              ...current,
+              [finding.key]: {
+                kind: "updating",
+                installationId: inLibrary.installationId,
+                workCode: inLibrary.workCode ?? finding.workCode,
+              },
+            }));
+          }
+          : undefined}
         onIgnore={(ignored) => ignore.mutate({ key: finding.key, ignored })}
         onUndo={() => undo.mutate([finding.key])}
         onManage={(installationId, tab) => setManaging({ installationId, tab })}
@@ -535,7 +580,7 @@ export function ScannerPage({
               <p className="scan-nothing">{t("scanner.summary.nothing")}</p>
             ) : null}
 
-            {(["ready", "choose", "unknown", "blocked"] as FindingSection[]).map((section) => (
+            {(["update", "ready", "choose", "unknown", "blocked"] as FindingSection[]).map((section) => (
               groups[section].length ? (
                 <section className="scan-section" key={section}>
                   <header>
@@ -683,6 +728,7 @@ function ScannerLoading() {
 
 function sectionKey(section: FindingSection): MessageKey {
   switch (section) {
+    case "update": return "scanner.section.update";
     case "ready": return "scanner.section.ready";
     case "choose": return "scanner.section.choose";
     case "unknown": return "scanner.section.unknown";

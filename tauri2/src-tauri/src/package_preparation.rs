@@ -237,6 +237,7 @@ impl PackagePreparationController {
                     destination_conflict_policy,
                     archive_retention,
                     prepared_at: dla_sqlite::current_timestamp(),
+                    update_from: None,
                 },
                 &cancellation,
                 &controller.operation.progress,
@@ -267,12 +268,14 @@ impl PackagePreparationController {
     /// Prepares an installation and waits for the result, taking the single
     /// preparation slot as soon as it is free. `cancelled` is polled while
     /// waiting and during the work. Install from DLA prepares this way.
+    #[allow(clippy::too_many_arguments)]
     pub fn execute_now(
         &self,
         installation_id: InstallationId,
         destination_parent: String,
         destination_conflict_policy: PackageDestinationConflictPolicy,
         archive_retention: ArchiveRetentionPolicy,
+        update_from: Option<String>,
         cancelled: &(dyn Fn() -> bool + Sync),
         observer: &(dyn Fn(&PackagePreparationProgress) + Sync),
     ) -> Result<PreparedPackageInstallation, PackagePreparationError> {
@@ -310,6 +313,7 @@ impl PackagePreparationController {
                     destination_conflict_policy,
                     archive_retention,
                     prepared_at: dla_sqlite::current_timestamp(),
+                    update_from: update_from.clone(),
                 },
                 &cancellation,
                 &ObservedProgress {

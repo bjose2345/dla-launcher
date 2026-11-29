@@ -8,6 +8,9 @@
 //! answers. Given a drive letter that stands for the deepest folder with
 //! such a name, the game is told a path it can read.
 //!
+//! A game on NW.js (RPG Maker MV and MZ) is a 64-bit program and fails there
+//! too: from such a folder its page never loads, and from the letter it does.
+//!
 //! The letter is a name in the player's session and nothing on disk. A
 //! folder link would do the same, but NSIS follows such links, so the
 //! uninstaller's "delete application data" would delete the game through a
@@ -38,12 +41,19 @@ fn free_letter(taken: impl Fn(char) -> bool) -> Option<char> {
     ('D'..='Z').rev().find(|&letter| !taken(letter))
 }
 
+/// NW.js keeps its engine in `nw.dll` beside the program.
+fn runs_on_nwjs(program: &std::path::Path) -> bool {
+    program
+        .parent()
+        .is_some_and(|folder| folder.join("nw.dll").is_file())
+}
+
 #[cfg(target_os = "windows")]
 pub(crate) use windows::{PlainDrive, on_drive};
 
 #[cfg(target_os = "windows")]
 mod windows {
-    use std::path::PathBuf;
+    use std::{path::PathBuf, time::Duration};
 
     use dla_application::launch::{LaunchError, LaunchProcessExit, ManagedLaunchProcess};
     use windows_sys::{
@@ -57,7 +67,7 @@ mod windows {
         core::BOOL,
     };
 
-    use super::{Split, free_letter, split};
+    use super::{Split, free_letter, runs_on_nwjs, split};
     use crate::{
         is_32_bit_windows_program,
         locale::ordinary_path,
@@ -72,11 +82,11 @@ mod windows {
 
     impl PlainDrive {
         /// The path to start the game by, and the drive it is on when the
-        /// game could not read its own. Only 32-bit programs get one: the
-        /// engines built for one code page are, and a 64-bit game keeps the
-        /// path it has always had.
+        /// game could not read its own. 32-bit programs get one, since the
+        /// engines built for one code page are, and so do games on NW.js.
+        /// Any other 64-bit game keeps the path it has always had.
         pub fn for_game(program: PathBuf) -> (PathBuf, Option<Self>) {
-            if !is_32_bit_windows_program(&program) {
+            if !is_32_bit_windows_program(&program) && !runs_on_nwjs(&program) {
                 return (program, None);
             }
             let ordinary = ordinary_path(&program);
@@ -138,11 +148,24 @@ mod windows {
                 .map(|program| program.to_lowercase())
                 .any(|program| program.starts_with(&on_letter) || program.starts_with(&in_folder))
         }
+
+        /// The programs a game started take a moment to leave after it. One
+        /// that stays was started to go on by itself and keeps the letter.
+        fn stays_in_use(&self) -> bool {
+            const CHECKS: u32 = 20;
+            const PAUSE: Duration = Duration::from_millis(150);
+            (0..CHECKS).all(|check| {
+                if check > 0 {
+                    std::thread::sleep(PAUSE);
+                }
+                self.runs_a_program()
+            })
+        }
     }
 
     impl Drop for PlainDrive {
         fn drop(&mut self) {
-            if !self.made || self.runs_a_program() {
+            if !self.made || self.stays_in_use() {
                 return;
             }
             // SAFETY: both strings end in a NUL and live through the call.
@@ -327,6 +350,17 @@ mod tests {
     #[test]
     fn a_path_without_a_drive_letter_gets_none() {
         assert_eq!(split(r"\\server\share\ゲーム\Game.exe", ascii), None);
+    }
+
+    #[test]
+    fn a_game_on_nwjs_is_known_by_the_engine_beside_it() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let program = directory.path().join("Game.exe");
+        std::fs::write(&program, "program").expect("program");
+        assert!(!runs_on_nwjs(&program));
+
+        std::fs::write(directory.path().join("nw.dll"), "engine").expect("engine");
+        assert!(runs_on_nwjs(&program));
     }
 
     #[test]

@@ -87,6 +87,12 @@ export interface DeliveryGateway {
   signIn(username: string, password: string): Promise<DeliveryView>;
   signOut(): Promise<DeliveryView>;
   install(workCode: string): Promise<DeliveryView>;
+  /**
+   * Brings an installed work to the newest release the Archive has. The
+   * version in use is kept beside the new one, or deleted once the new one
+   * is in place.
+   */
+  updateInstallation?(installationId: string, keepOld: boolean): Promise<DeliveryView>;
   pause(jobId: string): Promise<DeliveryView>;
   resume(jobId: string): Promise<DeliveryView>;
   cancel(jobId: string): Promise<DeliveryView>;

@@ -403,6 +403,37 @@ fn read_installation_scan_snapshot(
             candidates.entry(result_id).or_default().push(candidate);
         }
     }
+    // The SHA-256 of each archive tells which release of its work it holds.
+    let mut archive_hashes = HashMap::<String, Vec<ScanEvidence>>::new();
+    {
+        let mut statement = connection.prepare_cached(
+            "SELECT evidence.result_id, evidence.evidence_id, evidence.source_entry_id,
+                    evidence.normalized_value, evidence.reason_code, evidence.created_at
+             FROM library_scan_evidence evidence
+             JOIN library_scan_result result ON result.result_id = evidence.result_id
+             WHERE result.session_id = ?1 AND evidence.kind = 'archive_sha256'
+             ORDER BY evidence.evidence_id",
+        )?;
+        let rows = statement.query_map(params![session.id.0], |row| {
+            let result_id: String = row.get(0)?;
+            Ok(ScanEvidence {
+                id: row.get(1)?,
+                result_id: ScanResultId(result_id),
+                source_entry_id: row.get::<_, Option<String>>(2)?.map(ScanEntryId),
+                kind: ScanEvidenceKind::ArchiveSha256,
+                normalized_value: row.get(3)?,
+                reason_code: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })?;
+        for row in rows {
+            let evidence = row?;
+            archive_hashes
+                .entry(evidence.result_id.0.clone())
+                .or_default()
+                .push(evidence);
+        }
+    }
     let results = read_scan_result_rows(
         connection,
         "WHERE result.session_id = ?1 ORDER BY result.result_id",
@@ -412,6 +443,7 @@ fn read_installation_scan_snapshot(
     .map(|item| {
         let mut result = item.result;
         result.candidates = candidates.remove(&result.id.0).unwrap_or_default();
+        result.evidence = archive_hashes.remove(&result.id.0).unwrap_or_default();
         result
     })
     .collect();
@@ -1280,6 +1312,13 @@ mod tests {
         assert_eq!(snapshot.entries.len(), 1);
         assert_eq!(snapshot.results.len(), 1);
         assert_eq!(snapshot.results[0].candidates[0].work_code, "RJ01326398");
+        let hashes = &snapshot.results[0].evidence;
+        assert_eq!(
+            hashes.len(),
+            1,
+            "the archive's SHA-256 comes with the session"
+        );
+        assert_eq!(hashes[0].kind, ScanEvidenceKind::ArchiveSha256);
     }
 
     #[test]

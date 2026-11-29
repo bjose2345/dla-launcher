@@ -313,7 +313,7 @@ describe("GameTranslationTab", () => {
       "A better translation of this game is available from the Archive for Elite members.",
     )).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Download the translation" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "See the patron plans" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pay with crypto" }));
     expect(onOpenExternal).toHaveBeenCalledWith(expect.stringMatching(/\/patron\/plans$/));
   });
 
@@ -329,7 +329,7 @@ describe("GameTranslationTab", () => {
 
     expect(await screen.findByText(/translations of games are for Elite members/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "See the patron plans" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pay with crypto" }));
     expect(onOpenExternal).toHaveBeenCalledWith(expect.stringMatching(/\/patron\/plans$/));
     view.unmount();
 
