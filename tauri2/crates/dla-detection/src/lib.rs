@@ -6,16 +6,27 @@ use dla_domain::scanner::{
 };
 
 mod engine;
+mod install_information;
 mod media;
 mod package;
 mod package_set;
+mod unpacked_setup;
 
 pub use engine::detect_game_engine;
+pub use install_information::{
+    INSTALL_INFORMATION_FILE, InstallInformation, MAX_INSTALL_INFORMATION_BYTES,
+    install_information_start, parse_install_information,
+};
 pub use media::{
     MediaClassificationError, MediaClassificationRequest, classify_media, classify_media_type,
+    suggested_status,
 };
-pub use package::{classify_package, classify_package_media_files};
+pub use package::{
+    ProgramRanking, RankedPackageProgram, classify_package, classify_package_media_files,
+    rank_package_programs,
+};
 pub use package_set::{MultipartVolumeName, PackageSourceSetError, discover_package_source_set};
+pub use unpacked_setup::{UnpackedSetupStart, sole_executable, unpacked_setup_start};
 
 const MINIMUM_PRODUCT_DIGITS: usize = 5;
 const MAXIMUM_PRODUCT_DIGITS: usize = 10;

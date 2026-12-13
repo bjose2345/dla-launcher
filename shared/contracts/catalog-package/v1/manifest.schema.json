@@ -62,7 +62,7 @@
     },
     "fields": {
       "type": "array",
-      "minItems": 19,
+      "minItems": 9,
       "uniqueItems": true,
       "items": {
         "type": "string",
@@ -72,6 +72,7 @@
           "work.source",
           "work.site",
           "work.circle.name",
+          "work.voiceActors",
           "work.releaseDate",
           "work.version",
           "work.categories",

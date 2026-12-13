@@ -171,6 +171,22 @@ export function libraryDisplayTitle(
   return workTitle(work, preferEnglish);
 }
 
+export type FeatureTitleSize = "short" | "medium" | "long" | "longest";
+
+/**
+ * How large the featured work's title is set: the longer the title, the
+ * smaller, so that it shows whole. A full-width character (kana, kanji,
+ * full-width punctuation) takes the room of two Latin letters.
+ */
+export function featureTitleSize(title: string): FeatureTitleSize {
+  let room = 0;
+  for (const character of title) room += (character.codePointAt(0) ?? 0) > 0x2e7f ? 2 : 1;
+  if (room <= 28) return "short";
+  if (room <= 56) return "medium";
+  if (room <= 110) return "long";
+  return "longest";
+}
+
 /** The circle the catalog, or else the user, gives the work; nothing when neither does. */
 export function libraryDisplayCreator(
   work: CatalogWork | undefined,

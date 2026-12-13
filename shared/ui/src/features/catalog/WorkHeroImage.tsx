@@ -27,6 +27,7 @@ export function WorkHeroImage({ title, urls, onOpen }: WorkHeroImageProps) {
       <img
         src={source}
         alt={t("image.cover", { title })}
+        data-cover-target
         onError={advance}
       />
       <span className="work-hero-scanline" aria-hidden="true" />

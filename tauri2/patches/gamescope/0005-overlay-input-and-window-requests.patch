@@ -1,0 +1,795 @@
+An external overlay (GAMESCOPE_EXTERNAL_OVERLAY) can ask for the pointer over parts of itself with
+GAMESCOPE_OVERLAY_INPUT = [flags, n input rects, n drag rects, x y w h ...] in output pixels. While
+the pointer is inside an input rect, no button is held and the game does not take relative motion,
+the overlay gets motion and buttons at output coordinates and the game gets none; the keyboard stays
+with the game. Flag 1 (pinned) lifts the game's relative motion so the pointer can reach the
+overlay. The SDL backend lets the desktop move the window from the drag rects through SDL's hit
+test, on a press only (SDL 2.32 asks again on the release). A pointer that leaves the window while
+rising through its top 64 points, over an input rect at the top edge, counts as resting on that
+edge until it comes back, since the desktop may send one motion a frame. Super+K, only while such
+an overlay exists, is counted for the overlay on its press and kept from the game. Where the
+desktop keeps the Super press from the window and sends only the modifier mask (GNOME's overlay
+key on Wayland), a second wl_keyboard on SDL's connection reads that mask.
+GAMESCOPE_NESTED_WINDOW_REQUEST on the root asks the nested window to minimize (1), toggle
+full screen (2) or close (3, as the window's close button does). While such an overlay exists,
+GAMESCOPE_NESTED_STATE on the root holds the output width and height in pixels, full screen,
+whether the game wants relative motion, game frames shown so far, the output width and height in
+points, Super+K presses so far and the refresh rate in Hz. Without the property nothing changes
+(ADR 0087). Applied by scripts/build-gamescope.sh after 0004. Ours only, not proposed upstream.
+
+--- a/src/backend.h
++++ b/src/backend.h
+@@ -271,6 +271,8 @@
+         virtual void SetTitle( std::shared_ptr<std::string> szTitle ) = 0;
+         virtual void SetIcon( std::shared_ptr<std::vector<uint32_t>> uIconPixels ) = 0;
+         virtual void SetSelection( std::shared_ptr<std::string> szContents, GamescopeSelection eSelection ) = 0;
++        // Asked through GAMESCOPE_NESTED_WINDOW_REQUEST: 1 minimize, 2 full screen or back, 3 close.
++        virtual void RequestWindowAction( uint32_t uAction ) {}
+ 
+         virtual bool ShouldPaintCursor() { return false; }
+     };
+--- a/src/Backends/SDLBackend.cpp
++++ b/src/Backends/SDLBackend.cpp
+@@ -8,6 +8,9 @@
+ 
+ #include <linux/input-event-codes.h>
+ #include <signal.h>
++#include <unistd.h>
++#include <cstring>
++#include <wayland-client.h>
+ 
+ #include "SDL_clipboard.h"
+ #include "SDL_events.h"
+@@ -15,6 +18,7 @@
+ #include "main.hpp"
+ #include "wlserver.hpp"
+ #include <SDL.h>
++#include <SDL_syswm.h>
+ #include <SDL_vulkan.h>
+ #include "rendervulkan.hpp"
+ #include "steamcompmgr.hpp"
+@@ -51,6 +55,7 @@
+ 		GAMESCOPE_SDL_EVENT_VISIBLE,
+ 		GAMESCOPE_SDL_EVENT_GRAB,
+ 		GAMESCOPE_SDL_EVENT_CURSOR,
++		GAMESCOPE_SDL_EVENT_WINDOW_ACTION,
+ 
+ 		GAMESCOPE_SDL_EVENT_COUNT,
+ 	};
+@@ -117,6 +122,7 @@
+         virtual void SetTitle( std::shared_ptr<std::string> szTitle ) override;
+         virtual void SetIcon( std::shared_ptr<std::vector<uint32_t>> uIconPixels ) override;
+         virtual void SetSelection( std::shared_ptr<std::string> szContents, GamescopeSelection eSelection ) override;
++        virtual void RequestWindowAction( uint32_t uAction ) override;
+ 
+ 		//--
+ 
+@@ -183,6 +189,7 @@
+         void SetTitle( std::shared_ptr<std::string> szTitle );
+         void SetIcon( std::shared_ptr<std::vector<uint32_t>> uIconPixels );
+         void SetSelection( std::shared_ptr<std::string> szContents, GamescopeSelection eSelection );
++        void RequestWindowAction( uint32_t uAction );
+ 
+ 		bool IsWindowShown() const { return m_bShown; }
+ 	protected:
+@@ -193,7 +200,15 @@
+ 		uint32_t GetUserEventIndex( SDLCustomEvents eEvent ) const;
+ 		void PushUserEvent( SDLCustomEvents eEvent );
+ 
++		void UpdateOverlayHover( float flPointsX, float flPointsY, bool bInWindow );
++		bool LeftThroughOverlayEdge() const;
++
+ 		std::atomic<bool> m_bShown = { false };
++		std::atomic<uint32_t> m_uWindowAction = { 0 };
++		uint32_t m_uButtonsDown = 0;
++		float m_flPointsX = 0.0f;
++		float m_flPointsY = 0.0f;
++		int m_nLastMotionDY = 0;
+ 		CSDLConnector m_Connector; // Window.
+ 		uint32_t m_uUserEventIdBase = 0u;
+ 		std::vector<const char *> m_pszInstanceExtensions;
+@@ -398,6 +413,109 @@
+ 			SDL_SetPrimarySelectionText(szContents->c_str());
+     }
+ 
++	void CSDLConnector::RequestWindowAction( uint32_t uAction )
++	{
++		m_pBackend->RequestWindowAction( uAction );
++	}
++
++	// A press on the overlay's drag rectangles moves the window through the desktop's own move.
++	static SDL_HitTestResult OverlayHitTest( SDL_Window *pWindow, const SDL_Point *pPoint, void *pData )
++	{
++		std::shared_ptr<const std::vector<uint32_t>> pRegion = g_pOverlayInputRegion;
++		if ( !pRegion || pRegion->empty() || g_bFullscreen )
++			return SDL_HITTEST_NORMAL;
++
++		// SDL 2.32 on Wayland asks again on the release, before it marks the button up. A release
++		// must reach the overlay: a move there would swallow it and leave the button held.
++		if ( SDL_GetMouseState( nullptr, nullptr ) & SDL_BUTTON_LMASK )
++			return SDL_HITTEST_NORMAL;
++
++		float flX = pPoint->x * float( g_nOutputWidth ) / float( std::max( g_nOutputWidthPts, 1 ) );
++		float flY = pPoint->y * float( g_nOutputHeight ) / float( std::max( g_nOutputHeightPts, 1 ) );
++		if ( g_bOverlayInputHover && overlay_input_contains( *pRegion, true, flX, flY ) )
++			return SDL_HITTEST_DRAGGABLE;
++
++		return SDL_HITTEST_NORMAL;
++	}
++
++	// Under GNOME's overlay key the desktop keeps the Super press from the window and sends only the
++	// modifier mask, so SDL never marks Super as held. A second wl_keyboard on SDL's own connection
++	// reads that mask, so Super+K reaches the overlay there too. SDL's event loop dispatches it on
++	// this thread.
++	static bool s_bDesktopSuperHeld = false;
++	static bool s_bPinKeyDown = false;
++	static wl_seat *s_pSuperWatchSeat = nullptr;
++	static wl_keyboard *s_pSuperWatchKeyboard = nullptr;
++	// Mod4, where keymaps put Super: xkbcommon gives the eight real modifiers the first indices in order.
++	static constexpr uint32_t k_uSuperModifierMask = 1u << 6;
++
++	static void SuperWatchKeymap( void *, wl_keyboard *, uint32_t, int32_t nFd, uint32_t ) { close( nFd ); }
++	static void SuperWatchEnter( void *, wl_keyboard *, uint32_t, wl_surface *, wl_array * ) {}
++	static void SuperWatchLeave( void *, wl_keyboard *, uint32_t, wl_surface * ) { s_bDesktopSuperHeld = false; }
++	static void SuperWatchKey( void *, wl_keyboard *, uint32_t, uint32_t, uint32_t, uint32_t ) {}
++	static void SuperWatchModifiers( void *, wl_keyboard *, uint32_t, uint32_t uDepressed, uint32_t uLatched, uint32_t, uint32_t )
++	{
++		s_bDesktopSuperHeld = ( ( uDepressed | uLatched ) & k_uSuperModifierMask ) != 0;
++	}
++	static void SuperWatchRepeat( void *, wl_keyboard *, int32_t, int32_t ) {}
++	static const wl_keyboard_listener s_SuperWatchKeyboardListener = {
++		.keymap = SuperWatchKeymap,
++		.enter = SuperWatchEnter,
++		.leave = SuperWatchLeave,
++		.key = SuperWatchKey,
++		.modifiers = SuperWatchModifiers,
++		.repeat_info = SuperWatchRepeat,
++	};
++
++	static void SuperWatchCapabilities( void *, wl_seat *pSeat, uint32_t uCapabilities )
++	{
++		const bool bKeyboard = ( uCapabilities & WL_SEAT_CAPABILITY_KEYBOARD ) != 0;
++		if ( bKeyboard && !s_pSuperWatchKeyboard )
++		{
++			s_pSuperWatchKeyboard = wl_seat_get_keyboard( pSeat );
++			wl_keyboard_add_listener( s_pSuperWatchKeyboard, &s_SuperWatchKeyboardListener, nullptr );
++		}
++		else if ( !bKeyboard && s_pSuperWatchKeyboard )
++		{
++			wl_keyboard_destroy( s_pSuperWatchKeyboard );
++			s_pSuperWatchKeyboard = nullptr;
++			s_bDesktopSuperHeld = false;
++		}
++	}
++	static void SuperWatchSeatName( void *, wl_seat *, const char * ) {}
++	static const wl_seat_listener s_SuperWatchSeatListener = {
++		.capabilities = SuperWatchCapabilities,
++		.name = SuperWatchSeatName,
++	};
++
++	static void SuperWatchGlobal( void *, wl_registry *pRegistry, uint32_t uName, const char *pszInterface, uint32_t uVersion )
++	{
++		if ( s_pSuperWatchSeat || strcmp( pszInterface, wl_seat_interface.name ) != 0 )
++			return;
++		s_pSuperWatchSeat = static_cast<wl_seat *>( wl_registry_bind( pRegistry, uName, &wl_seat_interface, std::min<uint32_t>( uVersion, 4 ) ) );
++		wl_seat_add_listener( s_pSuperWatchSeat, &s_SuperWatchSeatListener, nullptr );
++	}
++	static void SuperWatchGlobalRemove( void *, wl_registry *, uint32_t ) {}
++	static const wl_registry_listener s_SuperWatchRegistryListener = {
++		.global = SuperWatchGlobal,
++		.global_remove = SuperWatchGlobalRemove,
++	};
++
++	static void StartSuperWatch( SDL_Window *pWindow )
++	{
++		SDL_SysWMinfo info;
++		SDL_VERSION( &info.version );
++		if ( !SDL_GetWindowWMInfo( pWindow, &info ) || info.subsystem != SDL_SYSWM_WAYLAND )
++			return;
++		wl_registry *pRegistry = wl_display_get_registry( info.info.wl.display );
++		wl_registry_add_listener( pRegistry, &s_SuperWatchRegistryListener, nullptr );
++	}
++
++	static bool IsPinShortcut( const SDL_KeyboardEvent &key )
++	{
++		return g_pOverlayInputRegion.load() && ( ( key.keysym.mod & KMOD_LGUI ) || s_bDesktopSuperHeld );
++	}
++
+ 	////////////////
+ 	// CSDLBackend
+ 	////////////////
+@@ -577,6 +695,47 @@
+ 		// Do nothing.
+ 	}
+ 
++	void CSDLBackend::RequestWindowAction( uint32_t uAction )
++	{
++		m_uWindowAction = uAction;
++		PushUserEvent( GAMESCOPE_SDL_EVENT_WINDOW_ACTION );
++	}
++
++	void CSDLBackend::UpdateOverlayHover( float flPointsX, float flPointsY, bool bInWindow )
++	{
++		m_flPointsX = flPointsX;
++		m_flPointsY = flPointsY;
++		float flX = flPointsX * float( g_nOutputWidth ) / float( std::max( g_nOutputWidthPts, 1 ) );
++		float flY = flPointsY * float( g_nOutputHeight ) / float( std::max( g_nOutputHeightPts, 1 ) );
++		g_flNestedPointerX = flX;
++		g_flNestedPointerY = flY;
++
++		// A press stays with the window it began in.
++		if ( m_uButtonsDown )
++			return;
++
++		std::shared_ptr<const std::vector<uint32_t>> pRegion = g_pOverlayInputRegion;
++		bool bHover = bInWindow && !m_bApplicationGrabbed && pRegion && overlay_input_contains( *pRegion, false, flX, flY );
++		if ( g_bOverlayInputHover.exchange( bHover ) != bHover )
++		{
++			MakeFocusDirty();
++			nudge_steamcompmgr();
++		}
++	}
++
++	// The desktop may send one motion a frame, so a quick move off the top edge can skip a zone a
++	// few pixels deep, or land in it and then leave. Leaving while rising through the top band,
++	// over the zone, counts as resting on the edge there until the pointer comes back.
++	bool CSDLBackend::LeftThroughOverlayEdge() const
++	{
++		constexpr float k_flEdgeBandPts = 64.0f;
++		std::shared_ptr<const std::vector<uint32_t>> pRegion = g_pOverlayInputRegion;
++		if ( !pRegion || m_bApplicationGrabbed || m_uButtonsDown || m_nLastMotionDY >= 0 || m_flPointsY > k_flEdgeBandPts )
++			return false;
++		float flX = m_flPointsX * float( g_nOutputWidth ) / float( std::max( g_nOutputWidthPts, 1 ) );
++		return overlay_input_contains( *pRegion, false, flX, 0.0f );
++	}
++
+ 	void CSDLBackend::SDLThreadFunc()
+ 	{
+ 		pthread_setname_np( pthread_self(), "gamescope-sdl" );
+@@ -634,6 +793,8 @@
+ 			SDL_GetWindowSize( m_Connector.GetSDLWindow(), &width, &height );
+ 			g_nOutputWidthPts = width;
+ 			g_nOutputHeightPts = height;
++			g_nNestedOutputWidthPts = width;
++			g_nNestedOutputHeightPts = height;
+ 
+ 		#if SDL_VERSION_ATLEAST(2, 26, 0)
+ 			SDL_GetWindowSizeInPixels( m_Connector.GetSDLWindow(), &width, &height );
+@@ -648,6 +809,9 @@
+ 			m_bApplicationGrabbed = true;
+ 		}
+ 
++		SDL_SetWindowHitTest( m_Connector.GetSDLWindow(), OverlayHitTest, nullptr );
++		StartSuperWatch( m_Connector.GetSDLWindow() );
++
+ 		SDL_SetHint( SDL_HINT_TOUCH_MOUSE_EVENTS, "0" );
+ 
+ 		g_nOldNestedRefresh = g_nNestedRefresh;
+@@ -684,6 +848,7 @@
+ 				{
+ 					if ( m_bApplicationGrabbed )
+ 					{
++						UpdateOverlayHover( event.motion.x, event.motion.y, false );
+ 						if ( g_bWindowFocused )
+ 						{
+ 							wlserver_lock();
+@@ -693,6 +858,8 @@
+ 					}
+ 					else
+ 					{
++						m_nLastMotionDY = event.motion.yrel;
++						UpdateOverlayHover( event.motion.x, event.motion.y, true );
+ 						wlserver_lock();
+ 						wlserver_touchmotion(
+ 							event.motion.x / float(g_nOutputWidthPts),
+@@ -712,6 +879,13 @@
+ 										event.button.state == SDL_PRESSED,
+ 										fake_timestamp );
+ 					wlserver_unlock();
++
++					if ( event.button.state == SDL_PRESSED )
++						m_uButtonsDown++;
++					else if ( m_uButtonsDown )
++						m_uButtonsDown--;
++					if ( !m_uButtonsDown )
++						UpdateOverlayHover( m_flPointsX, m_flPointsY, true );
+ 				}
+ 				break;
+ 
+@@ -749,6 +923,22 @@
+ 
+ 				case SDL_KEYDOWN:
+ 				{
++					// Super+K pins the overlay, and its release is kept from the game too.
++					if ( SDLScancodeToLinuxKey( event.key.keysym.scancode ) == KEY_K )
++					{
++						if ( !event.key.repeat )
++						{
++							s_bPinKeyDown = IsPinShortcut( event.key );
++							if ( s_bPinKeyDown )
++							{
++								g_uOverlayPinToggles++;
++								nudge_steamcompmgr();
++							}
++						}
++						if ( s_bPinKeyDown )
++							break;
++					}
++
+ 					// If this keydown event is super + one of the shortcut keys, consume the keydown event, since the corresponding keyup
+ 					// event will be consumed by the next case statement when the user releases the key
+ 					if ( event.key.keysym.mod & KMOD_LGUI )
+@@ -767,6 +957,12 @@
+ 				{
+ 					uint32_t key = SDLScancodeToLinuxKey( event.key.keysym.scancode );
+ 
++					if ( event.type == SDL_KEYUP && key == KEY_K && s_bPinKeyDown )
++					{
++						s_bPinKeyDown = false;
++						break;
++					}
++
+ 					if ( event.type == SDL_KEYUP && ( event.key.keysym.mod & KMOD_LGUI ) )
+ 					{
+ 						bool handled = true;
+@@ -840,6 +1036,8 @@
+ 							SDL_GetWindowSize( m_Connector.GetSDLWindow(), &width, &height );
+ 							g_nOutputWidthPts = width;
+ 							g_nOutputHeightPts = height;
++							g_nNestedOutputWidthPts = width;
++							g_nNestedOutputHeightPts = height;
+ 
+ #if SDL_VERSION_ATLEAST(2, 26, 0)
+ 							SDL_GetWindowSizeInPixels( m_Connector.GetSDLWindow(), &width, &height );
+@@ -872,6 +1070,17 @@
+ 						case SDL_WINDOWEVENT_EXPOSED:
+ 							force_repaint();
+ 							break;
++						case SDL_WINDOWEVENT_LEAVE:
++							if ( LeftThroughOverlayEdge() )
++							{
++								wlserver_lock();
++								wlserver_touchmotion( m_flPointsX / float( g_nOutputWidthPts ), 0.0f, 0, fake_timestamp );
++								wlserver_unlock();
++								UpdateOverlayHover( m_flPointsX, 0.0f, true );
++							}
++							else
++								UpdateOverlayHover( m_flPointsX, m_flPointsY, false );
++							break;
+ 					}
+ 				}
+ 				break;
+@@ -943,6 +1152,22 @@
+ 
+ 						SDL_SetWindowIcon( m_Connector.GetSDLWindow(), m_pIconSurface );
+ 					}
++					else if ( event.type == GetUserEventIndex( GAMESCOPE_SDL_EVENT_WINDOW_ACTION ) )
++					{
++						switch ( m_uWindowAction.exchange( 0 ) )
++						{
++							case 1:
++								SDL_MinimizeWindow( m_Connector.GetSDLWindow() );
++								break;
++							case 2:
++								g_bFullscreen = !g_bFullscreen;
++								SDL_SetWindowFullscreen( m_Connector.GetSDLWindow(), g_bFullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0 );
++								break;
++							case 3:
++								raise( SIGTERM );
++								break;
++						}
++					}
+ 					else if ( event.type == GetUserEventIndex( GAMESCOPE_SDL_EVENT_GRAB ) )
+ 					{
+ 						SDL_SetRelativeMouseMode( m_bApplicationGrabbed ? SDL_TRUE : SDL_FALSE );
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -1115,6 +1115,45 @@
+ float			focusedWindowOffsetX = 0.0f;
+ float			focusedWindowOffsetY = 0.0f;
+ 
++std::atomic<std::shared_ptr<const std::vector<uint32_t>>> g_pOverlayInputRegion;
++std::atomic<bool> g_bOverlayInputHover = { false };
++std::atomic<float> g_flNestedPointerX = { 0.0f };
++std::atomic<float> g_flNestedPointerY = { 0.0f };
++std::atomic<int> g_nNestedOutputWidthPts = { 0 };
++std::atomic<int> g_nNestedOutputHeightPts = { 0 };
++std::atomic<uint32_t> g_uOverlayPinToggles = { 0 };
++static bool s_bNestedRelativeMouse = false;
++static uint32_t s_uShownBaseFrames = 0;
++
++bool overlay_input_contains( const std::vector<uint32_t> &region, bool bDragRects, float flX, float flY )
++{
++	if ( region.size() < 3 )
++		return false;
++
++	size_t uFirst = 3 + ( bDragRects ? size_t( region[1] ) * 4 : 0 );
++	size_t uCount = bDragRects ? region[2] : region[1];
++	for ( size_t i = 0; i < uCount && uFirst + i * 4 + 3 < region.size(); i++ )
++	{
++		const uint32_t *pRect = &region[ uFirst + i * 4 ];
++		if ( flX >= pRect[0] && flY >= pRect[1] && flX < float( pRect[0] + pRect[2] ) && flY < float( pRect[1] + pRect[3] ) )
++			return true;
++	}
++	return false;
++}
++
++// Picked before any other external overlay, hidden too, so the pointer can bring it up.
++static bool external_overlay_takes_input( steamcompmgr_win_t *w )
++{
++	return w->type == steamcompmgr_win_type_t::XWAYLAND && w->overlayInput.size() >= 3 &&
++		w->xwayland().a.map_state == IsViewable;
++}
++
++static bool overlay_input_pinned()
++{
++	std::shared_ptr<const std::vector<uint32_t>> pRegion = g_pOverlayInputRegion;
++	return pRegion && !pRegion->empty() && ( (*pRegion)[0] & k_uOverlayInputPinned );
++}
++
+ uint32_t		inputCounter;
+ uint32_t		lastPublishedInputCounter;
+ 
+@@ -3440,6 +3479,13 @@
+ 	// If we have any layers that aren't a cursor or overlay, then we have valid contents for presentation.
+ 	const bool bValidContents = frameInfo.layers.count() > 0;
+ 
++	static uint64_t s_ulShownBaseCommitID = 0;
++	if ( pFocus == GetCurrentFocus() && pFocus->ulBasePlaneCommitID != s_ulShownBaseCommitID )
++	{
++		s_ulShownBaseCommitID = pFocus->ulBasePlaneCommitID;
++		s_uShownBaseFrames++;
++	}
++
+   	if (externalOverlay && cv_paint_external_overlay_plane )
+ 	{
+ 		if (externalOverlay->opacity)
+@@ -3447,7 +3493,7 @@
+ 			paint_window(pFocus, externalOverlay, externalOverlay, &frameInfo, pFocus->cursor, PaintWindowFlag::NoScale | PaintWindowFlag::NoFilter |
+ 				( cv_overlay_unmultiplied_alpha ? PaintWindowFlag::CoverageMode : 0 ) );
+ 
+-			if ( externalOverlay == pFocus->inputFocusWindow && pFocus == GetCurrentMouseFocus() )
++			if ( externalOverlay == pFocus->inputFocusWindow && pFocus == GetCurrentMouseFocus() && !external_overlay_takes_input( externalOverlay ) )
+ 				update_touch_scaling( &frameInfo );
+ 		}
+ 	}
+@@ -4801,6 +4847,7 @@
+ 
+ 	unsigned int maxOpacity = 0;
+ 	unsigned int maxOpacityExternal = 0;
++	bool bExternalOverlayTakesInput = false;
+ 	for (steamcompmgr_win_t *w = ctx->list; w; w = w->xwayland().next)
+ 	{
+ 		if (w->isOverlay)
+@@ -4818,9 +4865,14 @@
+ 		}
+ 
+ 		// The per-ctx pick only serves untagged (legacy) mangoapps.
+-		if (w->isExternalOverlay && w->uMangoappMsgType == 0)
++		if (w->isExternalOverlay && w->uMangoappMsgType == 0 && !bExternalOverlayTakesInput)
+ 		{
+-			if (w->opacity > maxOpacityExternal)
++			if ( external_overlay_takes_input( w ) )
++			{
++				ctx->focus.externalOverlayWindow = w;
++				bExternalOverlayTakesInput = true;
++			}
++			else if (w->opacity > maxOpacityExternal)
+ 			{
+ 				ctx->focus.externalOverlayWindow = w;
+ 				maxOpacityExternal = w->opacity;
+@@ -5014,6 +5066,8 @@
+ 	// those just trades ConfigureNotify events with the client forever.
+ 	size_t nWindowCount = 0;
+ 	steamcompmgr_win_t *pFirstMapped = nullptr;
++	const bool bOverlayHasPointer = g_bOverlayInputHover && ctx->focus.externalOverlayWindow &&
++		external_overlay_takes_input( ctx->focus.externalOverlayWindow );
+ 	for ( steamcompmgr_win_t *pWindow = ctx->list; pWindow; pWindow = pWindow->xwayland().next )
+ 	{
+ 		++nWindowCount;
+@@ -5070,9 +5124,13 @@
+ 			XRestackWindows( ctx->dpy, order.data(), order.size() );
+ 		}
+ 	}
+-	else if ( pFirstMapped != inputFocus )
++	else if ( pFirstMapped != inputFocus && !bOverlayHasPointer )
+ 		inputFocus->Raise();
+ 
++	// X gives the pointer to the topmost window under it, so the overlay goes on top while it has the pointer.
++	if ( bOverlayHasPointer && pFirstMapped != ctx->focus.externalOverlayWindow )
++		ctx->focus.externalOverlayWindow->Raise();
++
+ 	wlserver_lock();
+ 	bool bDragging = wlserver.drag_anchor.surface && wlserver.drag_anchor.surface == w->main_surface();
+ 	wlserver_unlock();
+@@ -5405,6 +5463,18 @@
+ 		pFocus->keyboardFocusWindow = pFocus->overrideWindow ? pFocus->overrideWindow : pFocus->focusWindow;
+ 	}
+ 
++	steamcompmgr_win_t *pInputOverlay = pFocus->externalOverlayWindow && external_overlay_takes_input( pFocus->externalOverlayWindow )
++		? pFocus->externalOverlayWindow
++		: nullptr;
++	if ( pFocus == GetCurrentMouseFocus() )
++	{
++		g_pOverlayInputRegion = pInputOverlay
++			? std::make_shared<const std::vector<uint32_t>>( pInputOverlay->overlayInput )
++			: nullptr;
++	}
++	if ( pInputOverlay && g_bOverlayInputHover && pFocus->focusWindow )
++		pFocus->inputFocusWindow = pInputOverlay;
++
+ 	if ( !gamescope::VirtualConnectorIsSingleOutput() )
+ 	{
+ 		uint64_t ulFocusedKeyboardOverlayVR = g_FocusedVROverlayKeyboard;
+@@ -5540,7 +5610,22 @@
+ 
+ 				if ( win_surface(pFocus->inputFocusWindow) != nullptr && pFocus->cursor )
+ 				{
+-					wlserver_mousefocus( pFocus->inputFocusWindow->main_surface(), pFocus->cursor->x(), pFocus->cursor->y() );
++					// The pointer keeps its place on the output when it moves between the game and the overlay.
++					int nX = pFocus->cursor->x();
++					int nY = pFocus->cursor->y();
++					bool bFromOverlay = wlserver.mouse_focus_surface && wlserver.mouse_focus_surface == wlserver.overlay_input_surface;
++					wlserver.overlay_input_surface = pFocus->inputFocusWindow == pInputOverlay ? pFocus->inputFocusWindow->main_surface() : nullptr;
++					if ( wlserver.overlay_input_surface )
++					{
++						nX = g_flNestedPointerX;
++						nY = g_flNestedPointerY;
++					}
++					else if ( bFromOverlay )
++					{
++						nX = ( g_flNestedPointerX + focusedWindowOffsetX ) * focusedWindowScaleX;
++						nY = ( g_flNestedPointerY + focusedWindowOffsetY ) * focusedWindowScaleY;
++					}
++					wlserver_mousefocus( pFocus->inputFocusWindow->main_surface(), nX, nY );
+ 					focus_log.debugf( "Setting mouse focus to: %s (%x)", pFocus->inputFocusWindow->debug_name(), pFocus->inputFocusWindow->id() );
+ 				}
+ 
+@@ -5993,6 +6078,7 @@
+ 	w->isOverlay = get_prop(ctx, w->xwayland().id, ctx->atoms.overlayAtom, 0);
+ 	w->isExternalOverlay = get_prop(ctx, w->xwayland().id, ctx->atoms.externalOverlayAtom, 0, &w->bHasExternalOverlayProp);
+ 	w->uMangoappMsgType = get_prop(ctx, w->xwayland().id, ctx->atoms.mangoappMsgTypeAtom, 0);
++	get_prop( ctx, w->xwayland().id, ctx->atoms.gamescopeOverlayInputAtom, w->overlayInput );
+ 
+ 	// misyl: Disable appID for overlay types, as parts of the code don't expect that focus-wise.
+ 	// Fixes mangoapp usage when nested, and not in SteamOS.
+@@ -7126,6 +7212,7 @@
+ 
+ 			unsigned int maxOpacity = 0;
+ 			unsigned int maxOpacityExternal = 0;
++			bool bExternalOverlayTakesInput = false;
+ 
+ 			for (w = ctx->list; w; w = w->xwayland().next)
+ 			{
+@@ -7137,9 +7224,14 @@
+ 						maxOpacity = w->opacity;
+ 					}
+ 				}
+-				if (w->isExternalOverlay && w->uMangoappMsgType == 0)
++				if (w->isExternalOverlay && w->uMangoappMsgType == 0 && !bExternalOverlayTakesInput)
+ 				{
+-					if (w->opacity >= maxOpacityExternal)
++					if ( external_overlay_takes_input( w ) )
++					{
++						ctx->focus.externalOverlayWindow = w;
++						bExternalOverlayTakesInput = true;
++					}
++					else if (w->opacity >= maxOpacityExternal)
+ 					{
+ 						ctx->focus.externalOverlayWindow = w;
+ 						maxOpacityExternal = w->opacity;
+@@ -7280,6 +7372,23 @@
+ 			MakeFocusDirty();
+ 		}
+ 	}
++	if (ev->atom == ctx->atoms.gamescopeOverlayInputAtom)
++	{
++		steamcompmgr_win_t * w = find_win(ctx, ev->window);
++		if (w)
++		{
++			get_prop( ctx, w->xwayland().id, ctx->atoms.gamescopeOverlayInputAtom, w->overlayInput );
++			MakeFocusDirty();
++		}
++	}
++	if ( ev->atom == ctx->atoms.gamescopeNestedWindowRequestAtom && ev->window == ctx->root && ev->state == PropertyNewValue )
++	{
++		uint32_t uAction = get_prop( ctx, ctx->root, ctx->atoms.gamescopeNestedWindowRequestAtom, 0 );
++		XDeleteProperty( ctx->dpy, ctx->root, ctx->atoms.gamescopeNestedWindowRequestAtom );
++		gamescope::IBackendConnector *pConnector = GetBackend()->GetCurrentConnector();
++		if ( pConnector && pConnector->GetNestedHints() )
++			pConnector->GetNestedHints()->RequestWindowAction( uAction );
++	}
+ 	if (ev->atom == ctx->atoms.mangoappMsgTypeAtom)
+ 	{
+ 		steamcompmgr_win_t * w = find_win(ctx, ev->window);
+@@ -9456,6 +9565,9 @@
+ 	ctx->atoms.gamescopeInputCounterAtom = XInternAtom(ctx->dpy, "GAMESCOPE_INPUT_COUNTER", false);
+ 	ctx->atoms.gamescopeScreenShotAtom = XInternAtom( ctx->dpy, "GAMESCOPECTRL_REQUEST_SCREENSHOT", false );
+ 	ctx->atoms.gamescopeDebugScreenShotAtom = XInternAtom( ctx->dpy, "GAMESCOPECTRL_DEBUG_REQUEST_SCREENSHOT", false );
++	ctx->atoms.gamescopeOverlayInputAtom = XInternAtom( ctx->dpy, "GAMESCOPE_OVERLAY_INPUT", false );
++	ctx->atoms.gamescopeNestedWindowRequestAtom = XInternAtom( ctx->dpy, "GAMESCOPE_NESTED_WINDOW_REQUEST", false );
++	ctx->atoms.gamescopeNestedStateAtom = XInternAtom( ctx->dpy, "GAMESCOPE_NESTED_STATE", false );
+ 
+ 	ctx->atoms.gamescopeFocusDisplay = XInternAtom(ctx->dpy, "GAMESCOPE_FOCUS_DISPLAY", false);
+ 	ctx->atoms.gamescopeMouseFocusDisplay = XInternAtom(ctx->dpy, "GAMESCOPE_MOUSE_FOCUS_DISPLAY", false);
+@@ -9645,6 +9757,46 @@
+ 	XFlush(ctx->dpy);
+ }
+ 
++// GAMESCOPE_NESTED_STATE: output width and height in pixels, full screen, whether the game holds
++// the pointer, shown frames so far, output width and height in points, Super+K presses so far and
++// the refresh rate in Hz. Written only while an overlay takes input.
++static void update_nested_state_atom( xwayland_ctx_t *root_ctx, bool *needs_flush )
++{
++	static std::vector<uint32_t> s_LastState;
++	static uint64_t s_ulLastWrite = 0;
++
++	if ( !g_pOverlayInputRegion.load() )
++	{
++		s_LastState.clear();
++		return;
++	}
++
++	const int nRefresh = g_nNestedRefresh ? g_nNestedRefresh : g_nOutputRefresh;
++	std::vector<uint32_t> state = {
++		uint32_t( g_nOutputWidth ), uint32_t( g_nOutputHeight ), g_bFullscreen, s_bNestedRelativeMouse, s_uShownBaseFrames,
++		uint32_t( g_nNestedOutputWidthPts.load() ), uint32_t( g_nNestedOutputHeightPts.load() ), g_uOverlayPinToggles.load(),
++		uint32_t( gamescope::ConvertmHzToHz( nRefresh ) ) };
++	if ( state == s_LastState )
++		return;
++
++	// A new frame count alone is written at most four times a second.
++	const uint64_t ulNow = get_time_in_nanos();
++	bool bOnlyFrames = s_LastState.size() == state.size();
++	for ( size_t i = 0; bOnlyFrames && i < state.size(); i++ )
++		bOnlyFrames = i == 4 || state[i] == s_LastState[i];
++	if ( bOnlyFrames && ulNow - s_ulLastWrite < 250'000'000ul )
++		return;
++
++	// Xlib takes 32-bit property data as longs.
++	std::vector<long> values( state.begin(), state.end() );
++	XChangeProperty( root_ctx->dpy, root_ctx->root, root_ctx->atoms.gamescopeNestedStateAtom, XA_CARDINAL, 32, PropModeReplace,
++		(unsigned char *)values.data(), values.size() );
++	s_LastState = std::move( state );
++	s_ulLastWrite = ulNow;
++	if ( needs_flush )
++		*needs_flush = true;
++}
++
+ void update_vrr_atoms(xwayland_ctx_t *root_ctx, bool force, bool* needs_flush = nullptr)
+ {
+ 	bool capable = GetBackend()->GetCurrentConnector() && GetBackend()->GetCurrentConnector()->SupportsVRR();
+@@ -11112,7 +11264,8 @@
+ 
+ 				const bool bRelativeMouseMode = bImageEmpty && bHasPointerConstraint && !bExcludedAppId;
+ 
+-				pPaintFocus->GetNestedHints()->SetRelativeMouseMode( bRelativeMouseMode );
++				pPaintFocus->GetNestedHints()->SetRelativeMouseMode( bRelativeMouseMode && !overlay_input_pinned() );
++				s_bNestedRelativeMouse = bRelativeMouseMode;
+ 			}
+ 
+ 			// HACK: Disable tearing if we have an overlay to avoid stutters right now
+@@ -11303,6 +11456,8 @@
+ 
+ 		update_limiter_atoms(root_ctx, false, &flush_root);
+ 
++		update_nested_state_atom(root_ctx, &flush_root);
++
+ 		if (GetCurrentFocus() && GetCurrentFocus()->cursor)
+ 		{
+ 			GetCurrentFocus()->cursor->checkSuspension();
+--- a/src/steamcompmgr.hpp
++++ b/src/steamcompmgr.hpp
+@@ -145,6 +145,22 @@
+ void MakeFocusDirty();
+ void force_repaint( void );
+ 
++// GAMESCOPE_OVERLAY_INPUT of the external overlay that takes the pointer, null when there is
++// none: flags, the number of input rectangles, the number of drag rectangles, then the
++// rectangles as x, y, width, height in output pixels. The pointer goes to the overlay while it
++// is over an input rectangle and the game is not reading relative motion; a press on a drag
++// rectangle moves the nested window. The keyboard stays with the game. While the overlay is
++// pinned the game does not get relative motion, so the pointer can reach the overlay.
++extern std::atomic<std::shared_ptr<const std::vector<uint32_t>>> g_pOverlayInputRegion;
++extern std::atomic<bool> g_bOverlayInputHover;
++extern std::atomic<float> g_flNestedPointerX;
++extern std::atomic<float> g_flNestedPointerY;
++extern std::atomic<int> g_nNestedOutputWidthPts;
++extern std::atomic<int> g_nNestedOutputHeightPts;
++extern std::atomic<uint32_t> g_uOverlayPinToggles;
++static constexpr uint32_t k_uOverlayInputPinned = 1u << 0;
++bool overlay_input_contains( const std::vector<uint32_t> &region, bool bDragRects, float flX, float flY );
++
+ // Per-connector stat snapshot for typed mangoapp streams.
+ struct MangoappSnapshot_t
+ {
+--- a/src/steamcompmgr_shared.hpp
++++ b/src/steamcompmgr_shared.hpp
+@@ -131,6 +131,8 @@
+ 	bool bHasExternalOverlayProp = false;
+ 	// Set by per-connector mangoapp instances.
+ 	uint32_t uMangoappMsgType = 0;
++	// GAMESCOPE_OVERLAY_INPUT on an external overlay, see g_pOverlayInputRegion.
++	std::vector<uint32_t> overlayInput;
+ 
+ 	bool bIsSteamPid = false;
+ 	bool bIsSteamWebHelperPid = false;
+--- a/src/wlserver.cpp
++++ b/src/wlserver.cpp
+@@ -721,6 +721,8 @@
+ 
+ 	if ( surf->wlr == wlserver.mouse_focus_surface )
+ 		wlserver.mouse_focus_surface = nullptr;
++	if ( surf->wlr == wlserver.overlay_input_surface )
++		wlserver.overlay_input_surface = nullptr;
+ 
+ 	wlserver_drag_anchor_forget( surf->wlr );
+ 
+@@ -2133,6 +2135,8 @@
+ 			wlserver.kb_focus_surface = nullptr;
+ 		if (wlserver.mouse_focus_surface == info->main_surface)
+ 			wlserver.mouse_focus_surface = nullptr;
++		if (wlserver.overlay_input_surface == info->main_surface)
++			wlserver.overlay_input_surface = nullptr;
+ 		wlserver_drag_anchor_forget( info->main_surface );
+ 		wlserver_surface = get_wl_surface_info(info->main_surface);
+ 	}
+@@ -3444,10 +3448,13 @@
+ 
+ 		tx *= g_nOutputWidth;
+ 		ty *= g_nOutputHeight;
+-		tx += focusedWindowOffsetX;
+-		ty += focusedWindowOffsetY;
+-		tx *= focusedWindowScaleX;
+-		ty *= focusedWindowScaleY;
++		if ( wlserver.mouse_focus_surface != wlserver.overlay_input_surface )
++		{
++			tx += focusedWindowOffsetX;
++			ty += focusedWindowOffsetY;
++			tx *= focusedWindowScaleX;
++			ty *= focusedWindowScaleY;
++		}
+ 
+ 		auto [nWidth, nHeight] = wlserver_get_cursor_bounds();
+ 		tx = clamp( tx, 0.0, nWidth - 0.1 );
+@@ -3504,10 +3511,13 @@
+ 
+ 		tx *= g_nOutputWidth;
+ 		ty *= g_nOutputHeight;
+-		tx += focusedWindowOffsetX;
+-		ty += focusedWindowOffsetY;
+-		tx *= focusedWindowScaleX;
+-		ty *= focusedWindowScaleY;
++		if ( wlserver.mouse_focus_surface != wlserver.overlay_input_surface )
++		{
++			tx += focusedWindowOffsetX;
++			ty += focusedWindowOffsetY;
++			tx *= focusedWindowScaleX;
++			ty *= focusedWindowScaleY;
++		}
+ 
+ 		gamescope::TouchClickMode eMode = GetBackend()->GetTouchClickMode();
+ 
+--- a/src/wlserver.hpp
++++ b/src/wlserver.hpp
+@@ -148,6 +148,8 @@
+ 	} wlr;
+ 	
+ 	struct wlr_surface *mouse_focus_surface;
++	// An overlay drawn at output size takes the pointer in output pixels.
++	struct wlr_surface *overlay_input_surface = nullptr;
+ 	struct wlr_surface *kb_focus_surface;
+ 	std::unordered_map<struct wlr_surface *, std::pair<int, int>> current_dropdown_surfaces;
+ 	double mouse_surface_cursorx = 0.0f;
+--- a/src/xwayland_ctx.hpp
++++ b/src/xwayland_ctx.hpp
+@@ -115,6 +115,9 @@
+ 		Atom overlayAtom;
+ 		Atom externalOverlayAtom;
+ 		Atom mangoappMsgTypeAtom;
++		Atom gamescopeOverlayInputAtom;
++		Atom gamescopeNestedWindowRequestAtom;
++		Atom gamescopeNestedStateAtom;
+ 		Atom gamesRunningAtom;
+ 		Atom screenZoomAtom;
+ 		Atom screenScaleAtom;

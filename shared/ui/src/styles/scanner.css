@@ -91,6 +91,10 @@
   overflow-wrap: anywhere;
 }
 
+.scan-summary .scan-looking > svg {
+  color: var(--app-muted);
+}
+
 .scan-summary .scan-install-folder {
   flex-wrap: wrap;
   align-items: center;

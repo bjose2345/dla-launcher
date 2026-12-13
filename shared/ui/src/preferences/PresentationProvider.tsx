@@ -17,11 +17,15 @@ interface PresentationContextValue {
   showPlayTime: boolean;
   includeUnreviewed: boolean;
   sidebarCollapsed: boolean;
+  confirmClose: boolean;
+  lookForNewWorks: boolean;
   setLocale: (locale: LocaleId) => void;
   setTheme: (theme: ThemeId) => void;
   setShowPlayTime: (showPlayTime: boolean) => void;
   setIncludeUnreviewed: (includeUnreviewed: boolean) => void;
   setSidebarCollapsed: (sidebarCollapsed: boolean) => void;
+  setConfirmClose: (confirmClose: boolean) => void;
+  setLookForNewWorks: (lookForNewWorks: boolean) => void;
   t: (key: MessageKey, values?: Record<string, string | number>) => string;
 }
 
@@ -49,6 +53,8 @@ export function PresentationProvider({ children }: { children: ReactNode }) {
     setSidebarCollapsed: (sidebarCollapsed) => (
       setPreferences((current) => ({ ...current, sidebarCollapsed }))
     ),
+    setConfirmClose: (confirmClose) => setPreferences((current) => ({ ...current, confirmClose })),
+    setLookForNewWorks: (lookForNewWorks) => setPreferences((current) => ({ ...current, lookForNewWorks })),
     t: (key, values) => translate(preferences.locale, key, values),
   }), [preferences]);
 

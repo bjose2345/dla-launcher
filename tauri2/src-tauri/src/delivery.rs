@@ -103,15 +103,18 @@ pub fn cloudflared_sidecar() -> PathBuf {
     sidecar_program(std::env::current_exe().ok().as_deref(), "dla-cloudflared")
 }
 
-/// The sidecar beside the launcher's own executable, or its bare name for
-/// `PATH` when nothing is there: the deb keeps the launcher under /usr/share
-/// and the sidecars in /usr/bin.
+/// The sidecar in the `tools` folder of the launcher's own folder (Windows
+/// packages), else beside the launcher, else its bare name for `PATH`: the
+/// deb keeps the launcher under /usr/share and the sidecars in /usr/bin.
 fn sidecar_program(launcher: Option<&Path>, name: &str) -> PathBuf {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     launcher
         .and_then(Path::parent)
-        .map(|folder| folder.join(&file))
-        .filter(|program| program.is_file())
+        .and_then(|folder| {
+            [folder.join("tools").join(&file), folder.join(&file)]
+                .into_iter()
+                .find(|program| program.is_file())
+        })
         .unwrap_or_else(|| PathBuf::from(file))
 }
 
@@ -804,7 +807,9 @@ impl ShellInstaller {
         let cancelled = || control.check().is_err();
         let observe = |update: &dla_domain::package::PackagePreparationProgress| {
             let phase = match update.stage {
-                PackagePreparationStage::Extracting => DeliveryPhase::Unpacking,
+                PackagePreparationStage::Extracting | PackagePreparationStage::UnpackingSetup => {
+                    DeliveryPhase::Unpacking
+                }
                 _ => DeliveryPhase::Installing,
             };
             progress(
@@ -858,7 +863,9 @@ impl ShellInstaller {
         let cancelled = || control.check().is_err();
         let observe = |update: &dla_domain::package::PackagePreparationProgress| {
             let phase = match update.stage {
-                PackagePreparationStage::Extracting => DeliveryPhase::Unpacking,
+                PackagePreparationStage::Extracting | PackagePreparationStage::UnpackingSetup => {
+                    DeliveryPhase::Unpacking
+                }
                 _ => DeliveryPhase::Installing,
             };
             progress(
@@ -979,6 +986,22 @@ mod tests {
         assert_eq!(
             sidecar_program(None, "dla-cloudflared"),
             PathBuf::from(format!("dla-cloudflared{}", std::env::consts::EXE_SUFFIX))
+        );
+    }
+
+    #[test]
+    fn sidecar_in_the_tools_folder_comes_before_one_beside_the_launcher() {
+        let folder = tempfile::tempdir().unwrap();
+        let launcher = folder.path().join("dla-launcher");
+        let file = format!("dla-cloudflared{}", std::env::consts::EXE_SUFFIX);
+        std::fs::create_dir(folder.path().join("tools")).unwrap();
+        std::fs::write(folder.path().join(&file), b"").unwrap();
+        let in_tools = folder.path().join("tools").join(&file);
+        std::fs::write(&in_tools, b"").unwrap();
+
+        assert_eq!(
+            sidecar_program(Some(&launcher), "dla-cloudflared"),
+            in_tools
         );
     }
 

@@ -17,6 +17,7 @@ import {
   Smartphone,
   Sparkles,
   Trash2,
+  Wrench,
   X,
 } from "lucide-react";
 
@@ -46,6 +47,7 @@ import { LibraryLensRail } from "./LibraryLensRail";
 import { LibraryManageDrawer, type ManageTab } from "./LibraryManageDrawer";
 import { LibraryCoverFlags } from "./LibraryCoverFlags";
 import { LibraryWorkMenu } from "./LibraryWorkMenu";
+import { GameFixNotice, useGameFix } from "./GameFixNotice";
 import { useMediaPlayback } from "./MediaPlaybackProvider";
 import { isReaderAction, useReader } from "./ReaderProvider";
 import { mediaItemName } from "./mediaSession";
@@ -54,6 +56,7 @@ import { OwnWorkDetailsProvider, useOwnWork } from "./ownWorkDetails";
 import type { LibraryAddGateway } from "./libraryAdd";
 import { LibraryAddButton, LibraryAddSheet, useLibraryAdd } from "./LibraryAddSheet";
 import {
+  featureTitleSize,
   featuredInstallationId,
   libraryContentKind,
   libraryDisplayCode,
@@ -85,9 +88,11 @@ import type {
   PreparedPackageInstallation,
 } from "./types";
 import { launchActivityIsActive } from "./types";
+import { useWindowsOnly, WindowsOnlyMessage, windowsOnlyKey } from "./WindowsOnlyNotice";
 import { launchPollInterval } from "./ActiveLaunchPill";
 import { pluralText } from "../../i18n/pluralText";
 import { AnimatedDots } from "../../app/AnimatedDots";
+import { requestFailedText } from "../../app/requestFailed";
 
 export function LibraryPage({
   gateway,
@@ -122,7 +127,7 @@ export function LibraryPage({
   /** Signs in to DLA for the Archive's translations, where downloads work. */
   deliveryGateway?: DeliveryGateway;
   /** The work whose Manage panel is open over the Library. */
-  manage?: { installationId: string; tab?: ManageTab };
+  manage?: { installationId: string; tab?: ManageTab; field?: "start" };
   /** A work to show in the featured spot, such as one just added. */
   spotlight?: string;
   onManage: (installationId: string, tab?: ManageTab) => void | Promise<void>;
@@ -296,6 +301,13 @@ export function LibraryPage({
     ?? lensEntries.find((entry) => entry.installation.id === featuredId)
     ?? lensEntries[0]
     ?? null;
+  const shown = useSteadyFeature(
+    featured,
+    entryByInstallation,
+    gateway,
+    preparedInstallationIds.length === 0 || preparedPackages.status !== "pending",
+  );
+  const shownFeature = shown.entry;
   const libraryWorkKeys = new Set([
     ...installations.map((installation) => (
       effectiveIdentity(installation)?.toLocaleLowerCase() ?? `installation:${installation.id}`
@@ -536,31 +548,33 @@ export function LibraryPage({
           ) : null}
 
           <div className="library-home-content" data-library-kind={lens}>
-            {featured ? (
+            {shownFeature ? (
               <LibraryFeature
                 ref={featureRef}
-                entry={featured}
+                entry={shownFeature}
                 gateway={gateway}
                 preferEnglish={locale !== "ja-JP"}
-                busy={launch.isPending && launch.variables === featured.installation.id}
+                settling={shown.waiting}
+                windowsOnly={shown.windowsOnly}
+                busy={launch.isPending && launch.variables === shownFeature.installation.id}
                 stopping={stop.isPending}
-                english={Boolean(shownGames.data?.includes(featured.installation.id))}
+                english={Boolean(shownGames.data?.includes(shownFeature.installation.id))}
                 resetting={resetPlayTime.isPending}
                 onResetPlayTime={gateway.resetPlayTime
-                  ? () => resetPlayTime.mutate(featured.installation.id)
+                  ? () => resetPlayTime.mutate(shownFeature.installation.id)
                   : undefined}
-                onActivate={() => activate(featured)}
+                onActivate={() => activate(shownFeature)}
                 onStop={() => {
                   const active = launches.data?.find((activity) => (
-                    activity.installationId === featured.installation.id && launchActivityIsActive(activity.status)
+                    activity.installationId === shownFeature.installation.id && launchActivityIsActive(activity.status)
                   ));
                   if (active) stop.mutate(active.id);
                 }}
-                onManage={(tab) => void onManage(featured.installation.id, tab)}
-                onOpenWork={featured.work
-                  ? () => void onOpenWork(featured.work!.code)
-                  : onOpenOwnWork ? () => onOpenOwnWork(featured.installation.id) : undefined}
-                onBrowse={browse ? () => browse(featured.installation.id) : undefined}
+                onManage={(tab) => void onManage(shownFeature.installation.id, tab)}
+                onOpenWork={shownFeature.work
+                  ? () => void onOpenWork(shownFeature.work!.code)
+                  : onOpenOwnWork ? () => onOpenOwnWork(shownFeature.installation.id) : undefined}
+                onBrowse={browse ? () => browse(shownFeature.installation.id) : undefined}
                 deliveryGateway={deliveryGateway}
                 installs={installs}
                 onFindUpdateOnThisPc={onFindUpdateOnThisPc}
@@ -635,6 +649,7 @@ export function LibraryPage({
           <LibraryManageDrawer
             installationId={manage.installationId}
             initialTab={manage.tab}
+            initialField={manage.field}
             gateway={gateway}
             catalogGateway={catalogGateway}
             searchGateway={searchGateway}
@@ -807,11 +822,56 @@ function personalizationHasContent(
     || personalization.voiceMix.length > 0;
 }
 
+const STEADY_FEATURE_WAIT_MS = 250;
+
+/**
+ * The entry the featured card draws, and whether its game runs only on
+ * Windows. That answer comes after the card would be drawn: it can be asked
+ * only once the entry's prepared package says Play starts a program
+ * (`actionKnown`), and its chip and notice would then move the card's centred
+ * text. So a new entry waits for both, at most a quarter second: the entry
+ * before stays on screen meanwhile, and a first card draws its text hidden.
+ * An answer already in the cache is used at once. The card reads the answer
+ * from here, so a page show reads it once.
+ */
+function useSteadyFeature(
+  next: LibraryCollectionEntry | null,
+  entries: Map<string, LibraryCollectionEntry>,
+  gateway: LibraryGateway,
+  actionKnown: boolean,
+): { entry: LibraryCollectionEntry | null; waiting: boolean; windowsOnly: boolean } {
+  const queryClient = useQueryClient();
+  const nextId = next?.installation.id ?? null;
+  const answer = useWindowsOnly(gateway, next?.action === "launch_executable" ? nextId : null);
+  const [shownId, setShownId] = useState<string | null>(null);
+  const [waitedOut, setWaitedOut] = useState<string | null>(null);
+  const ready = (actionKnown && answer.settled) || waitedOut === nextId;
+  useEffect(() => {
+    if (ready) return undefined;
+    const timer = window.setTimeout(() => setWaitedOut(nextId), STEADY_FEATURE_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [ready, nextId]);
+  useEffect(() => {
+    if (ready) setShownId(nextId);
+  }, [ready, nextId]);
+  if (ready) return { entry: next, waiting: false, windowsOnly: answer.windowsOnly };
+  const before = shownId === null ? undefined : entries.get(shownId);
+  return before
+    ? {
+      entry: before,
+      waiting: false,
+      windowsOnly: queryClient.getQueryData(windowsOnlyKey(before.installation.id)) === true,
+    }
+    : { entry: next, waiting: true, windowsOnly: false };
+}
+
 function LibraryFeature({
   ref,
   entry,
   gateway,
   preferEnglish,
+  settling = false,
+  windowsOnly = false,
   busy,
   stopping,
   english,
@@ -837,6 +897,10 @@ function LibraryFeature({
   onFindUpdateOnThisPc?: () => void;
   onOpenExternal?: (url: string) => Promise<void>;
   preferEnglish: boolean;
+  /** Its text waits, hidden, for answers that would move it. */
+  settling?: boolean;
+  /** The game runs only on Windows: a chip, and a notice by Play. */
+  windowsOnly?: boolean;
   busy: boolean;
   /** Stopping the running game. */
   stopping: boolean;
@@ -876,6 +940,9 @@ function LibraryFeature({
     if (opened) playback.selectOrdinal(ordinal, positionSeconds);
   };
   const { installation, work, action, resume } = entry;
+  // Never part of the card's wait: the notice and chip come when the read is in.
+  const fix = useGameFix(gateway, action === "launch_executable" ? installation.id : null);
+  const fixApplied = Boolean(fix.view?.applied) && !fix.view?.unfinished;
   const own = useOwnWork();
   const details = own.details(installation.id);
   const title = libraryDisplayTitle(installation, work, preferEnglish);
@@ -924,12 +991,15 @@ function LibraryFeature({
 
   return (
     <section ref={ref} className="library-feature" aria-label={t("library.home.featured")}>
+      <div className="library-feature-backdrop" aria-hidden="true" key={installation.id}>
+        <LibraryArtwork kind={kind} title={title} work={work} cover={own.coverUrl(installation.id)} />
+      </div>
       <div className="library-feature-art cover-hover-frame">
         <LibraryArtwork kind={kind} title={title} work={work} cover={own.coverUrl(installation.id)} />
         <span className="library-feature-art-shade" aria-hidden="true" />
         <LibraryCoverFlags kind={kind} code={effectiveIdentity(installation)} />
       </div>
-      <div className="library-feature-copy">
+      <div className="library-feature-copy" data-settling={settling ? "" : undefined} aria-busy={settling || undefined}>
         <span className="library-feature-kicker">
           {running
             ? <Gamepad2 aria-hidden="true" />
@@ -938,7 +1008,7 @@ function LibraryFeature({
             ? <>{t("library.launchStatus.running")}<AnimatedDots /></>
             : t(resume ? "library.home.continue" : "library.home.featured")}
         </span>
-        <h2>{title}</h2>
+        <h2 data-size={featureTitleSize(title)} title={title}>{title}</h2>
         {creator ? <p>{creator}</p> : null}
         <div className="library-feature-meta">
           {code ? <span className="library-feature-code"><code>{code}</code></span> : null}
@@ -957,6 +1027,13 @@ function LibraryFeature({
             <span className="library-feature-english">
               <Languages aria-hidden="true" />
               {t("library.home.english")}
+            </span>
+          ) : null}
+          {windowsOnly ? <span className="library-feature-windows-only">{t("runtime.windowsOnly.chip")}</span> : null}
+          {fixApplied ? (
+            <span className="library-feature-fix">
+              <Wrench aria-hidden="true" />
+              {t("library.fix.applied")}
             </span>
           ) : null}
         </div>
@@ -1026,8 +1103,10 @@ function LibraryFeature({
               onShow: setShowPlayTime,
               onReset: onResetPlayTime ? () => setConfirmReset(true) : undefined,
             } : undefined}
+            onRemoveFix={fixApplied && !fix.working ? fix.undo : undefined}
           />
           {showPlayTime && entry.launchTotals ? <LibraryPlayed totals={entry.launchTotals} /> : null}
+          {windowsOnly ? <WindowsOnlyMessage /> : null}
         </div>
         {confirmReset && entry.launchTotals && onResetPlayTime ? (
           <div
@@ -1060,6 +1139,7 @@ function LibraryFeature({
             onOpenExternal={onOpenExternal}
           />
         ) : null}
+        <GameFixNotice fix={fix} />
       </div>
     </section>
   );
@@ -1070,7 +1150,7 @@ function LibraryErrors({ errors }: { errors: Array<unknown> }) {
   return errors.flatMap((error, index) => error ? [(
     <div className="app-callout" role="alert" key={`${String(error)}:${index}`}>
       <AlertTriangle aria-hidden="true" />
-      {t("common.requestFailed", { error: String(error) })}
+      {requestFailedText(t, error)}
     </div>
   )] : []);
 }

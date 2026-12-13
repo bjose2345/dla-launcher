@@ -8,9 +8,12 @@ import { PresentationProvider } from "../../preferences/PresentationProvider";
 import type { CatalogWork } from "../catalog/types";
 import type { LibraryGateway } from "../library/types";
 import { ScannerPage } from "./ScannerPage";
+import { markAutomaticScan, readScannerMemory, rememberListed, rememberSeen } from "./scannerMemory";
+import { scannerLatestKey } from "./types";
 import type {
   ScanAddResponse,
   ScanFinding,
+  ScanInstall,
   ScanInstallView,
   ScanProgress,
   ScanSessionView,
@@ -117,6 +120,7 @@ describe("ScannerPage", () => {
       add: addResponse([{ key: "package:entry:1", outcome: "installing", installationId: "installation-1" }], {
         installs: [{
           installationId: "installation-1",
+          rootId: "root-1",
           key: "package:entry:1",
           name: "RJ01000001.zip",
           workCode: "RJ01000001",
@@ -135,7 +139,199 @@ describe("ScannerPage", () => {
     await waitFor(() => expect(gateway.selectInstallFolder).toHaveBeenCalledOnce());
     await waitFor(() => expect(gateway.addFindings).toHaveBeenCalledWith("session-1", [{ key: "package:entry:1" }]));
     expect(await screen.findByText("Waiting to install")).toBeTruthy();
-    expect(screen.getByText("Elf Training is installing")).toBeTruthy();
+    expect(noticeCount()).toBe(0);
+    expect(document.querySelector(".scan-install-folder")?.textContent)
+      .toContain("Archives install to /home/developer/DLA Library. Your archives stay where they are.");
+  });
+
+  it("confirms a batch with one notice whose Undo takes back every work in it", async () => {
+    const gateway = scannerGateway({
+      findings: [
+        finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" }),
+        finding({ key: "package:entry:1", relativePath: "RJ01000001.zip", kind: "archive", workCode: "RJ01000001" }),
+      ],
+      add: addResponse([
+        { key: "directory:a", outcome: "added", installationId: "installation-a" },
+        { key: "package:entry:1", outcome: "installing", installationId: "installation-1" },
+      ], { installs: [install({ status: "queued" })] }),
+    });
+    const library = libraryGateway();
+    renderScanner(gateway, { library });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add all 2" }));
+
+    expect(await screen.findByText("2 works were added to your Library")).toBeTruthy();
+    expect(screen.getByText("1 of them are installing in the background.")).toBeTruthy();
+    const notice = document.querySelector<HTMLElement>(".app-notice")!;
+    fireEvent.click(within(notice).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(gateway.cancelInstall).toHaveBeenCalledWith("installation-1"));
+    expect(library.removeInstallation).toHaveBeenCalledWith("installation-a");
+  });
+
+  it("follows an install from the install list after the page comes back, and cancels it there", async () => {
+    const gateway = scannerGateway({
+      findings: [
+        finding({ key: "package:entry:1", relativePath: "RJ01000001.zip", kind: "archive", workCode: "RJ01000001" }),
+        finding({ key: "package:entry:2", relativePath: "RJ01000002.zip", kind: "archive", workCode: "RJ01000002" }),
+      ],
+    });
+    vi.mocked(gateway.readInstalls).mockResolvedValue(installView({
+      installFolder: "/home/developer/DLA Library",
+      installs: [install({ status: "installing" })],
+    }));
+    const first = renderScanner(gateway);
+    expect(await screen.findByText("Installing…")).toBeTruthy();
+    first.unmount();
+
+    renderScanner(gateway);
+    const row = (await screen.findByText("Installing…")).closest("article")!;
+    expect(within(row).queryByRole("button", { name: "Install" })).toBeNull();
+    expect(within(row).getByRole("progressbar", { name: "Installing…" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Add all/ })).toBeNull();
+
+    fireEvent.click(within(row).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(gateway.cancelInstall).toHaveBeenCalledWith("installation-1"));
+  });
+
+  it("shows an install whose Cancel came after the unpack as installed, with Undo", async () => {
+    const archive = finding({ key: "package:entry:1", relativePath: "RJ01000001.zip", kind: "archive", workCode: "RJ01000001" });
+    const gateway = scannerGateway({ findings: [archive] });
+    const running = installView({
+      revision: 2,
+      installFolder: "/home/developer/DLA Library",
+      installs: [install({ status: "installing" })],
+    });
+    vi.mocked(gateway.readInstalls).mockResolvedValue(running);
+    vi.mocked(gateway.cancelInstall).mockResolvedValue(running);
+    let publish: (view: ScanInstallView) => void = () => undefined;
+    vi.mocked(gateway.subscribeInstalls).mockImplementation(async (listener) => {
+      publish = listener;
+      return () => undefined;
+    });
+    const library = libraryGateway();
+    renderScanner(gateway, { library });
+
+    const row = (await screen.findByText("Installing…")).closest("article")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(gateway.cancelInstall).toHaveBeenCalledWith("installation-1"));
+    expect(within(row).getByRole("progressbar", { name: "Installing…" })).toBeTruthy();
+
+    vi.mocked(gateway.listFindings).mockResolvedValue({
+      sessionId: "session-1",
+      rootId: "root-1",
+      rootPath: "/home/developer/My Works",
+      findings: [{ ...archive, inLibrary: { installationId: "installation-1", sameFiles: true, workCode: "RJ01000001" } }],
+    });
+    act(() => publish(installView({
+      revision: 3,
+      installFolder: "/home/developer/DLA Library",
+      installs: [install({ status: "installed" })],
+    })));
+
+    const installed = (await screen.findByText("Installed and in your Library")).closest("article")!;
+    fireEvent.click(within(installed).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(library.uninstallInstallation).toHaveBeenCalledWith("installation-1"));
+  });
+
+  it("keeps an install's bar on its row when a new scan replaces the list", async () => {
+    const archive = finding({ key: "package:entry:1", relativePath: "RJ01000001.zip", kind: "archive", workCode: "RJ01000001" });
+    const gateway = scannerGateway({
+      findings: [archive],
+      add: addResponse([{ key: "package:entry:1", outcome: "installing", installationId: "installation-1" }], {
+        installs: [install({ status: "queued" })],
+      }),
+    });
+    renderScanner(gateway);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Install" }));
+    expect(await screen.findByText("Waiting to install")).toBeTruthy();
+
+    const next = sessionView("completed");
+    next.session.id = "session-2";
+    vi.mocked(gateway.start).mockResolvedValue(next);
+    vi.mocked(gateway.readLatest).mockResolvedValue(next);
+    fireEvent.click(screen.getByRole("button", { name: "Scan again" }));
+
+    await waitFor(() => expect(gateway.listFindings).toHaveBeenCalledWith("session-2"));
+    const row = (await screen.findByText("Waiting to install")).closest("article")!;
+    expect(within(row).queryByRole("button", { name: "Install" })).toBeNull();
+    expect(within(row).getByRole("button", { name: "Cancel" })).toBeTruthy();
+  });
+
+  it("shows a finished install while the Library holds it, and the archive again once an install was cancelled", async () => {
+    const gateway = scannerGateway({
+      findings: [
+        finding({
+          key: "package:entry:1",
+          relativePath: "RJ01000001.zip",
+          kind: "archive",
+          workCode: "RJ01000001",
+          inLibrary: { installationId: "installation-1", sameFiles: true, workCode: "RJ01000001" },
+        }),
+        finding({ key: "package:entry:2", relativePath: "RJ01000002.zip", kind: "archive", workCode: "RJ01000002" }),
+      ],
+    });
+    vi.mocked(gateway.readInstalls).mockResolvedValue(installView({
+      installFolder: "/home/developer/DLA Library",
+      installs: [
+        install({ status: "installed" }),
+        install({ installationId: "installation-2", key: "package:entry:2", name: "RJ01000002.zip", status: "cancelled" }),
+      ],
+    }));
+    const library = libraryGateway();
+    renderScanner(gateway, { library });
+
+    const installed = (await screen.findByText("Installed and in your Library")).closest("article")!;
+    expect(await within(installed).findByText("Elf Training")).toBeTruthy();
+    const cancelled = (await screen.findByText("Kunoichi Red")).closest("article")!;
+    expect(within(cancelled).getByRole("button", { name: "Install" })).toBeTruthy();
+
+    fireEvent.click(within(installed).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(library.uninstallInstallation).toHaveBeenCalledWith("installation-1"));
+  });
+
+  it("follows an update of a work in the Library from the install list", async () => {
+    const gateway = scannerGateway({
+      findings: [finding({
+        key: "package:entry:3",
+        relativePath: "RJ01000005_v2.zip",
+        kind: "archive",
+        workCode: "RJ01000005",
+        inLibrary: { installationId: "installation-5", sameFiles: false, workCode: "RJ01000005", update: true },
+      })],
+    });
+    vi.mocked(gateway.readInstalls).mockResolvedValue(installView({
+      installs: [install({
+        installationId: "installation-5",
+        key: "package:entry:3",
+        name: "RJ01000005_v2.zip",
+        workCode: "RJ01000005",
+        status: "installing",
+      })],
+    }));
+    renderScanner(gateway);
+
+    const section = (await screen.findByRole("heading", { name: "Newer versions of your games" })).closest("section")!;
+    expect(await within(section).findByText("Installing…")).toBeTruthy();
+    expect(within(section).queryByRole("button", { name: "Cancel" })).toBeNull();
+    expect(within(section).queryByRole("button", { name: "Update" })).toBeNull();
+  });
+
+  it("does not take another scanned folder's install for a finding of the same key", async () => {
+    const gateway = scannerGateway({
+      findings: [finding({ key: "root", relativePath: "", kind: "archive", workCode: "RJ01000001" })],
+    });
+    vi.mocked(gateway.readInstalls).mockResolvedValue(installView({
+      installFolder: "/home/developer/DLA Library",
+      installs: [
+        install({ rootId: "root-2", key: "root", name: "My Works", status: "installing" }),
+        install({ installationId: "installation-2", rootId: null, key: "root", name: "My Works", status: "installing" }),
+      ],
+    }));
+    renderScanner(gateway);
+
+    expect(await screen.findByRole("button", { name: "Install" })).toBeTruthy();
+    expect(screen.queryByText("Installing…")).toBeNull();
   });
 
   it("needs a pick before it adds a finding with several possible works", async () => {
@@ -277,6 +473,237 @@ describe("ScannerPage", () => {
     expect(screen.queryByText("staging.zip")).toBeNull();
   });
 
+  it("keeps the list on screen while the launcher looks for new works, and marks what the look found", async () => {
+    rememberSeen("root-1", ["directory:a"]);
+    const gateway = scannerGateway({
+      findings: [finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" })],
+    });
+    const report = captureProgress(gateway);
+    const client = queryClient();
+    renderScanner(gateway, { client });
+    expect(await screen.findByText("Kunoichi Red")).toBeTruthy();
+    expect(screen.queryByText("New")).toBeNull();
+
+    startLook(client, gateway);
+
+    expect(await screen.findByText("Looking for new files…")).toBeTruthy();
+    expect(screen.getByText("Kunoichi Red")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Scanning /home/developer/My Works" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stop scan" })).toBeNull();
+    expect((screen.getByRole("button", { name: "Scan again" }) as HTMLButtonElement).disabled).toBe(false);
+
+    vi.mocked(gateway.readLatest).mockResolvedValue(sessionView("completed", "session-2"));
+    vi.mocked(gateway.listFindings).mockResolvedValue(findingList("session-2", [
+      finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" }),
+      finding({ key: "directory:b", relativePath: "RJ01000005", workCode: "RJ01000005" }),
+    ]));
+    act(() => report(ended("session-2", "completed")));
+
+    const found = (await screen.findByText("Voice Drama")).closest("article")!;
+    expect(within(found).getByText("New")).toBeTruthy();
+    expect(within(screen.getByText("Kunoichi Red").closest("article")!).queryByText("New")).toBeNull();
+    expect(screen.queryByText("Looking for new files…")).toBeNull();
+    expect(document.querySelector(".scan-summary")?.textContent).toContain("· 1 new");
+  });
+
+  it("marks nothing as new on the first list of a folder", async () => {
+    renderScanner(scannerGateway({
+      findings: [
+        finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" }),
+        finding({ key: "directory:b", relativePath: "RJ01000005", workCode: "RJ01000005" }),
+      ],
+    }));
+
+    expect(await screen.findByText("Voice Drama")).toBeTruthy();
+    expect(screen.queryByText("New")).toBeNull();
+    expect(document.querySelector(".scan-summary")?.textContent).not.toMatch(/· \d+ new/);
+  });
+
+  it("clears a New mark at once when the work is ignored, even while a look holds the list", async () => {
+    rememberSeen("root-1", []);
+    const gateway = scannerGateway({
+      findings: [finding({ key: "directory:old", relativePath: "old_backup", state: "unknown", workCode: null, candidates: [] })],
+    });
+    const client = queryClient();
+    renderScanner(gateway, { client });
+    const row = (await screen.findByText("old_backup", { selector: "strong" })).closest("article")!;
+    expect(within(row).getByText("New")).toBeTruthy();
+    expect(document.querySelector(".scan-summary")?.textContent).toContain("· 1 new");
+    startLook(client, gateway);
+    await screen.findByText("Looking for new files…");
+
+    fireEvent.click(within(row).getByRole("button", { name: "Ignore" }));
+
+    await waitFor(() => expect(screen.queryByText("New")).toBeNull());
+    expect(screen.getByRole("heading", { name: "Ignored" })).toBeTruthy();
+    expect(document.querySelector(".scan-summary")?.textContent).not.toMatch(/· \d+ new/);
+    expect(gateway.listFindings).toHaveBeenCalledOnce();
+  });
+
+  it("adds a work during a look once the look has ended, to the list it read", async () => {
+    const gateway = scannerGateway({
+      findings: [finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" })],
+      add: addResponse([{ key: "directory:a", outcome: "added", installationId: "installation-a" }]),
+    });
+    const client = queryClient();
+    renderScanner(gateway, { client });
+    await screen.findByText("Kunoichi Red");
+    let lookEnded = false;
+    startLook(client, gateway);
+    vi.mocked(gateway.readLatest).mockImplementation(async () => (
+      lookEnded ? sessionView("completed", "session-2") : sessionView("running", "session-2")
+    ));
+    vi.mocked(gateway.listFindings).mockResolvedValue(findingList("session-2", [
+      finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" }),
+    ]));
+    await screen.findByText("Looking for new files…");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    expect(gateway.addFindings).not.toHaveBeenCalled();
+
+    lookEnded = true;
+    await waitFor(() => expect(gateway.addFindings).toHaveBeenCalledWith("session-2", [{ key: "directory:a" }]));
+    expect(gateway.addFindings).toHaveBeenCalledOnce();
+    expect(await screen.findByText("Kunoichi Red was added to your Library")).toBeTruthy();
+  });
+
+  it("holds an Add pressed during a look that fails, then adds to the list on screen", async () => {
+    const gateway = scannerGateway({
+      findings: [finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" })],
+      add: addResponse([{ key: "directory:a", outcome: "added", installationId: "installation-a" }]),
+    });
+    const client = queryClient();
+    renderScanner(gateway, { client });
+    await screen.findByText("Kunoichi Red");
+    let lookFailed = false;
+    startLook(client, gateway);
+    vi.mocked(gateway.readLatest).mockImplementation(async () => (
+      sessionView(lookFailed ? "failed" : "running", "session-2")
+    ));
+    await screen.findByText("Looking for new files…");
+
+    const add = screen.getByRole("button", { name: "Add" }) as HTMLButtonElement;
+    fireEvent.click(add);
+    await waitFor(() => expect(add.disabled).toBe(true));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    expect(gateway.addFindings).not.toHaveBeenCalled();
+
+    lookFailed = true;
+    await waitFor(() => expect(gateway.addFindings).toHaveBeenCalledWith("session-1", [{ key: "directory:a" }]));
+    expect(await screen.findByText("Kunoichi Red was added to your Library")).toBeTruthy();
+  });
+
+  it("drops an Add pressed during a look once a scan the user starts takes the look's place", async () => {
+    const gateway = scannerGateway({
+      findings: [finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" })],
+      add: addResponse([{ key: "directory:a", outcome: "added", installationId: "installation-a" }]),
+    });
+    const report = captureProgress(gateway);
+    const client = queryClient();
+    renderScanner(gateway, { client });
+    await screen.findByText("Kunoichi Red");
+    startLook(client, gateway);
+    await screen.findByText("Looking for new files…");
+    const add = screen.getByRole("button", { name: "Add" }) as HTMLButtonElement;
+    fireEvent.click(add);
+    await waitFor(() => expect(add.disabled).toBe(true));
+
+    // The launcher stops the look first, then starts the user's scan.
+    const manual = sessionView("running", "session-3");
+    let startManual: () => void = () => undefined;
+    vi.mocked(gateway.start).mockImplementation(() => new Promise((resolve) => {
+      startManual = () => {
+        vi.mocked(gateway.readLatest).mockResolvedValue(manual);
+        resolve(manual);
+      };
+    }));
+    vi.mocked(gateway.readLatest).mockResolvedValue(sessionView("cancelled", "session-2"));
+    fireEvent.click(screen.getByRole("button", { name: "Scan again" }));
+    await waitFor(() => expect(add.disabled).toBe(false));
+    expect(gateway.addFindings).not.toHaveBeenCalled();
+
+    act(() => startManual());
+    expect(await screen.findByRole("heading", { name: "Scanning /home/developer/My Works" })).toBeTruthy();
+    vi.mocked(gateway.readLatest).mockResolvedValue(sessionView("completed", "session-3"));
+    act(() => report(ended("session-3", "completed")));
+    const again = await screen.findByRole("button", { name: "Add" }) as HTMLButtonElement;
+    expect(again.disabled).toBe(false);
+    expect(gateway.addFindings).not.toHaveBeenCalled();
+  });
+
+  it("forgets a kept list that can no longer be read and shows the folder as one to scan", async () => {
+    rememberListed(sessionView("completed", "session-1"));
+    markAutomaticScan("session-2");
+    const gateway = scannerGateway();
+    vi.mocked(gateway.readLatest).mockResolvedValue(sessionView("failed", "session-2"));
+    vi.mocked(gateway.listFindings).mockRejectedValue(new Error("scan session was not found"));
+    renderScanner(gateway);
+
+    expect(await screen.findByRole("heading", { name: "Scan a folder for your works" })).toBeTruthy();
+    expect(gateway.listFindings).toHaveBeenCalledWith("session-1");
+    expect(readScannerMemory().listed).toBeNull();
+    expect(screen.queryByText(/scan session was not found/)).toBeNull();
+    expect(document.querySelector(".app-callout")).toBeNull();
+    expect(screen.getByRole("button", { name: "Scan again" })).toBeTruthy();
+  });
+
+  it("keeps the list and says nothing of a stop when a look does not finish", async () => {
+    const gateway = scannerGateway({
+      findings: [finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" })],
+    });
+    const report = captureProgress(gateway);
+    const client = queryClient();
+    renderScanner(gateway, { client });
+    await screen.findByText("Kunoichi Red");
+    startLook(client, gateway);
+    await screen.findByText("Looking for new files…");
+
+    const failed = sessionView("failed", "session-2");
+    failed.session.fatalErrorMessage = "the disk went away";
+    vi.mocked(gateway.readLatest).mockResolvedValue(failed);
+    act(() => report(ended("session-2", "failed")));
+
+    await waitFor(() => expect(screen.queryByText("Looking for new files…")).toBeNull());
+    expect(screen.getByText("Kunoichi Red")).toBeTruthy();
+    expect(document.querySelector(".app-callout.is-warning")).toBeNull();
+    expect(screen.queryByText(/the disk went away/)).toBeNull();
+    expect(gateway.listFindings).not.toHaveBeenCalledWith("session-2");
+  });
+
+  it("lets a scan the user starts take the place of a look", async () => {
+    const gateway = scannerGateway({
+      findings: [finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" })],
+    });
+    const client = queryClient();
+    renderScanner(gateway, { client });
+    await screen.findByText("Kunoichi Red");
+    startLook(client, gateway);
+    await screen.findByText("Looking for new files…");
+
+    const manual = sessionView("running", "session-3");
+    vi.mocked(gateway.start).mockResolvedValue(manual);
+    vi.mocked(gateway.readLatest).mockResolvedValue(manual);
+    fireEvent.click(screen.getByRole("button", { name: "Scan again" }));
+
+    await waitFor(() => expect(gateway.start).toHaveBeenCalledWith("root-1"));
+    expect(await screen.findByRole("heading", { name: "Scanning /home/developer/My Works" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop scan" })).toBeTruthy();
+    expect(screen.queryByText("Looking for new files…")).toBeNull();
+  });
+
+  it("shows how far a first look has got when there is no list to keep", async () => {
+    markAutomaticScan("session-1");
+    renderScanner(scannerGateway({ status: "running" }));
+
+    expect(await screen.findByRole("heading", { name: "Scanning /home/developer/My Works" })).toBeTruthy();
+    expect(screen.queryByText("Looking for new files…")).toBeNull();
+  });
+
   it("offers to scan the default folder again once it has been scanned", async () => {
     const gateway = scannerGateway();
     renderScanner(gateway);
@@ -312,11 +739,15 @@ const works: Record<string, CatalogWork> = {
   RJ01000005: work("RJ01000005", "Voice Drama"),
 };
 
+function queryClient(): QueryClient {
+  return new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+}
+
 function renderScanner(
   gateway: ScannerGateway,
-  options: { library?: LibraryGateway; onShowInLibrary?: (id: string) => void } = {},
+  options: { library?: LibraryGateway; onShowInLibrary?: (id: string) => void; client?: QueryClient } = {},
 ) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  const client = options.client ?? queryClient();
   return render(
     <QueryClientProvider client={client}>
       <PresentationProvider>
@@ -411,8 +842,52 @@ function scannerGateway(options: {
   };
 }
 
+/** What the launcher does when it looks by itself: the page only sees the look start. */
+function startLook(client: QueryClient, gateway: ScannerGateway) {
+  const look = sessionView("running", "session-2");
+  vi.mocked(gateway.readLatest).mockResolvedValue(look);
+  markAutomaticScan("session-2");
+  act(() => {
+    client.setQueryData(scannerLatestKey, look);
+  });
+}
+
+function captureProgress(gateway: ScannerGateway): (progress: ScanProgress) => void {
+  let report: (progress: ScanProgress) => void = () => undefined;
+  vi.mocked(gateway.subscribeProgress).mockImplementation(async (listener) => {
+    report = listener;
+    return () => undefined;
+  });
+  return (progress) => report(progress);
+}
+
+function ended(sessionId: string, status: ScanProgress["status"]): ScanProgress {
+  return { sessionId, status, counters: sessionView(status).session.counters, currentRelativePath: null };
+}
+
+function findingList(sessionId: string, findings: ScanFinding[]) {
+  return { sessionId, rootId: "root-1", rootPath: "/home/developer/My Works", findings };
+}
+
 function installView(overrides: Partial<ScanInstallView> = {}): ScanInstallView {
   return { revision: 1, installFolder: null, installs: [], ...overrides };
+}
+
+function install(overrides: Partial<ScanInstall> & Pick<ScanInstall, "status">): ScanInstall {
+  return {
+    installationId: "installation-1",
+    rootId: "root-1",
+    key: "package:entry:1",
+    name: "RJ01000001.zip",
+    workCode: "RJ01000001",
+    detail: null,
+    conflict: null,
+    ...overrides,
+  };
+}
+
+function noticeCount(): number {
+  return document.querySelectorAll(".app-notice").length;
 }
 
 function addResponse(
@@ -444,7 +919,7 @@ function finding(overrides: Partial<ScanFinding>): ScanFinding {
   };
 }
 
-function sessionView(status: ScanSessionView["session"]["status"]): ScanSessionView {
+function sessionView(status: ScanSessionView["session"]["status"], id = "session-1"): ScanSessionView {
   return {
     root: {
       id: "root-1",
@@ -455,7 +930,7 @@ function sessionView(status: ScanSessionView["session"]["status"]): ScanSessionV
       updatedAt: "2026-10-08T09:01:00Z",
     },
     session: {
-      id: "session-1",
+      id,
       rootId: "root-1",
       status,
       options: { followSymlinks: false, hashPolicy: "candidate_archives", workerLimit: 4 },

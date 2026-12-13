@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
   Archive,
@@ -46,7 +46,6 @@ import {
   type LibraryAddStatus,
   type LibraryAddView,
 } from "./libraryAdd";
-import { OWN_WORK_DETAILS_KEY } from "./ownWorkDetails";
 import { pluralText } from "../../i18n/pluralText";
 
 const SOURCES: ReadonlyArray<{ source: LibraryAddSource; title: MessageKey; help: MessageKey; icon: typeof FolderInput }> = [
@@ -201,7 +200,6 @@ export function LibraryAddSheet({
 }) {
   const { locale, t } = usePresentation();
   const preferEnglish = locale !== "ja-JP";
-  const queryClient = useQueryClient();
   const [unticked, setUnticked] = useState<ReadonlySet<string>>(new Set());
   const [choices, setChoices] = useState<Record<string, LibraryAddChoice>>({});
   const [choosing, setChoosing] = useState<string | null>(null);
@@ -236,14 +234,6 @@ export function LibraryAddSheet({
     const status = addStatus(item.finding, name, work);
     return { item, key, name, work, status };
   }), [view.findings, view.sources, workByCode]);
-
-  // Works arriving in the Library show up there while the rest are still on their way.
-  const doneJobs = view.jobs.filter((job) => job.state === "done").length;
-  useEffect(() => {
-    if (!doneJobs) return;
-    void queryClient.invalidateQueries({ queryKey: ["library"] });
-    void queryClient.invalidateQueries({ queryKey: OWN_WORK_DETAILS_KEY });
-  }, [doneJobs, queryClient]);
 
   const reviewing = view.phase === "review";
   const items = rows.flatMap((row) => {

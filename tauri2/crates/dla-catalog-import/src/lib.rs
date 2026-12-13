@@ -11,8 +11,8 @@ pub use access::{
 };
 pub use engine::{CatalogImportAdapter, resolve_catalog_path};
 pub use fields::{
-    COMPACT_FIELDS, CONTENT_FIELDS, ENRICHMENT_FIELDS, all_fields, fields_for_profile,
-    omitted_fields, validate_fields,
+    COMPACT_FIELDS, CONTENT_FIELDS, ENRICHMENT_FIELDS, MINIMUM_FIELDS, PACKAGE_IDENTIFIER_FIELDS,
+    VOICE_ACTORS_FIELD, all_fields, fields_for_profile, omitted_fields, validate_fields,
 };
 pub use package::{InspectedPackage, inspect_package, read_manifest, validate_manifest};
 pub use stream::{PayloadImportStats, import_package_payloads};

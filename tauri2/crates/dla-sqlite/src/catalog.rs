@@ -45,6 +45,9 @@ const CATALOG_MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!(
         "../migrations/catalog/0011_add_activity_timeline_index.sql"
     )),
+    M::up(include_str!(
+        "../migrations/catalog/0012_add_voice_actors.sql"
+    )),
 ];
 pub(crate) const CATALOG_MIGRATIONS: Migrations<'static> =
     Migrations::from_slice(CATALOG_MIGRATION_LIST);
@@ -430,6 +433,7 @@ fn replace_fixture_if_needed(
         "DELETE FROM catalog_language",
         "DELETE FROM catalog_miscellany",
         "DELETE FROM catalog_circle",
+        "DELETE FROM catalog_voice_actor",
         "DELETE FROM catalog_category",
         "DELETE FROM catalog_tag",
         "DELETE FROM catalog_snapshot",
@@ -782,21 +786,23 @@ fn read_catalog_context(
     query: &CatalogContextQuery,
 ) -> rusqlite::Result<CatalogContext> {
     let column = query.timeline.date_column();
+    let on_timeline = match query.timeline.membership() {
+        Some(membership) => format!("work.is_synthetic = 0 AND {column} <> '' AND {membership}"),
+        None => format!("work.is_synthetic = 0 AND {column} <> ''"),
+    };
     let (min_month, max_month) = connection.query_row(
         &format!(
             "SELECT COALESCE(min(substr({column}, 1, 7)), ''),
                     COALESCE(max(substr({column}, 1, 7)), '')
              FROM catalog_work work
-             WHERE work.is_synthetic = 0 AND {column} <> ''"
+             WHERE {on_timeline}"
         ),
         [],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
     )?;
 
     let mut predicate = build_facet_predicate(&query.facets, None);
-    predicate
-        .sql
-        .push_str(&format!(" AND work.is_synthetic = 0 AND {column} <> ''"));
+    predicate.sql.push_str(&format!(" AND {on_timeline}"));
     let mut statement = connection.prepare_cached(&format!(
         "SELECT substr({column}, 1, 7), count(*)
          FROM catalog_work work
@@ -1700,9 +1706,11 @@ fn association_facets(
 ) -> rusqlite::Result<Vec<CatalogFacet>> {
     let predicate = counting_predicate(query, group);
     // The association table stands in as `work`; catalog_work is joined only
-    // when a date scope reads its columns. Each work has one row per value,
-    // so count(*) is the distinct work count.
-    let works = if query.month.is_some() || query.day.is_some() {
+    // when a date scope or the timeline's own rule reads its columns. Each
+    // work has one row per value, so count(*) is the distinct work count.
+    let reads_work =
+        query.month.is_some() || query.day.is_some() || query.timeline.membership().is_some();
+    let works = if reads_work {
         format!(
             "JOIN {join_table} work_value ON work_value.{join_key} = value.{join_key}
              JOIN catalog_work work ON work.work_code = work_value.work_code"
@@ -1897,6 +1905,9 @@ fn build_scoped_predicate(
 ) -> Predicate {
     let mut predicate = build_facet_predicate(facets, omitted_group);
     let column = timeline.date_column();
+    if let Some(membership) = timeline.membership() {
+        predicate.sql.push_str(&format!(" AND {membership}"));
+    }
     if let Some(day) = day {
         predicate
             .sql
@@ -2465,6 +2476,109 @@ mod tests {
     }
 
     #[test]
+    fn updated_timeline_holds_only_works_changed_on_a_later_day_than_added() {
+        let directory = tempdir().expect("temporary directory");
+        let fixture = production_test_fixture();
+        let store = Arc::new(
+            SqliteCatalogStore::open(&directory.path().join("catalog.sqlite"), &fixture)
+                .expect("catalog store"),
+        );
+        {
+            let connection = store.connection().lock().expect("catalog connection");
+            connection
+                .execute("UPDATE catalog_work SET updated_date = ''", [])
+                .expect("no other updates");
+            for (code, added, updated) in [
+                // Its first files, minutes after it was added.
+                (
+                    "DLA-SYNTH-0003",
+                    "2030-05-03T07:16:02.000Z",
+                    "2030-05-03T07:16:44.000Z",
+                ),
+                (
+                    "DLA-SYNTH-0005",
+                    "2021-01-10T09:00:00.000Z",
+                    "2030-05-20T10:00:00.000Z",
+                ),
+            ] {
+                connection
+                    .execute(
+                        "UPDATE catalog_work SET added_date = ?2, updated_date = ?3
+                         WHERE work_code = ?1",
+                        params![code, added, updated],
+                    )
+                    .expect("timeline dates");
+            }
+        }
+        let service = CatalogService::new(store);
+
+        let context = service
+            .context(CatalogContextRequest {
+                timeline: "updated".to_owned(),
+                ..CatalogContextRequest::default()
+            })
+            .expect("updated context");
+        assert_eq!(
+            context
+                .months
+                .iter()
+                .map(|bucket| (bucket.month.as_str(), bucket.count))
+                .collect::<Vec<_>>(),
+            [("2030-05", 1)]
+        );
+
+        let page = service
+            .browse(BrowseRequest {
+                sort: "release_desc".to_owned(),
+                timeline: "updated".to_owned(),
+                month: "2030-05".to_owned(),
+                limit: 24,
+                ..BrowseRequest::default()
+            })
+            .expect("updated month");
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|work| work.code.as_str())
+                .collect::<Vec<_>>(),
+            ["DLA-SYNTH-0005"]
+        );
+        assert_eq!(
+            page.day_buckets
+                .iter()
+                .filter(|bucket| bucket.count > 0)
+                .map(|bucket| (bucket.day.as_str(), bucket.count))
+                .collect::<Vec<_>>(),
+            [("2030-05-20", 1)]
+        );
+
+        // The work added that month is on the Added timeline, and on Added +
+        // Updated beside the one updated.
+        for (timeline, codes) in [
+            ("added", vec!["DLA-SYNTH-0003"]),
+            ("activity", vec!["DLA-SYNTH-0005", "DLA-SYNTH-0003"]),
+        ] {
+            let page = service
+                .browse(BrowseRequest {
+                    sort: "release_desc".to_owned(),
+                    timeline: timeline.to_owned(),
+                    month: "2030-05".to_owned(),
+                    limit: 24,
+                    ..BrowseRequest::default()
+                })
+                .expect("month");
+            assert_eq!(
+                page.items
+                    .iter()
+                    .map(|work| work.code.as_str())
+                    .collect::<Vec<_>>(),
+                codes,
+                "{timeline}"
+            );
+        }
+    }
+
+    #[test]
     fn activity_timeline_places_a_work_at_its_latest_event() {
         let directory = tempdir().expect("temporary directory");
         let mut fixture = production_test_fixture();
@@ -2978,5 +3092,350 @@ mod tests {
                 offset: 0,
             })
             .expect("filtered browse")
+    }
+
+    /// The fixture work's release at `position` unpacked as preparation
+    /// unpacks it: the archive's SHA-256 as the scan records it, the day and
+    /// version the catalog lists it with.
+    fn unpacked(
+        work: &CatalogWorkDetail,
+        position: usize,
+    ) -> dla_domain::package::PreparedPackageInstallation {
+        use dla_domain::{
+            installation::{InstallationId, RelativePath},
+            package::{
+                ArchiveRetentionPolicy, CatalogPackageRelease, PackageSourceSet,
+                PackageSourceSetKind, PreparedPackageInstallation, SourceArtifact,
+                SourceArtifactKind,
+            },
+            scanner::ScanEntryId,
+        };
+
+        let rom = &work.roms[position];
+        let release = CatalogPackageRelease {
+            rom_position: position,
+            rom_count: work.roms.len(),
+            name: rom.name.clone(),
+            version: rom.version.clone(),
+            update_date: rom.update_date.clone(),
+        };
+        PreparedPackageInstallation {
+            installation_id: InstallationId("installation-1".to_owned()),
+            destination_root: "/library/work".to_owned(),
+            content_root: None,
+            preferred_action: None,
+            source_set: PackageSourceSet {
+                kind: PackageSourceSetKind::SingleArchive,
+                volumes: vec![SourceArtifact {
+                    scan_entry_id: ScanEntryId("entry-1".to_owned()),
+                    kind: SourceArtifactKind::Archive,
+                    relative_path: RelativePath::parse("work.zip").expect("path"),
+                    size_bytes: None,
+                    // The scan records the hash in lower case.
+                    sha256: (!rom.sha256.is_empty()).then(|| rom.sha256.to_ascii_lowercase()),
+                }],
+            },
+            archive_retention: ArchiveRetentionPolicy::Keep,
+            sources_deleted: false,
+            source_cleanup_error: None,
+            installed_file_count: 1,
+            installed_bytes: 1,
+            prepared_at: "2026-12-10T00:00:00Z".to_owned(),
+            version: release.game_version(),
+            inner_unpack: None,
+        }
+    }
+
+    /// Every release of the test fixture, with releases added for each case,
+    /// unpacked as preparation unpacks it, its version day read back through
+    /// the catalog store (ADR 0094).
+    #[test]
+    fn a_fixture_release_is_its_update_day_or_never_updated_the_works_release_day() {
+        let directory = tempdir().expect("temporary directory");
+        let mut fixture = production_test_fixture();
+        let rom = |name: &str, sha256: String, update_date: &str, version: &str| CatalogRom {
+            name: name.to_owned(),
+            size: "12".to_owned(),
+            crc: String::new(),
+            md5: String::new(),
+            sha1: String::new(),
+            sha256,
+            file_count: Some(1),
+            update_date: update_date.to_owned(),
+            version: version.to_owned(),
+        };
+        for (code, roms) in [
+            (
+                "DLA-SYNTH-0003",
+                vec![
+                    rom("first.zip", "A".repeat(64), "", ""),
+                    rom("second.zip", "b".repeat(64), "2025-10-31", "2"),
+                ],
+            ),
+            (
+                "DLA-SYNTH-0005",
+                vec![rom("work.zip", "c".repeat(64), "", "")],
+            ),
+            (
+                "DLA-SYNTH-0006",
+                vec![rom("work.zip", String::new(), "", "")],
+            ),
+            (
+                "DLA-SYNTH-0001",
+                vec![rom("work.zip", "d".repeat(64), "", "")],
+            ),
+        ] {
+            fixture
+                .works
+                .iter_mut()
+                .find(|detail| detail.work.code == code)
+                .expect("synthetic work")
+                .roms = roms;
+        }
+        let store = SqliteCatalogStore::open(&directory.path().join("catalog.sqlite"), &fixture)
+            .expect("catalog store");
+        let (mut updated, mut released, mut none) = (0, 0, 0);
+        for work in &fixture.works {
+            for (position, rom) in work.roms.iter().enumerate() {
+                let prepared = unpacked(work, position);
+                let day = dla_domain::fix::fix_version_day(&prepared, || {
+                    store.read(&work.work.code).expect("read")
+                });
+                match day {
+                    Some(day) if Some(&day) == prepared.version.as_ref().map(|v| &v.day) => {
+                        updated += 1;
+                    }
+                    Some(day) => {
+                        assert!(rom.update_date.trim().is_empty(), "{}", work.work.code);
+                        assert_eq!(day, work.work.release_date[..10], "{}", work.work.code);
+                        released += 1;
+                    }
+                    None => none += 1,
+                }
+            }
+        }
+        // Six releases: DLA-SYNTH-0008's and the second of 0003 with an
+        // update day; the first of 0003 and 0005's never updated; of the two
+        // left, 0006's has no SHA-256 and 0001 has no release day.
+        assert_eq!((updated, released, none), (2, 2, 2));
+    }
+
+    /// Every dated release of the test fixture, with releases and file
+    /// records added for each case, unpacked as preparation unpacks it,
+    /// checked through the catalog store for being the work's release never
+    /// updated, repacked (ADR 0094).
+    #[test]
+    fn no_dated_fixture_release_is_proven_the_release_never_updated_repacked() {
+        use dla_domain::fix::{repacked_release, same_files};
+
+        let directory = tempdir().expect("temporary directory");
+        let mut fixture = production_test_fixture();
+        let rom = |name: &str, sha256: String, update_date: &str, version: &str| CatalogRom {
+            name: name.to_owned(),
+            size: "12".to_owned(),
+            crc: String::new(),
+            md5: String::new(),
+            sha1: String::new(),
+            sha256,
+            file_count: Some(1),
+            update_date: update_date.to_owned(),
+            version: version.to_owned(),
+        };
+        for (code, roms) in [
+            (
+                "DLA-SYNTH-0004",
+                vec![
+                    rom("work.zip", "a".repeat(64), "", ""),
+                    rom("work-2.zip", "b".repeat(64), "2001-01-02", "2"),
+                ],
+            ),
+            (
+                "DLA-SYNTH-0005",
+                vec![
+                    rom("work.zip", "c".repeat(64), "", ""),
+                    rom("work-2.zip", "d".repeat(64), "2025-01-10", "2"),
+                ],
+            ),
+            (
+                "DLA-SYNTH-0006",
+                vec![
+                    rom("work.zip", "e".repeat(64), "", ""),
+                    rom("work-2.zip", "f".repeat(64), "2021-03-01", "2"),
+                ],
+            ),
+        ] {
+            fixture
+                .works
+                .iter_mut()
+                .find(|detail| detail.work.code == code)
+                .expect("synthetic work")
+                .roms = roms;
+        }
+        for (position, sha256) in [(0, "1"), (1, "2")] {
+            fixture.rom_contents.push(CatalogRomContentsFixture {
+                work_code: "DLA-SYNTH-0006".to_owned(),
+                rom_position: position,
+                contents: CatalogRomContents {
+                    status: "complete".to_owned(),
+                    archive_format: "zip".to_owned(),
+                    entry_count: Some(1),
+                    total_uncompressed_size: Some("12".to_owned()),
+                    truncated: false,
+                    entries: vec![CatalogRomEntry {
+                        entry_index: 0,
+                        path: "game/Game.exe".to_owned(),
+                        extension: "exe".to_owned(),
+                        is_directory: false,
+                        size: Some("12".to_owned()),
+                        crc32: String::new(),
+                        md5: String::new(),
+                        sha1: String::new(),
+                        sha256: sha256.repeat(64),
+                        hash_status: "complete".to_owned(),
+                    }],
+                },
+            });
+        }
+        let store = SqliteCatalogStore::open(&directory.path().join("catalog.sqlite"), &fixture)
+            .expect("catalog store");
+        let (mut alone, mut no_other_day, mut no_records, mut differ, mut proven) = (0, 0, 0, 0, 0);
+        let mut works_proven = std::collections::BTreeSet::new();
+        for work in &fixture.works {
+            let code = &work.work.code;
+            let never_updated = work
+                .roms
+                .iter()
+                .any(|rom| rom.update_date.trim().is_empty());
+            for (position, rom) in work.roms.iter().enumerate() {
+                if rom.update_date.trim().is_empty() {
+                    continue;
+                }
+                if !never_updated {
+                    alone += 1;
+                    continue;
+                }
+                let detail = store.read(code).expect("read").expect("listed");
+                let Some(repacked) = repacked_release(&unpacked(work, position), &detail) else {
+                    no_other_day += 1;
+                    continue;
+                };
+                let files = |position: usize| {
+                    store
+                        .read_rom_contents(code, position)
+                        .expect("file records")
+                };
+                let (Some(archive), Some(original)) = (
+                    files(repacked.archive),
+                    repacked
+                        .original
+                        .iter()
+                        .map(|position| files(*position))
+                        .collect::<Option<Vec<_>>>(),
+                ) else {
+                    no_records += 1;
+                    continue;
+                };
+                if same_files(&archive, &original) {
+                    proven += 1;
+                    works_proven.insert(code.clone());
+                } else {
+                    differ += 1;
+                }
+            }
+        }
+        // Four dated releases: DLA-SYNTH-0008's, in a work with no release
+        // never updated; of the three in works with one, 0004's carries the
+        // work's release day, 0005's has no file records, and 0006's has them
+        // for both releases with the program changed.
+        assert_eq!(
+            (alone, no_other_day, no_records, differ, proven),
+            (1, 1, 1, 1, 0)
+        );
+        assert!(works_proven.is_empty());
+    }
+
+    fn table_counts(connection: &Connection) -> std::collections::BTreeMap<String, i64> {
+        let tables = connection
+            .prepare(
+                "SELECT name FROM sqlite_master
+                 WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            )
+            .expect("table query")
+            .query_map([], |row| row.get::<_, String>(0))
+            .expect("table rows")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("tables");
+        tables
+            .into_iter()
+            .map(|table| {
+                let count = connection
+                    .query_row(&format!("SELECT count(*) FROM \"{table}\""), [], |row| {
+                        row.get(0)
+                    })
+                    .expect("row count");
+                (table, count)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_version_two_catalog_gains_empty_voice_actor_tables_and_keeps_every_row() {
+        let directory = tempdir().expect("temporary directory");
+        let path = directory.path().join("catalog.sqlite");
+        let fixture = production_test_fixture();
+        let before = {
+            let mut connection =
+                database::open(&path, &Migrations::from_slice(&CATALOG_MIGRATION_LIST[..2]))
+                    .expect("version two catalog");
+            let transaction = connection.transaction().expect("transaction");
+            for work in &fixture.works {
+                insert_work(&transaction, work).expect("work");
+            }
+            for rom in &fixture.rom_contents {
+                insert_rom_contents(&transaction, rom).expect("ROM contents");
+            }
+            transaction
+                .execute(
+                    "INSERT INTO catalog_snapshot
+                     (singleton, snapshot_id, schema_version, real_work_count,
+                      synthetic_work_count, imported_at)
+                     VALUES (1, 'version-two', 2, ?1, 0, '2026-12-01T00:00:00Z')",
+                    params![fixture.works.len() as i64],
+                )
+                .expect("snapshot");
+            transaction.commit().expect("commit");
+            let version: i64 = connection
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .expect("version");
+            assert_eq!(version, 2);
+            table_counts(&connection)
+        };
+        assert!(!before.contains_key("catalog_voice_actor"));
+        assert_eq!(before["catalog_work"], fixture.works.len() as i64);
+
+        let store = SqliteCatalogStore::open_existing(&path).expect("upgraded catalog");
+        let connection = database::open_reader(&path).expect("reader");
+        let version: i64 = connection
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("version");
+        assert_eq!(version, 3);
+        let mut after = table_counts(&connection);
+        assert_eq!(after.remove("catalog_voice_actor"), Some(0));
+        assert_eq!(after.remove("catalog_work_voice_actor"), Some(0));
+        assert_eq!(after, before);
+        let violations = connection
+            .prepare("PRAGMA foreign_key_check")
+            .expect("foreign key check")
+            .query_map([], |_| Ok(()))
+            .expect("violations")
+            .count();
+        assert_eq!(violations, 0);
+
+        let work = &fixture.works[0].work;
+        let read = store.read(&work.code).expect("read").expect("work");
+        assert_eq!(
+            (read.work.code, read.work.title),
+            (work.code.clone(), work.title.clone())
+        );
     }
 }

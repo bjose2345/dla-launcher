@@ -138,6 +138,21 @@ impl ScanRootPreferenceService {
         }
         Ok(location)
     }
+
+    /// The saved folder, or the platform default, when it is there now.
+    /// Unlike `prepare` it never creates the default folder, so a look the
+    /// launcher takes by itself leaves nothing behind and passes over a drive
+    /// that is away.
+    pub fn existing(&self) -> Result<Option<ScanRootLocation>, ScannerError> {
+        let preference = self.read()?;
+        Ok(match preference.display_path {
+            Some(display_path) if preference.available => Some(ScanRootLocation {
+                platform: preference.platform,
+                display_path,
+            }),
+            _ => None,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -480,6 +495,29 @@ mod tests {
         let prepared = service.prepare().expect("prepare default root");
         assert_eq!(prepared.display_path, "/home/example/My Works");
         assert!(service.read().expect("read prepared preference").available);
+    }
+
+    #[test]
+    fn finds_an_existing_folder_without_creating_the_platform_default() {
+        let repository = Arc::new(MemoryPreferenceRepository {
+            location: Mutex::new(None),
+        });
+        let locations = Arc::new(MemoryRootLocations {
+            available: Mutex::new(false),
+        });
+        let service = ScanRootPreferenceService::new(repository, locations.clone());
+
+        assert_eq!(service.existing().expect("missing default"), None);
+        assert!(!*locations.available.lock().expect("availability lock"));
+
+        *locations.available.lock().expect("availability lock") = true;
+        assert_eq!(
+            service
+                .existing()
+                .expect("present default")
+                .map(|location| location.display_path),
+            Some("/home/example/My Works".to_owned())
+        );
     }
 
     #[test]

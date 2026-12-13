@@ -94,6 +94,20 @@ impl CatalogTimeline {
             Self::Updated => "work.updated_date",
         }
     }
+
+    /// What a work needs to be on the timeline at all, beside its date. The
+    /// archive gives a work its first files minutes after it adds it, and
+    /// that is not an update: Updated holds a work only once it changed on
+    /// a later day than it was added, as on the DLA website. The days are
+    /// UTC, as the dates are stored.
+    pub fn membership(self) -> Option<&'static str> {
+        match self {
+            Self::Updated => {
+                Some("substr(work.updated_date, 1, 10) > substr(work.added_date, 1, 10)")
+            }
+            Self::Activity | Self::Added | Self::Release => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

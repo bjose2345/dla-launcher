@@ -1,14 +1,14 @@
 {
   "bundle": {
-    "externalBin": [
-      "binaries/dla-cloudflared",
-      "binaries/dla-7zip"
-    ],
     "resources": {
-      "binaries/7zip/windows/7z.dll": "7z.dll",
-      "binaries/7zip/windows/License.txt": "licenses/7-Zip.txt",
-      "binaries/cloudflared/LICENSE": "licenses/cloudflared.txt",
-      "../crates/dla-translator/data/JMnedict-NOTICE.txt": "licenses/JMnedict.txt"
+      "binaries/dla-cloudflared-x86_64-pc-windows-msvc.exe": "tools/dla-cloudflared.exe",
+      "binaries/dla-7zip-x86_64-pc-windows-msvc.exe": "tools/dla-7zip.exe",
+      "binaries/7zip/windows/7z.dll": "tools/7z.dll"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "windows/installer-hooks.nsh"
+      }
     }
   }
 }

@@ -265,6 +265,7 @@ mod tests {
                 preferred_action: Some(ManualLaunchSelection {
                     action: LaunchActionKind::LaunchExecutable,
                     target: LaunchTarget::RelativePath(game),
+                    chosen_by: Default::default(),
                 }),
                 ..InstallationOverrides::default()
             },

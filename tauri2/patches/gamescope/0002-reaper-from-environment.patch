@@ -1,0 +1,25 @@
+gamescope starts the game through its helper `gamescopereaper`, which it looks up on the
+PATH by that name. The launcher ships both programs under names of its own
+(`dla-gamescope`, `dla-gamescopereaper`), so a system without a gamescope package has no
+`gamescopereaper` to find, and one with a package would pair our gamescope with another
+version's helper. GAMESCOPE_REAPER names the helper to run; unset, the lookup is unchanged.
+Applied by scripts/build-gamescope.sh. Ours only, not proposed upstream.
+
+--- a/src/Utils/Process.cpp
++++ b/src/Utils/Process.cpp
+@@ -506,8 +506,14 @@
+ 
+     pid_t SpawnProcessInWatchdog( char **argv, bool bRespawn, std::function<void()> fnPreambleInChild )
+     {
++        // A copy shipped inside another program keeps its reaper under a name
++        // of its own, which the program that starts gamescope passes here.
++        const char *pszReaper = getenv( "GAMESCOPE_REAPER" );
++        if ( !pszReaper || !*pszReaper )
++            pszReaper = "gamescopereaper";
++
+         std::vector<char *> args;
+-        args.push_back( (char *)"gamescopereaper" );
++        args.push_back( (char *)pszReaper );
+         if ( bRespawn )
+             args.push_back( (char *)"--respawn" );
+         args.push_back( (char *)"--" );

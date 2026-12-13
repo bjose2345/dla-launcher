@@ -115,6 +115,23 @@ fn one_standalone_archive_is_reviewable_without_becoming_automatic_launch() {
         detection.launch_candidates[0].confidence,
         dla_domain::installation::InferenceConfidence::Medium
     );
+    assert_eq!(detection.suggested_status, InstallationStatus::Ready);
+}
+
+#[test]
+fn the_volumes_of_a_multipart_rar_set_leave_nothing_to_open_and_ask_for_review() {
+    let detection = classify_media(MediaClassificationRequest {
+        source_scan_session_id: None,
+        catalog_identity: None,
+        entries: &[
+            file_entry("sample-work.part1.rar"),
+            file_entry("sample-work.part2.rar"),
+        ],
+    })
+    .expect("classification");
+
+    assert!(detection.launch_candidates.is_empty());
+    assert_eq!(detection.suggested_status, InstallationStatus::NeedsReview);
 }
 
 #[test]

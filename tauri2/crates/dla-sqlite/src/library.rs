@@ -66,6 +66,21 @@ pub(crate) const LIBRARY_MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!(
         "../migrations/library/0037_add_old_versions.sql"
     )),
+    M::up(include_str!(
+        "../migrations/library/0038_add_launch_option_hover_bar.sql"
+    )),
+    M::up(include_str!(
+        "../migrations/library/0039_add_prepared_package_inner_unpack.sql"
+    )),
+    M::up(include_str!(
+        "../migrations/library/0040_add_applied_fixes.sql"
+    )),
+    M::up(include_str!(
+        "../migrations/library/0041_add_applied_fix_package.sql"
+    )),
+    M::up(include_str!(
+        "../migrations/library/0042_add_start_chooser.sql"
+    )),
 ];
 const LIBRARY_MIGRATIONS: Migrations<'static> = Migrations::from_slice(LIBRARY_MIGRATION_LIST);
 const STATEMENT_CACHE_CAPACITY: usize = 64;
@@ -155,5 +170,79 @@ mod tests {
             .expect("read library state");
         assert_eq!(note, "private note");
         assert_eq!(root, "/synthetic/library/work");
+    }
+
+    #[test]
+    fn a_start_saved_before_the_chooser_was_kept_counts_as_the_launchers_pick() {
+        let directory = tempdir().expect("temporary directory");
+        let path = directory.path().join("library.sqlite");
+        let before = Migrations::from_slice(&LIBRARY_MIGRATION_LIST[..24]);
+        let now = database::now_rfc3339();
+        {
+            let connection = database::open(&path, &before).expect("library before 0042");
+            connection
+                .execute(
+                    "INSERT INTO library_installation
+                     (installation_id, root_path, platform, status, work_code,
+                      identity_confidence, identity_reason_codes, suggested_status,
+                      discovered_at, updated_at)
+                     VALUES ('installation-0041', '/synthetic/0041', 'windows', 'ready',
+                             'RJ000001', 'strong', '[\"fixture_identity\"]', 'ready', ?1, ?1)",
+                    [&now],
+                )
+                .expect("installation before 0042");
+            connection
+                .execute(
+                    "INSERT INTO library_installation_override
+                     (installation_id, preferred_action_kind, preferred_target_kind,
+                      preferred_target_path, updated_at)
+                     VALUES ('installation-0041', 'launch_executable', 'relative_path',
+                             'Game/Start.exe', ?1)",
+                    [&now],
+                )
+                .expect("override before 0042");
+        }
+
+        let upgraded = SqliteLibraryStore::open(&path).expect("upgraded library");
+        upgraded
+            .with_connection(|connection| {
+                let chooser: String = connection.query_row(
+                    "SELECT preferred_chosen_by FROM library_installation_override
+                     WHERE installation_id = 'installation-0041'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(chooser, "launcher");
+                let refused = connection.execute(
+                    "UPDATE library_installation_override SET preferred_chosen_by = 'catalog'",
+                    [],
+                );
+                assert!(refused.is_err());
+                connection.execute(
+                    "UPDATE library_installation_override SET preferred_chosen_by = 'player'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .expect("read the upgraded chooser");
+    }
+
+    #[test]
+    fn a_new_library_keeps_who_chose_the_start() {
+        let directory = tempdir().expect("temporary directory");
+        let store = SqliteLibraryStore::open(&directory.path().join("library.sqlite"))
+            .expect("library store");
+        store
+            .with_connection(|connection| {
+                let column: String = connection.query_row(
+                    "SELECT dflt_value FROM pragma_table_info('library_installation_override')
+                     WHERE name = 'preferred_chosen_by'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(column, "'launcher'");
+                Ok(())
+            })
+            .expect("read the new column");
     }
 }

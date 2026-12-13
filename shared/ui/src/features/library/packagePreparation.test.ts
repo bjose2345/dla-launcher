@@ -9,6 +9,7 @@ import {
   type PackagePreparationStage,
 } from "./types";
 import { operationIsTerminal } from "../../app/operationStage";
+import { unpackingSetupText } from "./usePackagePreparationProgress";
 
 function progress(
   stage: PackagePreparationStage,
@@ -36,7 +37,14 @@ describe("package preparation presentation state", () => {
     (stage) => expect(operationIsTerminal(stage)).toBe(true),
   );
 
-  it.each<PackagePreparationStage>(["queued", "validating", "extracting", "activating", "cleaning_sources"])(
+  it.each<PackagePreparationStage>([
+    "queued",
+    "validating",
+    "extracting",
+    "unpacking_setup",
+    "activating",
+    "cleaning_sources",
+  ])(
     "keeps %s visibly active without fabricated progress",
     (stage) => expect(packagePreparationIsIndeterminate(stage)).toBe(true),
   );
@@ -46,7 +54,7 @@ describe("package preparation presentation state", () => {
     expect(operationIsTerminal("verifying")).toBe(false);
   });
 
-  it.each<PackagePreparationStage>(["queued", "validating", "extracting", "verifying", "activating"])(
+  it.each<PackagePreparationStage>(["queued", "validating", "extracting", "verifying", "unpacking_setup", "activating"])(
     "allows cancellation during %s",
     (stage) => expect(packagePreparationCanCancel(stage)).toBe(true),
   );
@@ -88,6 +96,35 @@ describe("package preparation presentation state", () => {
     });
 
     expect(mergePackagePreparationProgress(newer, older)).toBe(newer);
+  });
+
+  it("orders unpacking the installer after verification and before activation", () => {
+    const verifying = progress("verifying", {
+      counters: {
+        totalBytes: 1_000,
+        processedBytes: 1_000,
+        totalFiles: 10,
+        processedFiles: 10,
+      },
+    });
+    const unpacking = progress("unpacking_setup");
+    const activating = progress("activating");
+
+    expect(mergePackagePreparationProgress(verifying, unpacking)).toBe(unpacking);
+    expect(mergePackagePreparationProgress(unpacking, verifying)).toBe(unpacking);
+    expect(mergePackagePreparationProgress(unpacking, activating)).toBe(activating);
+    expect(mergePackagePreparationProgress(activating, unpacking)).toBe(activating);
+  });
+
+  it("names the installer while it is unpacked and leaves other stages to installing", () => {
+    const t = (key: string, values?: Record<string, string | number>) => (
+      values ? `${key} ${values.percent}` : key
+    );
+
+    expect(unpackingSetupText(t, progress("unpacking_setup"), null)).toBe("scanner.status.unpackingSetup");
+    expect(unpackingSetupText(t, progress("unpacking_setup"), 40)).toBe("scanner.status.unpackingSetupPercent 40");
+    expect(unpackingSetupText(t, progress("extracting"), 40)).toBeNull();
+    expect(unpackingSetupText(t, null, null)).toBeNull();
   });
 
   it("accepts terminal progress and a new operation", () => {

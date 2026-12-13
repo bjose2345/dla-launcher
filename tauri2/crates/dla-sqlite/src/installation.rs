@@ -6,7 +6,7 @@ use dla_domain::{
         CatalogIdentity, ContentItem, ContentItemOverride, InferenceConfidence, Installation,
         InstallationDetection, InstallationId, InstallationOverrides, InstallationPlatform,
         InstallationStatus, LaunchActionKind, LaunchCandidate, LaunchCandidateId, LaunchTarget,
-        ManualCatalogIdentity, ManualLaunchSelection, MediaType, RelativePath,
+        ManualCatalogIdentity, ManualLaunchSelection, MediaType, RelativePath, StartChooser,
     },
     package::PackageInspection,
     scanner::{ScanMatchConfidence, ScanRootId, ScanSessionId},
@@ -169,32 +169,79 @@ impl InstallationStore for SqliteLibraryStore {
         overrides.validate()?;
         self.with_connection(|connection| {
             let transaction = connection.transaction()?;
-            let changed = transaction
-                .prepare_cached(
-                    "UPDATE library_installation SET status = ?2, updated_at = ?3
-                 WHERE installation_id = ?1",
-                )?
-                .execute(params![
-                    installation_id.0,
-                    installation_status(status),
-                    updated_at
-                ])?;
-            require_changed(changed)?;
-            transaction
-                .prepare_cached(
-                    "DELETE FROM library_installation_override WHERE installation_id = ?1",
-                )?
-                .execute(params![installation_id.0])?;
-            transaction
-                .prepare_cached(
-                    "DELETE FROM library_content_item_override WHERE installation_id = ?1",
-                )?
-                .execute(params![installation_id.0])?;
-            insert_overrides(&transaction, installation_id, overrides, updated_at)?;
+            replace_overrides_in_transaction(
+                &transaction,
+                installation_id,
+                overrides,
+                status,
+                updated_at,
+            )?;
             transaction.commit()
         })
         .map_err(InstallationLibraryError::persistence)
     }
+}
+
+/// Drops the start the player chose, with the status that follows, inside
+/// the caller's transaction. Nothing changes when the start is not the
+/// player's.
+pub(crate) fn drop_players_start(
+    transaction: &Transaction<'_>,
+    installation_id: &InstallationId,
+    updated_at: &str,
+) -> rusqlite::Result<()> {
+    let Some(mut installation) = read_full_installation(transaction, installation_id)? else {
+        return Ok(());
+    };
+    if !installation
+        .overrides
+        .preferred_action
+        .as_ref()
+        .is_some_and(|selection| selection.chosen_by == StartChooser::Player)
+    {
+        return Ok(());
+    }
+    let overrides = InstallationOverrides {
+        preferred_action: None,
+        ..installation.overrides.clone()
+    };
+    installation
+        .replace_overrides(overrides, updated_at.to_owned())
+        .map_err(|error| conversion_error(0, error))?;
+    replace_overrides_in_transaction(
+        transaction,
+        installation_id,
+        &installation.overrides,
+        installation.status,
+        updated_at,
+    )
+}
+
+fn replace_overrides_in_transaction(
+    transaction: &Transaction<'_>,
+    installation_id: &InstallationId,
+    overrides: &InstallationOverrides,
+    status: InstallationStatus,
+    updated_at: &str,
+) -> rusqlite::Result<()> {
+    let changed = transaction
+        .prepare_cached(
+            "UPDATE library_installation SET status = ?2, updated_at = ?3
+             WHERE installation_id = ?1",
+        )?
+        .execute(params![
+            installation_id.0,
+            installation_status(status),
+            updated_at
+        ])?;
+    require_changed(changed)?;
+    transaction
+        .prepare_cached("DELETE FROM library_installation_override WHERE installation_id = ?1")?
+        .execute(params![installation_id.0])?;
+    transaction
+        .prepare_cached("DELETE FROM library_content_item_override WHERE installation_id = ?1")?
+        .execute(params![installation_id.0])?;
+    insert_overrides(transaction, installation_id, overrides, updated_at)
 }
 
 fn read_full_installation(
@@ -385,13 +432,21 @@ fn insert_overrides(
         }
         None => (None, None, None),
     };
+    let chosen_by = match overrides
+        .preferred_action
+        .as_ref()
+        .map(|selection| selection.chosen_by)
+    {
+        Some(StartChooser::Player) => "player",
+        _ => "launcher",
+    };
     transaction
         .prepare_cached(
             "INSERT INTO library_installation_override
          (installation_id, identity_override_kind, identity_work_code, custom_title,
           preferred_action_kind, preferred_target_kind, preferred_target_path, reviewed_at,
-          updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+          updated_at, preferred_chosen_by)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )?
         .execute(params![
             installation_id.0,
@@ -403,6 +458,7 @@ fn insert_overrides(
             target_path,
             overrides.reviewed_at,
             updated_at,
+            chosen_by,
         ])?;
     for item in &overrides.content_items {
         transaction
@@ -493,11 +549,11 @@ fn read_all_installations(
     let mut statement = connection.prepare_cached(
         "SELECT identity_override_kind, identity_work_code, custom_title,
                 preferred_action_kind, preferred_target_kind, preferred_target_path,
-                reviewed_at, installation_id
+                reviewed_at, preferred_chosen_by, installation_id
          FROM library_installation_override",
     )?;
     for row in statement.query_map([], |row| {
-        Ok((row.get::<_, String>(7)?, read_override_base(row)?))
+        Ok((row.get::<_, String>(8)?, read_override_base(row)?))
     })? {
         let (installation_id, overrides) = row?;
         if let Some(&index) = positions.get(&installation_id) {
@@ -654,7 +710,7 @@ fn read_overrides(
         .prepare_cached(
             "SELECT identity_override_kind, identity_work_code, custom_title,
                     preferred_action_kind, preferred_target_kind, preferred_target_path,
-                    reviewed_at
+                    reviewed_at, preferred_chosen_by
              FROM library_installation_override
              WHERE installation_id = ?1",
         )?
@@ -688,6 +744,19 @@ fn read_override_base(row: &Row<'_>) -> rusqlite::Result<InstallationOverrides> 
         (Some(action), Some(target_kind)) => Some(ManualLaunchSelection {
             action: parse_launch_action_kind(3, &action)?,
             target: parse_target(4, &target_kind, target_path)?,
+            chosen_by: match row.get::<_, String>(7)?.as_str() {
+                "player" => StartChooser::Player,
+                "launcher" => StartChooser::Launcher,
+                other => {
+                    return Err(conversion_error(
+                        7,
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("unknown start chooser {other}"),
+                        ),
+                    ));
+                }
+            },
         }),
         (None, None) => None,
         _ => {
@@ -1168,6 +1237,7 @@ mod tests {
                 preferred_action: Some(ManualLaunchSelection {
                     action: LaunchActionKind::LaunchExecutable,
                     target: LaunchTarget::RelativePath(game.clone()),
+                    chosen_by: StartChooser::Player,
                 }),
                 content_items: vec![ContentItemOverride {
                     relative_path: game,
@@ -1316,6 +1386,7 @@ mod tests {
             preferred_action: Some(ManualLaunchSelection {
                 action: LaunchActionKind::LaunchExecutable,
                 target: LaunchTarget::RelativePath(path("Game.exe")),
+                chosen_by: Default::default(),
             }),
             content_items: vec![ContentItemOverride {
                 relative_path: path("Game.exe"),

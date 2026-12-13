@@ -1,17 +1,18 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { developers } from "../preferences/developers";
 import { PresentationProvider } from "../preferences/PresentationProvider";
 import type { SystemGateway, SystemReport } from "../preferences/systemReport";
 import type { WindowGateway, WindowMetrics } from "../preferences/windowSizing";
-import { AboutPage, type IncludedSoftware } from "./AboutPage";
+import { AboutPage, type IncludedSoftware, type LicenseGateway } from "./AboutPage";
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
 });
 
 describe("AboutPage", () => {
@@ -97,11 +98,73 @@ describe("AboutPage", () => {
     expect(within(section).getByText("7-Zip 26.04")).toBeTruthy();
     expect(within(section).getByText("LGPL-2.1-or-later, unRAR")).toBeTruthy();
   });
+
+  it("offers a License button only on rows whose text the build carries", async () => {
+    const gateway = licenseGateway();
+    renderAbout({ licenseGateway: gateway, includedSoftware: programs });
+
+    expect(await screen.findByRole("button", { name: "7-Zip license" })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: /license$/ })).toHaveLength(1);
+    expect(screen.getByText("Picture look 1.0")).toBeTruthy();
+    expect(screen.getByText("Notes 2026")).toBeTruthy();
+    expect(gateway.readLicenseTexts).toHaveBeenCalledOnce();
+    cleanup();
+
+    renderAbout({ includedSoftware: programs });
+    await screen.findByRole("heading", { name: "Included software" });
+    expect(screen.queryByRole("button", { name: /license$/ })).toBeNull();
+  });
+
+  it("shows the text in a dialog that closes by its button and by Escape and gives focus back", async () => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => window.setTimeout(() => callback(0), 0));
+    vi.stubGlobal("cancelAnimationFrame", (handle: number) => window.clearTimeout(handle));
+    renderAbout({ licenseGateway: licenseGateway(), includedSoftware: programs });
+    const opener = await screen.findByRole("button", { name: "7-Zip license" });
+    expect(opener.textContent).toBe("License");
+
+    opener.focus();
+    fireEvent.click(opener);
+    await settle();
+    const dialog = screen.getByRole("dialog", { name: "7-Zip 26.04" });
+    const text = within(dialog).getByRole("region", { name: "7-Zip 26.04" });
+    expect(text.textContent).toBe("7-Zip\n\n  GNU LGPL terms");
+    expect(text.querySelector("pre")).toBeTruthy();
+    expect(document.activeElement).toBe(text);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+
+    fireEvent.click(opener);
+    await settle();
+    expect(screen.getByRole("dialog", { name: "7-Zip 26.04" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
 });
+
+const programs: readonly IncludedSoftware[] = [
+  { name: "7-Zip", version: "26.04", author: "Igor Pavlov", licenses: "LGPL-2.1-or-later", licenseTextId: "7-zip" },
+  { name: "Picture look", version: "1.0", author: "Someone", licenses: "MIT", licenseTextId: "look" },
+  { name: "Notes", version: "2026", author: "Someone else", licenses: "CC BY-SA 4.0" },
+];
+
+function licenseGateway() {
+  return {
+    readLicenseTexts: vi.fn().mockResolvedValue([
+      { id: "7-zip", text: "7-Zip\n\n  GNU LGPL terms" },
+      { id: "cloudflared", text: "Apache License" },
+    ]),
+  };
+}
+
+const settle = () => act(() => new Promise<void>((resolve) => { window.setTimeout(resolve, 0); }));
 
 function renderAbout(props: {
   windowGateway?: WindowGateway;
   systemGateway?: SystemGateway;
+  licenseGateway?: LicenseGateway;
   onOpenProject?: () => void | Promise<void>;
   version?: string;
   includedSoftware?: readonly IncludedSoftware[];
@@ -113,6 +176,7 @@ function renderAbout(props: {
         <AboutPage
           windowGateway={props.windowGateway}
           systemGateway={props.systemGateway}
+          licenseGateway={props.licenseGateway}
           onOpenProject={props.onOpenProject}
           version={props.version ?? "v0.1.0-alpha.1"}
           includedSoftware={props.includedSoftware}

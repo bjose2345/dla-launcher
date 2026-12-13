@@ -1,0 +1,10 @@
+[package]
+name = "dla-gamebar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+x11rb = { version = "=0.13.2", features = ["cursor"] }

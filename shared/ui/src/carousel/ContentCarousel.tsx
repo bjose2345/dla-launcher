@@ -62,6 +62,8 @@ export function ContentCarousel({ label, children }: { label: string; children: 
   const geometryRef = useRef<RailGeometry | null>(null);
   const glideRef = useRef(0);
   const draggedRef = useRef(false);
+  // Gives the rail back to the browser's snapping once a scroll has settled.
+  const handBackRef = useRef<(() => void) | null>(null);
   const [pageTargets, setPageTargets] = useState<number[]>([]);
   const [activePage, setActivePage] = useState(0);
   const [canScrollBack, setCanScrollBack] = useState(false);
@@ -113,6 +115,7 @@ export function ContentCarousel({ label, children }: { label: string; children: 
     if (!track || target === undefined) return;
     stopGlide();
     track.scrollTo({ left: target, behavior: "smooth" });
+    handBackRef.current?.();
   };
 
   const page = (direction: -1 | 1) => {
@@ -124,6 +127,7 @@ export function ContentCarousel({ label, children }: { label: string; children: 
     if (target === undefined) return;
     stopGlide();
     track.scrollTo({ left: target, behavior: "smooth" });
+    handBackRef.current?.();
   };
 
   useResizeObserver(trackRef, () => measure(), [measure]);
@@ -150,15 +154,49 @@ export function ContentCarousel({ label, children }: { label: string; children: 
     let velocity = 0;
     let lastX = 0;
     let lastMoveAt = 0;
+    let cancelRestore: (() => void) | null = null;
+
+    // While the rail follows the pointer, and while it glides on after, the
+    // browser's own snapping and smooth scrolling are off: with them every
+    // position written here would be eased toward instead of taken, the rail
+    // would trail the pointer, and the snap would pull against the glide.
+    const takeOver = () => {
+      cancelRestore?.();
+      track.style.scrollSnapType = "none";
+      track.style.scrollBehavior = "auto";
+    };
+    const handBack = () => {
+      cancelRestore?.();
+      if (down) return;
+      track.style.scrollSnapType = "";
+      track.style.scrollBehavior = "";
+    };
+    // Not before the settle has come to rest: snapping would fight it.
+    const handBackAfterSettle = () => {
+      cancelRestore?.();
+      const timer = window.setTimeout(handBack, 800);
+      track.addEventListener("scrollend", handBack, { once: true });
+      cancelRestore = () => {
+        window.clearTimeout(timer);
+        track.removeEventListener("scrollend", handBack);
+        cancelRestore = null;
+      };
+    };
+
+    handBackRef.current = handBackAfterSettle;
 
     const settle = () => {
       const step = cardStep(track);
-      if (!step) return;
+      if (!step) {
+        handBack();
+        return;
+      }
       const maxScroll = track.scrollWidth - track.clientWidth;
       let target = Math.round(track.scrollLeft / step) * step;
       target = Math.max(0, Math.min(target, maxScroll));
       if (maxScroll - target < step) target = maxScroll;
       track.scrollTo({ left: target, behavior: "smooth" });
+      handBackAfterSettle();
     };
 
     const glide = (initial: number) => {
@@ -191,6 +229,8 @@ export function ContentCarousel({ label, children }: { label: string; children: 
       stopGlide();
       down = true;
       moved = false;
+      draggedRef.current = false;
+      takeOver();
       startX = event.clientX;
       startScroll = track.scrollLeft;
       lastX = event.clientX;
@@ -218,25 +258,37 @@ export function ContentCarousel({ label, children }: { label: string; children: 
       down = false;
       delete track.dataset.dragging;
       draggedRef.current = moved;
-      if (!moved) return;
+      if (!moved) {
+        handBack();
+        return;
+      }
       if (performance.now() - lastMoveAt > 80) velocity = 0;
       const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       if (!reduced && Math.abs(velocity) > FLING_MIN_START) glide(velocity);
       else settle();
     };
     const onDragStart = (event: Event) => event.preventDefault();
+    // The wheel takes the rail over from a glide at once.
+    const onWheel = () => {
+      if (!glideRef.current) return;
+      stopGlide();
+      handBack();
+    };
 
     track.addEventListener("pointerdown", onDown, { capture: true, passive: true });
     track.addEventListener("dragstart", onDragStart);
-    track.addEventListener("wheel", stopGlide, { passive: true });
+    track.addEventListener("wheel", onWheel, { passive: true });
     window.addEventListener("pointermove", onMove, { capture: true, passive: true });
     window.addEventListener("pointerup", onUp, { capture: true, passive: true });
     return () => {
       stopGlide();
+      down = false;
+      handBack();
+      handBackRef.current = null;
       delete track.dataset.dragging;
       track.removeEventListener("pointerdown", onDown, true);
       track.removeEventListener("dragstart", onDragStart);
-      track.removeEventListener("wheel", stopGlide);
+      track.removeEventListener("wheel", onWheel);
       window.removeEventListener("pointermove", onMove, true);
       window.removeEventListener("pointerup", onUp, true);
     };

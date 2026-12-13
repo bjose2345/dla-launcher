@@ -1,5 +1,5 @@
-import { QueryClient } from "@tanstack/react-query";
-import { describe, expect, it } from "vitest";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { describe, expect, it, vi } from "vitest";
 
 import { translate } from "../../preferences";
 import { jobProgressFraction, jobStatusText, problemText, remainingText } from "./deliveryText";
@@ -69,6 +69,26 @@ describe("Install from DLA", () => {
     expect(client.getQueryData<DeliveryView>(DELIVERY_QUERY_KEY)?.jobs[0]?.status).toBe("needs_review");
   });
 
+  it("refreshes the Library once when a reply brings the finished install before the event", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } } });
+    const readShelves = vi.fn().mockResolvedValue({});
+    const stop = new QueryObserver(client, { queryKey: ["library", "shelves"], queryFn: readShelves })
+      .subscribe(() => undefined);
+    await vi.waitFor(() => expect(client.getQueryState(["library", "shelves"])?.status).toBe("success"));
+    const view = (revision: number, status: DeliveryJob["status"]): DeliveryView => ({
+      revision, available: true, account: "demo", installFolder: "/games", progress: null, jobs: [job("1", status)],
+    });
+
+    acceptDeliveryView(client, view(1, "installing"));
+    acceptDeliveryView(client, view(2, "installed"));
+    acceptDeliveryView(client, view(2, "installed"));
+
+    await vi.waitFor(() => expect(readShelves).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(readShelves).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
   it("shows live progress for the running job only", () => {
     const running = job("running", "downloading");
     const progress = { jobId: "running", workCode: "RJ01055431", phase: "receiving" as const, receivedBytes: 750, totalBytes: 1000 };
@@ -92,6 +112,22 @@ describe("Install from DLA", () => {
     expect(remainingText(t, 30 * 1024, 1024)).toBe("less than a minute left");
     expect(remainingText(t, 12 * 60 * 1024, 1024)).toBe("about 12 min left");
     expect(remainingText(t, 125 * 60 * 1024, 1024)).toBe("about 2 h 5 min left");
+  });
+
+  it("unpacks again after the check when the package's installer is unpacked", () => {
+    const installing = job("i", "installing");
+    const at = (phase: "unpacking" | "installing", receivedBytes: number, totalBytes: number) => (
+      { jobId: "i", workCode: "RJ01055431", phase, receivedBytes, totalBytes }
+    );
+    const steps = [
+      at("unpacking", 1200, 1200),
+      at("installing", 1200, 1200),
+      at("unpacking", 150, 1500),
+      at("installing", 1500, 1500),
+    ];
+    expect(steps.map((progress) => jobStatusText(t, "en-US", installing, progress)))
+      .toEqual(["Unpacking 100%", "Installing…", "Unpacking 10%", "Installing…"]);
+    expect(steps.map((progress) => jobProgressFraction(installing, progress))).toEqual([1, 1, 0.1, 1]);
   });
 
   it("phrases every problem in every state", () => {

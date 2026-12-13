@@ -6,11 +6,16 @@
     ],
     "externalBin": [
       "binaries/dla-cloudflared",
-      "binaries/dla-7zip"
+      "binaries/dla-7zip",
+      "binaries/dla-gamescope",
+      "binaries/dla-gamescopereaper",
+      "binaries/dla-gamebar"
     ],
     "resources": {
       "binaries/7zip/linux/License.txt": "licenses/7-Zip.txt",
       "binaries/cloudflared/LICENSE": "licenses/cloudflared.txt",
+      "binaries/gamescope/LICENSE": "licenses/gamescope.txt",
+      "binaries/gamescope/THIRD-PARTY-LICENSES.txt": "licenses/gamescope-third-party.txt",
       "../crates/dla-translator/data/JMnedict-NOTICE.txt": "licenses/JMnedict.txt"
     }
   }

@@ -17,7 +17,17 @@ describe("presentation preferences", () => {
       showPlayTime: true,
       includeUnreviewed: true,
       sidebarCollapsed: false,
+      confirmClose: true,
+      lookForNewWorks: true,
     });
+  });
+
+  it("asks before closing until the user turns the question off", () => {
+    expect(defaultPresentationPreferences.confirmClose).toBe(true);
+  });
+
+  it("looks for new works by itself until the user turns it off", () => {
+    expect(defaultPresentationPreferences.lookForNewWorks).toBe(true);
   });
 
   it("shows play time and unreviewed works until the user opts out", () => {

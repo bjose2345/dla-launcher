@@ -209,7 +209,7 @@ export function CatalogMonthlyResults({
                   works={listing.items}
                   dayCounts={dayCounts}
                   englishLabels={englishLabels}
-                  showActivity={route.timeline === "activity"}
+                  flagTimeline={route.timeline}
                   onOpenWork={onOpenWork}
                 />
               </div>
@@ -321,7 +321,7 @@ function CatalogMonthlyLineDay({
       count={count}
       works={works}
       englishLabels={englishLabels}
-      showActivity={route.timeline === "activity"}
+      flagTimeline={route.timeline}
       onOpenWork={onOpenWork}
       onShowAll={!result.isError && !expanded && count > works.length ? () => setExpanded(true) : undefined}
       dataIndex={dataIndex}

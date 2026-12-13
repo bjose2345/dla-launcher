@@ -1,7 +1,10 @@
 use std::{env, path::Path, process::Command};
 
-/// The official 7-Zip the desktop packages install beside the launcher.
+/// The official 7-Zip the desktop packages install with the launcher.
 const BUNDLED_SEVEN_ZIP: &str = "dla-7zip";
+/// The Windows packages keep the helper programs in this folder of the
+/// launcher's own folder, and 7-Zip's `7z.dll` beside `dla-7zip.exe`.
+const HELPER_FOLDER: &str = "tools";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RarToolKind {
@@ -58,6 +61,19 @@ impl RarTool {
         command
     }
 
+    /// 7-Zip's technical listing headed by the block that names the type 7-Zip
+    /// opened the file as and where that archive starts in it.
+    pub(crate) fn typed_listing_command(&self, archive: &Path) -> Command {
+        let mut command = hidden(&self.program);
+        command.env("LC_ALL", "C");
+        command.args(["l", "-slt"]);
+        if cfg!(windows) {
+            command.arg("-sccUTF-8");
+        }
+        command.arg("--").arg(archive);
+        command
+    }
+
     pub(crate) fn extraction_command(&self, archive: &Path, destination: &Path) -> Command {
         let mut command = hidden(&self.program);
         command.env("LC_ALL", "C");
@@ -105,10 +121,10 @@ pub(crate) fn rar_tool_candidates() -> Vec<RarTool> {
     if let Some(program) = configured_program("DLA_UNRAR_TOOL") {
         push_unique(&mut candidates, RarTool::new(program, RarToolKind::Unrar));
     }
-    let beside_launcher = env::current_exe()
+    let launcher_folder = env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(Path::to_path_buf));
-    if let Some(program) = beside_launcher.as_deref().and_then(bundled_program) {
+    if let Some(program) = launcher_folder.as_deref().and_then(bundled_program) {
         push_unique(
             &mut candidates,
             RarTool::new(program, RarToolKind::SevenZip),
@@ -131,11 +147,16 @@ pub(crate) fn rar_tool_candidates() -> Vec<RarTool> {
     candidates
 }
 
-fn bundled_program(folder: &Path) -> Option<String> {
-    let program = folder.join(format!("{BUNDLED_SEVEN_ZIP}{}", env::consts::EXE_SUFFIX));
-    program
-        .is_file()
-        .then(|| program.to_string_lossy().into_owned())
+fn bundled_program(launcher_folder: &Path) -> Option<String> {
+    let file = format!("{BUNDLED_SEVEN_ZIP}{}", env::consts::EXE_SUFFIX);
+    [
+        launcher_folder.join(HELPER_FOLDER),
+        launcher_folder.to_path_buf(),
+    ]
+    .into_iter()
+    .map(|folder| folder.join(&file))
+    .find(|program| program.is_file())
+    .map(|program| program.to_string_lossy().into_owned())
 }
 
 fn configured_program(name: &str) -> Option<String> {
@@ -209,6 +230,22 @@ mod tests {
     }
 
     #[test]
+    fn prefers_the_bundled_seven_zip_in_the_helper_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = format!("{BUNDLED_SEVEN_ZIP}{}", env::consts::EXE_SUFFIX);
+        let helpers = folder.path().join(HELPER_FOLDER);
+        std::fs::create_dir(&helpers).unwrap();
+        assert_eq!(bundled_program(folder.path()), None);
+
+        std::fs::write(folder.path().join(&file), b"").unwrap();
+        std::fs::write(helpers.join(&file), b"").unwrap();
+        assert_eq!(
+            bundled_program(folder.path()),
+            Some(helpers.join(&file).to_string_lossy().into_owned())
+        );
+    }
+
+    #[test]
     fn seven_zip_lists_names_in_utf8_on_windows() {
         let tool = RarTool::new("7z", RarToolKind::SevenZip);
         let command = tool.listing_command(Path::new("work.part1.exe"));
@@ -222,6 +259,20 @@ mod tests {
             cfg!(windows)
         );
         assert_eq!(&arguments[arguments.len() - 2..], ["--", "work.part1.exe"]);
+    }
+
+    #[test]
+    fn the_typed_listing_keeps_the_archive_block() {
+        let tool = RarTool::new("7zz", RarToolKind::SevenZip);
+        let command = tool.typed_listing_command(Path::new("Setup.exe"));
+        let arguments = command
+            .get_args()
+            .map(|value| value.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+
+        assert_eq!(&arguments[..2], ["l", "-slt"]);
+        assert!(!arguments.iter().any(|argument| argument == "-ba"));
+        assert_eq!(&arguments[arguments.len() - 2..], ["--", "Setup.exe"]);
     }
 
     #[test]

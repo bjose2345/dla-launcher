@@ -23,16 +23,17 @@ mod tests {
     /// Records facts only, never the game's text: whether the menus and the
     /// messages came out in English, how wide each message drew against the
     /// room it had, and the map the player arrived on. It skips through
-    /// messages (the first choice each time), then shows made-up English in
-    /// a box, a box with a face, a balloon over the player (for games whose
-    /// message script has them) and scrolling text.
+    /// messages (the first choice each time), then shows made-up English
+    /// under a speaker's name, in a box, a box with a face, a balloon over
+    /// the player (for games whose message script has them) and scrolling
+    /// text.
     const PROBE: &str = r##"
 module DLA_Probe
   JAPANESE = DLA_Translate::JAPANESE
   SAMPLE = "This sentence is made up for testing, and it keeps going well past " +
     "the width of any message window the game draws, so the launcher has to " +
     "wrap it onto several lines that all stay inside the window."
-  @tests = [:box, :face, :balloon, :scrolling]
+  @tests = [:named, :box, :face, :balloon, :scrolling]
   def self.log(text)
     File.open("dla-translation/probe.txt", "a") { |file| file.write(text + "\n") }
   end
@@ -45,7 +46,14 @@ module DLA_Probe
     $game_message.face_index = face ? leader.face_index : 0
     $game_message.scroll_mode = test == :scrolling
     $game_message.scroll_speed = 8
-    $game_message.dla_expect((test == :balloon ? "\\h[-1]" : "") + SAMPLE, 1)
+    if test == :named
+      # A speaker's name alone on the first line, and speech for two pages.
+      name = "\\C[3]" + DLA_Translate::NAME_OPEN + "Speaker" + DLA_Translate::NAME_CLOSE + "\\C[0]"
+      $game_message.dla_expect(name + " " + SAMPLE + " " + SAMPLE, 2, name + "\n" + DLA_Translate::NAME_OPEN)
+      $game_message.add("probe")
+    else
+      $game_message.dla_expect((test == :balloon ? "\\h[-1]" : "") + SAMPLE, 1)
+    end
     $game_message.add("probe")
     log("test #{test}" + (face && leader.face_name.empty? ? " (the leader has no face)" : ""))
   end
@@ -73,7 +81,15 @@ class Object
           vocab = Vocab.constants.count { |name| Vocab.const_get(name).to_s =~ DLA_Probe::JAPANESE }
           DLA_Probe.log("title: #{japanese} menu commands and #{vocab} battle messages still Japanese")
           # Each English image is what the game gets where it asks for its own.
-          (DLA_Translate.instance_variable_get(:@images) || {}).each do |key, file|
+          (DLA_Translate.instance_variable_get(:@images) || {}).to_a.each do |key, file|
+            # The launcher's script reads the game's own image then; the
+            # probe reading the missing file itself would stop the game.
+            unless File.exist?(file)
+              own = Bitmap.new("Graphics/" + key + ".png")
+              DLA_Probe.log("image #{key}: no English file, the game's own was read (#{own.width}x#{own.height})")
+              own.dispose
+              next
+            end
             english = Bitmap.new(file)
             got = Bitmap.new("Graphics/" + key + ".png")
             DLA_Translate.instance_variable_set(:@shown, false)
@@ -244,7 +260,8 @@ class Object
           dla_probe_process_all_text
           DLA_Probe.log("message: translated=#{translated} japanese=#{japanese} " +
             "lines=#{text.count("\n") + 1} drew #{@dla_probe_left}..#{@dla_probe_right} of #{contents_width}, " +
-            "window #{x}..#{x + width} of #{Graphics.width}")
+            "window #{x}..#{x + width} of #{Graphics.width}, " +
+            "rows #{text.split("\n").map { |row| row[0, 24] }.inspect}")
         end
       end
       class Window_ScrollText

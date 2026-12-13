@@ -89,6 +89,14 @@ export function catalogActivityKind(work: CatalogWork): "added" | "updated" {
   return latest > added ? "updated" : "added";
 }
 
+/** The flag a card wears on a timeline, as on the DLA website: on Added +
+ *  Updated the event that put it there, on Added or Updated that event, and
+ *  none on the release timeline. */
+export function catalogActivityFlag(work: CatalogWork, timeline: CatalogTimeline): "added" | "updated" | null {
+  if (timeline === "activity") return catalogActivityKind(work);
+  return timeline === "added" || timeline === "updated" ? timeline : null;
+}
+
 /** "v1.3.1 · Sep 27", with the year once the update is not from this one. */
 export function catalogUpdateLabel(update: CatalogWorkUpdate, locale: string, now = new Date()): string {
   const day = catalogDay(update.date);

@@ -683,6 +683,11 @@
 
 .library-collection-card {
   min-width: 0;
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.library-collection-card:hover {
+  transform: translateY(-4px);
 }
 
 .library-collection-cover {
@@ -809,9 +814,26 @@
   padding: 6px 11px;
   background: color-mix(in oklch, var(--color-primary) 14%, var(--color-base-200));
   color: var(--color-primary);
+  transition:
+    background-color 160ms cubic-bezier(0, 0, 0.2, 1),
+    color 160ms cubic-bezier(0, 0, 0.2, 1);
 }
 
-.library-collection-action:hover:not(:disabled) {
+.library-collection-action svg {
+  transition: transform 200ms cubic-bezier(0, 0, 0.2, 1);
+}
+
+/* The card's own action stands ready while the pointer is on the card. */
+.library-collection-card:hover .library-collection-action:not(:disabled) {
+  background: color-mix(in oklch, var(--color-primary) 34%, var(--color-base-200));
+}
+
+.library-collection-card:hover .library-collection-action:not(:disabled) svg {
+  transform: scale(1.2);
+}
+
+.library-collection-action:hover:not(:disabled),
+.library-collection-card:hover .library-collection-action:hover:not(:disabled) {
   background: var(--color-primary);
   color: var(--color-primary-content);
 }
@@ -990,6 +1012,24 @@
   overflow: hidden;
 }
 
+.library-shelf-card-art .library-artwork {
+  transition: transform 350ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* On hover the whole item rises a little, its cover comes closer, and its
+   arrow says what it starts. The shelf's track leaves 4px above a card. */
+.library-shelf-item {
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.library-shelf-item:hover {
+  transform: translateY(-3px);
+}
+
+.library-shelf-item:hover .library-shelf-card-art .library-artwork {
+  transform: scale(1.05);
+}
+
 .library-shelf-card-overlay {
   position: absolute;
   inset: 0;
@@ -1052,11 +1092,14 @@
   position: absolute;
   z-index: 2;
   right: 10px;
-  bottom: 6px;
-  display: grid;
-  width: 30px;
-  height: 30px;
-  place-items: center;
+  /* Under a card's progress line, which sits 34px above the card's foot. */
+  bottom: 5px;
+  display: inline-flex;
+  min-width: 30px;
+  height: 26px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 7px;
   border: 0;
   background: transparent;
   color: var(--color-primary);
@@ -1070,10 +1113,46 @@
 .library-shelf-card-launch svg {
   width: 16px;
   height: 16px;
+  flex: 0 0 auto;
   transition: transform 200ms cubic-bezier(0, 0, 0.2, 1);
 }
 
+.library-shelf-card-launch-label {
+  max-width: 0;
+  overflow: hidden;
+  font-size: 0.59rem;
+  font-weight: 800;
+  opacity: 0;
+  white-space: nowrap;
+  transition:
+    max-width 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    margin-right 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 160ms cubic-bezier(0, 0, 0.2, 1);
+}
+
+.library-shelf-item:hover .library-shelf-card-launch:not(:disabled),
+.library-shelf-card-launch:focus-visible {
+  background: color-mix(in oklch, var(--color-primary) 18%, var(--color-base-200));
+}
+
+.library-shelf-item:hover .library-shelf-card-launch:not(:disabled) .library-shelf-card-launch-label,
+.library-shelf-card-launch:focus-visible .library-shelf-card-launch-label {
+  max-width: 9em;
+  margin-right: 6px;
+  opacity: 1;
+}
+
+/* The arrow's word takes the footer's place while it shows. */
+.library-shelf-card-footer {
+  transition: opacity 160ms cubic-bezier(0, 0, 0.2, 1);
+}
+
+.library-shelf-item:hover:has(.library-shelf-card-launch:not(:disabled)) .library-shelf-card-footer {
+  opacity: 0;
+}
+
 .library-shelf-card-launch:hover:not(:disabled),
+.library-shelf-item:hover .library-shelf-card-launch:hover:not(:disabled),
 .library-shelf-card-launch:focus-visible {
   background: var(--color-primary);
   color: var(--color-primary-content);
@@ -1695,20 +1774,24 @@
 
   .library-feature-art {
     min-height: 250px;
+    mask-image: linear-gradient(180deg, #000 62%, transparent);
   }
 
-  .library-feature-art-shade {
-    background: linear-gradient(0deg, color-mix(in oklch, var(--color-base-200) 94%, transparent), transparent 62%);
+  .library-feature-backdrop::after {
+    background: linear-gradient(
+      180deg,
+      color-mix(in oklch, var(--color-base-200) 46%, transparent),
+      color-mix(in oklch, var(--color-base-200) 88%, transparent) 55%
+    );
   }
 
   .library-feature-copy {
     margin-top: -44px;
     padding: 28px 20px 26px;
-    background: linear-gradient(0deg, var(--color-base-200) 88%, color-mix(in oklch, var(--color-base-200) 88%, transparent));
   }
 
-  .library-feature-copy h2 {
-    font-size: clamp(1.25rem, 6vw, 1.7rem);
+  .library-feature-copy h2[data-size] {
+    font-size: clamp(1.1rem, 5vw, 1.5rem);
   }
 
   .library-feature-actions > button {
@@ -2080,11 +2163,25 @@
     animation: none;
   }
 
+  .library-collection-card,
+  .library-collection-action,
+  .library-collection-action svg,
+  .library-shelf-item,
+  .library-shelf-card-art .library-artwork,
+  .library-shelf-card-launch-label,
+  .library-shelf-card-footer,
   .library-collection-frame,
   .library-collection-cover .library-artwork,
   .library-collection-copy strong,
   .description-version-trigger svg,
   .description-version-menu {
     transition: none;
+  }
+
+  .library-collection-card:hover,
+  .library-shelf-item:hover,
+  .library-shelf-item:hover .library-shelf-card-art .library-artwork,
+  .library-collection-card:hover .library-collection-action:not(:disabled) svg {
+    transform: none;
   }
 }

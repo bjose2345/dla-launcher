@@ -50,6 +50,8 @@ export interface AppShellNavItem {
   icon: AppShellNavIcon;
   exact?: boolean;
   group?: "primary" | "secondary";
+  /** A count beside the label; `label` says it in words for screen readers and the collapsed sidebar. */
+  badge?: { text: string; label: string };
 }
 
 interface AppShellProps {
@@ -190,6 +192,7 @@ function AppFrame({
 function SidebarLink({ item, collapsed }: { item: AppShellNavItem; collapsed: boolean }) {
   const { t } = usePresentation();
   const Icon = navIcons[item.icon];
+  const label = item.badge?.label ?? item.label;
   return (
     <Link
       className="app-nav-item"
@@ -197,11 +200,12 @@ function SidebarLink({ item, collapsed }: { item: AppShellNavItem; collapsed: bo
       search={item.to === "/" ? defaultSearch : undefined}
       activeOptions={item.exact ? { exact: true } : undefined}
       activeProps={{ className: "app-nav-item active" }}
-      aria-label={item.label}
-      title={collapsed ? item.label : undefined}
+      aria-label={label}
+      title={collapsed ? label : undefined}
     >
       <span className="app-nav-icon"><Icon aria-hidden="true" /></span>
       <span className="app-nav-label">{item.label}</span>
+      {item.badge ? <span className="app-nav-count" aria-hidden="true">{item.badge.text}</span> : null}
     </Link>
   );
 }

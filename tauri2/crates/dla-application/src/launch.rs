@@ -11,7 +11,7 @@ use std::{
 use dla_domain::{
     installation::{
         Installation, InstallationId, InstallationPlatform, InstallationStatus, LaunchActionKind,
-        LaunchTarget, MediaType, RelativePath,
+        LaunchTarget, ManualLaunchSelection, RelativePath, StartChooser,
     },
     launch::{
         GameRuntime, LaunchActivity, LaunchActivityId, LaunchActivityStatus, LaunchAdapter,
@@ -19,12 +19,22 @@ use dla_domain::{
     },
     translation::UnpackedProgram,
 };
+use serde::Serialize;
 use thiserror::Error;
 
 use crate::{
+    catalog::CatalogReader,
     installation::{InstallationLibraryError, InstallationStore},
     package_preparation::{PackagePreparationError, PackagePreparationStore},
+    start_program::{
+        StartFiles, effective_start, helper_like, installation_programs, program_label,
+    },
 };
+
+/// A game that ends by itself this soon after it started most likely could
+/// not run; a program the player tries in its place is remembered once it
+/// has run this long. The Library's notice uses the same time.
+pub const QUICK_EXIT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LaunchInstallationRequest {
@@ -58,10 +68,16 @@ pub struct LaunchExecutionPlan {
     /// Milliseconds without movement before gamescope hides the cursor;
     /// none leaves its ten seconds.
     pub cursor_hide_delay: Option<u32>,
+    /// Show the hover bar over the enlarged game in place of the desktop's
+    /// title bar, where the gamescope can (ADR 0087).
+    pub hover_bar: bool,
+    /// What the hover bar names screenshots after: the player's title for
+    /// the work, else its work code.
+    pub screenshot_name: Option<String>,
 }
 
 /// The player's choices for how a work starts.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LaunchOptions {
     pub japanese_locale: bool,
     /// A video player program for the work's videos; none for the launcher's.
@@ -79,6 +95,36 @@ pub struct LaunchOptions {
     /// Milliseconds without movement before the enlarged game's cursor
     /// hides; none is ten seconds.
     pub cursor_hide_delay: Option<u32>,
+    /// Show the hover bar over the enlarged game; on unless the player turns
+    /// it off.
+    pub hover_bar: bool,
+}
+
+impl Default for LaunchOptions {
+    fn default() -> Self {
+        Self {
+            japanese_locale: false,
+            video_player: None,
+            audio_player: None,
+            window_scale: None,
+            refresh_rate: None,
+            picture_filter: None,
+            performance_overlay: false,
+            cursor_hide_delay: None,
+            hover_bar: true,
+        }
+    }
+}
+
+fn screenshot_name(installation: &Installation) -> Option<String> {
+    installation
+        .overrides
+        .custom_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .or_else(|| installation.effective_catalog_work_code())
+        .map(str::to_owned)
 }
 
 pub trait LaunchOptionStore: Send + Sync {
@@ -138,6 +184,10 @@ pub enum LaunchError {
     NotOwned,
     #[error("launch supervisor failed: {0}")]
     Supervisor(String),
+    #[error("a fix is being applied to or removed from this game")]
+    FixChanging,
+    #[error("every program of this game was tried")]
+    NoOtherProgram,
     #[error(transparent)]
     Library(#[from] InstallationLibraryError),
     #[error(transparent)]
@@ -177,6 +227,19 @@ pub trait LaunchExecutor: Send + Sync {
             "runtimes cannot be installed on this system",
         ))
     }
+
+    /// Whether the work's program runs only on Windows, so this system cannot
+    /// start it. False where the executor cannot tell.
+    fn windows_only(&self, _plan: &LaunchExecutionPlan) -> bool {
+        false
+    }
+
+    /// Whether a program from the work's folder runs although the one the
+    /// plan started has ended: the game handed over to another program. It
+    /// looks for a short while, as such a program may start just after.
+    fn game_still_running(&self, _plan: &LaunchExecutionPlan) -> bool {
+        false
+    }
 }
 
 pub trait ManagedLaunchProcess: Send {
@@ -211,6 +274,84 @@ pub trait LaunchActivityStore: Send + Sync {
     /// going on stays.
     fn forget_ended_launches(&self, installation_id: &InstallationId) -> Result<u64, LaunchError>;
 }
+
+/// A fix applied to an installation, as its start sees it (ADR 0094).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FixAtStart {
+    /// No fix is applied to the installation's files.
+    None,
+    /// A fix is being applied or undone: nothing may start.
+    Changing,
+    /// A fix is applied. It wrote these files over or beside the game's,
+    /// each with the SHA-256 it wrote.
+    Applied {
+        written: Vec<(RelativePath, String)>,
+    },
+}
+
+pub trait StartFixes: Send + Sync {
+    fn fix_at_start(&self, installation_id: &InstallationId) -> Result<FixAtStart, LaunchError>;
+}
+
+/// What the notice of a game that closed right after it started offers
+/// (ADR 0095).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum QuickExitOffer {
+    /// A program from the game's folder still runs: the game handed over to
+    /// it, and there is nothing to tell.
+    HandedOver,
+    /// Starting it again is all there is.
+    TryAgain,
+    /// Another program of the game, named as the player sees it.
+    Next { program: String },
+    /// Every program was tried.
+    ChooseProgram,
+}
+
+/// A program of a work unpacked from an archive that Edit details offers.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartProgramOption {
+    pub path: RelativePath,
+    pub label: String,
+    /// What Play starts without the player's choice.
+    pub recommended: bool,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartProgramChoice {
+    /// Empty for a work that was not unpacked from an archive.
+    pub programs: Vec<StartProgramOption>,
+    /// What Play starts now.
+    pub current: Option<RelativePath>,
+    pub chosen_by_player: bool,
+}
+
+/// A program the player started from the notice in place of the one that
+/// closed. Play keeps it once it has run [`QUICK_EXIT`].
+#[derive(Clone, Debug)]
+struct Trial {
+    activity_id: LaunchActivityId,
+    path: RelativePath,
+    state: TrialState,
+}
+
+#[derive(Clone, Debug)]
+enum TrialState {
+    Running,
+    /// Undone before it was remembered.
+    Cancelled,
+    Remembered {
+        previous: Option<ManualLaunchSelection>,
+    },
+}
+
+type Trials = Arc<Mutex<BTreeMap<InstallationId, Trial>>>;
+
+/// What the monitor does once the process has run for the time given.
+type OnLasting = (Duration, Box<dyn FnOnce() + Send>);
 
 pub trait LaunchActivityObserver: Send + Sync {
     fn launch_activity_changed(&self, activity: &LaunchActivity);
@@ -280,8 +421,14 @@ pub struct LaunchService {
     activities: Arc<dyn LaunchActivityStore>,
     clock: Arc<dyn LaunchClock>,
     options: Option<Arc<dyn LaunchOptionStore>>,
+    fixes: Option<Arc<dyn StartFixes>>,
+    files: Option<Arc<dyn StartFiles>>,
+    catalog: Option<Arc<dyn CatalogReader>>,
     active: Arc<Mutex<BTreeMap<LaunchActivityId, ActiveLaunch>>>,
+    trials: Trials,
     poll_interval: Duration,
+    /// How long a program the player tried runs before Play keeps it.
+    lasting: Duration,
 }
 
 #[derive(Clone)]
@@ -330,14 +477,49 @@ impl LaunchService {
             activities,
             clock,
             options: None,
+            fixes: None,
+            files: None,
+            catalog: None,
             active: Arc::new(Mutex::new(BTreeMap::new())),
+            trials: Arc::new(Mutex::new(BTreeMap::new())),
             poll_interval,
+            lasting: QUICK_EXIT,
         }
+    }
+
+    #[cfg(test)]
+    fn remembering_after(mut self, lasting: Duration) -> Self {
+        self.lasting = lasting;
+        self
     }
 
     pub fn with_launch_options(mut self, options: Arc<dyn LaunchOptionStore>) -> Self {
         self.options = Some(options);
         self
+    }
+
+    pub fn with_fixes(mut self, fixes: Arc<dyn StartFixes>) -> Self {
+        self.fixes = Some(fixes);
+        self
+    }
+
+    pub fn with_start_files(mut self, files: Arc<dyn StartFiles>) -> Self {
+        self.files = Some(files);
+        self
+    }
+
+    /// The catalog's file records name the programs of an archive better
+    /// than what its inspection kept.
+    pub fn with_catalog(mut self, catalog: Arc<dyn CatalogReader>) -> Self {
+        self.catalog = Some(catalog);
+        self
+    }
+
+    fn fix_at_start(&self, installation_id: &InstallationId) -> Result<FixAtStart, LaunchError> {
+        match &self.fixes {
+            Some(fixes) => fixes.fix_at_start(installation_id),
+            None => Ok(FixAtStart::None),
+        }
     }
 
     fn launch_options(
@@ -361,19 +543,58 @@ impl LaunchService {
         &self,
         request: LaunchInstallationRequest,
     ) -> Result<LaunchActivity, LaunchError> {
+        self.start(request, None)
+    }
+
+    /// Starts the next program of the game the notice offers, in place of
+    /// the one that closed right after it started. Play keeps it once it has
+    /// run [`QUICK_EXIT`].
+    pub fn try_next_program(
+        &self,
+        request: LaunchInstallationRequest,
+    ) -> Result<LaunchActivity, LaunchError> {
+        validate_request(&request)?;
+        let installation = self
+            .installations
+            .read(&request.installation_id)?
+            .ok_or_else(|| LaunchError::NotFound(request.installation_id.0.clone()))?;
+        let next = self
+            .next_program(&installation)?
+            .ok_or(LaunchError::NoOtherProgram)?;
+        self.start(request, Some(next))
+    }
+
+    fn start(
+        &self,
+        request: LaunchInstallationRequest,
+        trial: Option<RelativePath>,
+    ) -> Result<LaunchActivity, LaunchError> {
         validate_request(&request)?;
         let installation = self
             .installations
             .read(&request.installation_id)?
             .ok_or_else(|| LaunchError::NotFound(request.installation_id.0.clone()))?;
 
-        let mut plan = match self.build_plan(&installation) {
-            Ok(plan) => plan,
+        let (mut plan, fix) = match self.plan_with_fix(&installation) {
+            Ok(planned) => planned,
             Err(error) => {
                 self.record_preflight_failure(&request, &installation, &error)?;
                 return Err(error);
             }
         };
+        if let Some(trial) = &trial
+            && *trial != plan.relative_target
+        {
+            plan.expected_sha256 = match &fix {
+                FixAtStart::Applied { written } => written
+                    .iter()
+                    .find(|(path, _)| path == trial)
+                    .map(|(_, sha256)| sha256.clone()),
+                _ => None,
+            };
+            plan.relative_target = trial.clone();
+            plan.supported_platforms = vec![InstallationPlatform::Windows];
+        }
         if let Some(program) = &request.program
             && plan.relative_target == program.in_place_of
         {
@@ -398,6 +619,20 @@ impl LaunchService {
             stop_requested_at: None,
         };
         self.activities.begin_launch_activity(&activity)?;
+        // A fix writes its intent before it looks for starts, and this looks
+        // for the fix again after the start is recorded: one of the two
+        // sees the other.
+        match self.fix_at_start(&installation.id) {
+            Ok(again) if again == fix => {}
+            changed => {
+                let error = changed.err().unwrap_or(LaunchError::FixChanging);
+                activity.status = LaunchActivityStatus::Failed;
+                activity.error = Some(error.to_string());
+                activity.ended_at = Some(self.clock.now());
+                self.activities.save_launch_activity(&activity)?;
+                return Err(error);
+            }
+        }
 
         let mut execution = match self.executor.execute(&plan) {
             Ok(execution) => execution,
@@ -436,8 +671,279 @@ impl LaunchService {
             return Err(error);
         }
 
-        self.supervise(activity.clone(), execution.process)?;
+        let on_lasting = match trial {
+            None => None,
+            Some(path) => {
+                match self.trials.lock() {
+                    Ok(mut trials) => {
+                        trials.insert(
+                            installation.id.clone(),
+                            Trial {
+                                activity_id: activity.id.clone(),
+                                path,
+                                state: TrialState::Running,
+                            },
+                        );
+                    }
+                    Err(error) => {
+                        return Err(self.record_supervision_failure(
+                            activity,
+                            execution.process,
+                            format!("could not keep the program tried: {error}"),
+                        ));
+                    }
+                }
+                let installations = Arc::clone(&self.installations);
+                let trials = Arc::clone(&self.trials);
+                let clock = Arc::clone(&self.clock);
+                let installation_id = installation.id.clone();
+                let activity_id = activity.id.clone();
+                let remember = Box::new(move || {
+                    remember_trial(
+                        installations.as_ref(),
+                        &trials,
+                        &installation_id,
+                        &activity_id,
+                        &clock.now(),
+                    );
+                }) as Box<dyn FnOnce() + Send>;
+                Some((self.lasting, remember))
+            }
+        };
+        self.supervise(activity.clone(), execution.process, on_lasting)?;
         Ok(activity)
+    }
+
+    /// What the notice offers for `activity`, a start of a game that closed
+    /// right after it started.
+    pub fn quick_exit_offer(
+        &self,
+        activity_id: &LaunchActivityId,
+    ) -> Result<QuickExitOffer, LaunchError> {
+        let activity = self
+            .activities
+            .read_launch_activity(activity_id)?
+            .ok_or_else(|| LaunchError::ActivityNotFound(activity_id.0.clone()))?;
+        let installation = self
+            .installations
+            .read(&activity.installation_id)?
+            .ok_or_else(|| LaunchError::NotFound(activity.installation_id.0.clone()))?;
+        let Ok((plan, _)) = self.plan_with_fix(&installation) else {
+            return Ok(QuickExitOffer::TryAgain);
+        };
+        if self.executor.game_still_running(&plan) {
+            return Ok(QuickExitOffer::HandedOver);
+        }
+        let closed = activity
+            .target_path
+            .as_deref()
+            .and_then(|path| RelativePath::parse(path).ok());
+        let Some(closed) = closed.filter(|_| {
+            activity.action == Some(LaunchActionKind::LaunchExecutable)
+                && plan.action == LaunchActionKind::LaunchExecutable
+        }) else {
+            return Ok(QuickExitOffer::TryAgain);
+        };
+        // A game that stops at the seller's activation step is not worked
+        // around with another program (ADR 0092).
+        let closed_plan = LaunchExecutionPlan {
+            relative_target: closed,
+            ..plan.clone()
+        };
+        if self.executor.windows_only(&closed_plan) {
+            return Ok(QuickExitOffer::TryAgain);
+        }
+        Ok(match self.next_program(&installation)? {
+            Some(next) => {
+                let all = self
+                    .programs(&installation)?
+                    .into_iter()
+                    .map(|program| program.relative_path)
+                    .collect::<Vec<_>>();
+                QuickExitOffer::Next {
+                    program: program_label(&next, &all),
+                }
+            }
+            None => QuickExitOffer::ChooseProgram,
+        })
+    }
+
+    /// Puts back what Play started before the program the player tried was
+    /// remembered, or keeps it from being remembered. False when there is
+    /// nothing to undo.
+    pub fn undo_remembered_start(
+        &self,
+        installation_id: &InstallationId,
+    ) -> Result<bool, LaunchError> {
+        let mut trials = self
+            .trials
+            .lock()
+            .map_err(|error| LaunchError::Supervisor(error.to_string()))?;
+        let Some(trial) = trials.get_mut(installation_id) else {
+            return Ok(false);
+        };
+        let previous = match &trial.state {
+            TrialState::Running => {
+                trial.state = TrialState::Cancelled;
+                return Ok(true);
+            }
+            TrialState::Cancelled => return Ok(false),
+            TrialState::Remembered { previous } => previous.clone(),
+        };
+        let tried = trial.path.clone();
+        trials.remove(installation_id);
+        let mut installation = self
+            .installations
+            .read(installation_id)?
+            .ok_or_else(|| LaunchError::NotFound(installation_id.0.clone()))?;
+        // The player chose again in Edit details since: that choice stands.
+        let still_tried = installation
+            .overrides
+            .preferred_action
+            .as_ref()
+            .is_some_and(|selection| {
+                selection.chosen_by == StartChooser::Player
+                    && selection.target == LaunchTarget::RelativePath(tried.clone())
+            });
+        if !still_tried {
+            return Ok(false);
+        }
+        let mut overrides = installation.overrides.clone();
+        overrides.preferred_action = previous;
+        installation
+            .replace_overrides(overrides, self.clock.now())
+            .map_err(InstallationLibraryError::from)?;
+        self.installations.replace_overrides(
+            installation_id,
+            &installation.overrides,
+            installation.status,
+            &installation.updated_at,
+        )?;
+        Ok(true)
+    }
+
+    /// The programs Edit details offers for a work unpacked from an archive,
+    /// in the order Play would try them.
+    pub fn start_programs(
+        &self,
+        installation_id: &InstallationId,
+    ) -> Result<StartProgramChoice, LaunchError> {
+        let installation = self
+            .installations
+            .read(installation_id)?
+            .ok_or_else(|| LaunchError::NotFound(installation_id.0.clone()))?;
+        if self
+            .preparations
+            .read_prepared_package(installation_id)?
+            .is_none()
+        {
+            return Ok(StartProgramChoice::default());
+        }
+        let current = self
+            .plan_with_fix(&installation)
+            .ok()
+            .map(|(plan, _)| plan.relative_target);
+        let mut automatic = installation.clone();
+        automatic.overrides.preferred_action = None;
+        let recommended = self
+            .plan_with_fix(&automatic)
+            .ok()
+            .map(|(plan, _)| plan.relative_target);
+        let programs = self
+            .programs(&installation)?
+            .into_iter()
+            .map(|program| program.relative_path)
+            .collect::<Vec<_>>();
+        Ok(StartProgramChoice {
+            programs: programs
+                .iter()
+                .map(|path| StartProgramOption {
+                    path: path.clone(),
+                    label: program_label(path, &programs),
+                    recommended: recommended.as_ref() == Some(path),
+                })
+                .collect(),
+            current,
+            chosen_by_player: installation
+                .overrides
+                .preferred_action
+                .as_ref()
+                .is_some_and(|selection| selection.chosen_by == StartChooser::Player),
+        })
+    }
+
+    fn programs(
+        &self,
+        installation: &Installation,
+    ) -> Result<Vec<dla_detection::RankedPackageProgram>, LaunchError> {
+        let prepared = self.preparations.read_prepared_package(&installation.id)?;
+        let fix = match prepared {
+            Some(_) => self.fix_at_start(&installation.id)?,
+            None => FixAtStart::None,
+        };
+        let catalog = prepared
+            .as_ref()
+            .and(installation.detection.package_inspection.as_ref())
+            .and_then(|inspection| {
+                let release = inspection.catalog_release.as_ref()?;
+                let work = installation.effective_catalog_work_code()?;
+                self.catalog
+                    .as_ref()?
+                    .read_rom_contents(work, release.rom_position)
+                    .ok()
+                    .flatten()
+            });
+        let root = prepared
+            .as_ref()
+            .map_or(installation.root_path.as_str(), |prepared| {
+                prepared.destination_root.as_str()
+            });
+        let mut programs =
+            installation_programs(installation, prepared.as_ref(), &fix, catalog.as_ref());
+        if let Some(files) = &self.files {
+            programs.retain(|program| files.is_file(root, &program.relative_path));
+        }
+        Ok(programs)
+    }
+
+    /// The program the notice offers next: the first of the game's
+    /// programs in its folder without a tool's name, in the order Play would
+    /// try them, that is not what Play starts and was not tried since the
+    /// game last ran for [`QUICK_EXIT`].
+    fn next_program(
+        &self,
+        installation: &Installation,
+    ) -> Result<Option<RelativePath>, LaunchError> {
+        let mut tried = self.tried_programs(&installation.id)?;
+        if let Ok((plan, _)) = self.plan_with_fix(installation) {
+            tried.push(plan.relative_target.to_string());
+        }
+        Ok(self
+            .programs(installation)?
+            .into_iter()
+            .filter(|program| !helper_like(program))
+            .map(|program| program.relative_path)
+            .find(|path| {
+                !tried
+                    .iter()
+                    .any(|tried| tried.eq_ignore_ascii_case(path.as_str()))
+            }))
+    }
+
+    /// The programs that ended by themselves, or never ran, since the
+    /// installation's last start that ran for [`QUICK_EXIT`].
+    fn tried_programs(&self, installation_id: &InstallationId) -> Result<Vec<String>, LaunchError> {
+        let lasting = u64::try_from(self.lasting.as_millis()).unwrap_or(u64::MAX);
+        let mut activities = self
+            .activities
+            .list_launch_activities(Some(installation_id), 100)?;
+        activities.sort_by(|newer, older| older.attempted_at.cmp(&newer.attempted_at));
+        Ok(activities
+            .into_iter()
+            .filter(|activity| !activity.status.is_active())
+            .take_while(|activity| activity.duration_ms.is_none_or(|ran| ran < lasting))
+            .filter_map(|activity| activity.target_path)
+            .collect())
     }
 
     pub fn stop(&self, activity_id: &LaunchActivityId) -> Result<LaunchActivity, LaunchError> {
@@ -513,12 +1019,69 @@ impl LaunchService {
         self.executor.missing_runtime(&plan)
     }
 
+    /// Whether the installation's game runs only on Windows, so this system
+    /// cannot start it. False for a work that cannot be started as it is.
+    pub fn windows_only(&self, installation_id: &InstallationId) -> Result<bool, LaunchError> {
+        let installation = self
+            .installations
+            .read(installation_id)?
+            .ok_or_else(|| LaunchError::NotFound(installation_id.0.clone()))?;
+        Ok(self
+            .build_plan(&installation)
+            .is_ok_and(|plan| self.executor.windows_only(&plan)))
+    }
+
     /// Whether a game this launcher started is still running.
     pub fn is_running(&self) -> bool {
         self.active
             .lock()
             .map(|active| !active.is_empty())
             .unwrap_or(false)
+    }
+
+    /// What this launcher started and is still running.
+    pub fn running(&self) -> Result<Vec<LaunchActivity>, LaunchError> {
+        let mut running = Vec::new();
+        for id in self.active_ids()? {
+            if let Some(activity) = self.activities.read_launch_activity(&id)? {
+                running.push(activity);
+            }
+        }
+        Ok(running)
+    }
+
+    /// Stops everything this launcher started and waits, up to `patience`,
+    /// until each has ended and its end is recorded. Every one is asked to
+    /// stop even when another refuses; the first refusal is the answer.
+    pub fn stop_all(&self, patience: Duration) -> Result<(), LaunchError> {
+        let mut refused = None;
+        for id in self.active_ids()? {
+            match self.stop(&id) {
+                // Ended by itself between the look and the request.
+                Ok(_) | Err(LaunchError::NotRunning) => {}
+                Err(error) => refused = refused.or(Some(error)),
+            }
+        }
+        let deadline = Instant::now() + patience;
+        while self.is_running() {
+            if Instant::now() >= deadline {
+                return Err(refused.unwrap_or_else(|| {
+                    LaunchError::Supervisor("timed out while stopping what is running".to_owned())
+                }));
+            }
+            thread::sleep(self.poll_interval);
+        }
+        refused.map_or(Ok(()), Err)
+    }
+
+    fn active_ids(&self) -> Result<Vec<LaunchActivityId>, LaunchError> {
+        Ok(self
+            .active
+            .lock()
+            .map_err(|error| LaunchError::Supervisor(error.to_string()))?
+            .keys()
+            .cloned()
+            .collect())
     }
 
     pub fn recent(&self, limit: u32) -> Result<Vec<LaunchActivity>, LaunchError> {
@@ -544,6 +1107,7 @@ impl LaunchService {
         &self,
         activity: LaunchActivity,
         process: Box<dyn ManagedLaunchProcess>,
+        on_lasting: Option<OnLasting>,
     ) -> Result<(), LaunchError> {
         let (commands, receiver) = mpsc::channel();
         let process_id = process.process_id();
@@ -565,6 +1129,7 @@ impl LaunchService {
                         clock,
                         active,
                         poll_interval,
+                        on_lasting,
                     );
                 }
             })
@@ -634,88 +1199,47 @@ impl LaunchService {
     }
 
     fn build_plan(&self, installation: &Installation) -> Result<LaunchExecutionPlan, LaunchError> {
+        self.plan_with_fix(installation).map(|(plan, _)| plan)
+    }
+
+    /// The plan, and the fix it was made with: what Play starts is
+    /// [`effective_start`] (ADR 0095), and the hash a fix wrote takes the
+    /// place of the package's for a file the fix replaced (ADR 0094).
+    fn plan_with_fix(
+        &self,
+        installation: &Installation,
+    ) -> Result<(LaunchExecutionPlan, FixAtStart), LaunchError> {
         if installation.status != InstallationStatus::Ready {
             return Err(LaunchError::NeedsReview);
         }
         if installation.overrides.reviewed_at.is_none() {
             return Err(LaunchError::NotReviewed);
         }
-
-        if let Some(prepared) = self.preparations.read_prepared_package(&installation.id)? {
-            let action = prepared
-                .preferred_action
-                .ok_or(LaunchError::MissingAction)?;
-            if action.action != LaunchActionKind::LaunchExecutable {
-                return Err(LaunchError::UnsupportedAction);
-            }
-            let options = self.launch_options(&installation.id)?;
-            return Ok(LaunchExecutionPlan {
-                installation_id: installation.id.clone(),
-                root_path: prepared.destination_root,
-                action: action.action,
-                relative_target: action.relative_path,
-                supported_platforms: action.supported_platforms,
-                expected_sha256: action.expected_sha256,
-                japanese_locale: options.japanese_locale,
-                window_scale: options.window_scale,
-                refresh_rate: options.refresh_rate,
-                picture_filter: options.picture_filter,
-                performance_overlay: options.performance_overlay,
-                cursor_hide_delay: options.cursor_hide_delay,
-            });
-        }
-
-        let selected = installation
-            .overrides
-            .preferred_action
-            .as_ref()
-            .ok_or(LaunchError::MissingAction)?;
-        if selected.action != LaunchActionKind::LaunchExecutable {
-            return Err(LaunchError::UnsupportedAction);
-        }
-        let LaunchTarget::RelativePath(target) = &selected.target else {
-            return Err(LaunchError::InvalidTarget);
+        let prepared = self.preparations.read_prepared_package(&installation.id)?;
+        // A fix is only ever applied to a prepared package.
+        let fix = match prepared {
+            Some(_) => self.fix_at_start(&installation.id)?,
+            None => FixAtStart::None,
         };
-        installation
-            .detection
-            .content_items
-            .iter()
-            .find(|item| item.relative_path == *target)
-            .filter(|item| item.media_type == MediaType::Executable)
-            .ok_or(LaunchError::MissingContentTarget)?;
-        if installation
-            .overrides
-            .content_items
-            .iter()
-            .any(|item| item.relative_path == *target && item.ignored)
-        {
-            return Err(LaunchError::IgnoredTarget);
-        }
-        let supported_platforms = installation
-            .detection
-            .launch_candidates
-            .iter()
-            .find(|candidate| {
-                candidate.action == selected.action && candidate.target == selected.target
-            })
-            .map(|candidate| candidate.supported_platforms.clone())
-            .unwrap_or_else(|| inferred_platforms(installation, target));
-
+        let start = effective_start(installation, prepared.as_ref(), &fix, self.files.as_deref())?;
         let options = self.launch_options(&installation.id)?;
-        Ok(LaunchExecutionPlan {
+        let plan = LaunchExecutionPlan {
             installation_id: installation.id.clone(),
-            root_path: installation.root_path.clone(),
-            action: selected.action,
-            relative_target: target.clone(),
-            supported_platforms,
-            expected_sha256: None,
+            root_path: start.root,
+            action: start.action,
+            relative_target: start.path,
+            supported_platforms: start.supported_platforms,
+            expected_sha256: start.expected_sha256,
             japanese_locale: options.japanese_locale,
             window_scale: options.window_scale,
             refresh_rate: options.refresh_rate,
             picture_filter: options.picture_filter,
             performance_overlay: options.performance_overlay,
             cursor_hide_delay: options.cursor_hide_delay,
-        })
+            hover_bar: options.hover_bar,
+            screenshot_name: screenshot_name(installation),
+        };
+        Ok((plan, fix))
     }
 
     fn record_preflight_failure(
@@ -744,6 +1268,7 @@ impl LaunchService {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn monitor_process(
     mut activity: LaunchActivity,
     mut process: Box<dyn ManagedLaunchProcess>,
@@ -752,9 +1277,19 @@ fn monitor_process(
     clock: Arc<dyn LaunchClock>,
     active: Arc<Mutex<BTreeMap<LaunchActivityId, ActiveLaunch>>>,
     poll_interval: Duration,
+    mut on_lasting: Option<OnLasting>,
 ) {
     let started = Instant::now();
     let mut stop_requested = false;
+    let mut remember_once_lasting = |stop_requested: bool| {
+        if !stop_requested
+            && let Some((lasting, _)) = &on_lasting
+            && started.elapsed() >= *lasting
+            && let Some((_, remember)) = on_lasting.take()
+        {
+            remember();
+        }
+    };
     loop {
         if let Ok(ProcessCommand::Stop {
             requested_at,
@@ -778,6 +1313,7 @@ fn monitor_process(
 
         match process.try_wait() {
             Ok(Some(outcome)) => {
+                remember_once_lasting(stop_requested);
                 activity.ended_at = Some(clock.now());
                 activity.duration_ms = Some(duration_millis(started.elapsed()));
                 activity.exit_code = outcome.exit_code;
@@ -798,7 +1334,10 @@ fn monitor_process(
                 remove_active(&active, &activity.id, process.process_id());
                 return;
             }
-            Ok(None) => thread::sleep(poll_interval),
+            Ok(None) => {
+                remember_once_lasting(stop_requested);
+                thread::sleep(poll_interval);
+            }
             Err(error) => {
                 let cleanup_error = terminate_and_reap(process.as_mut()).err();
                 activity.status = LaunchActivityStatus::Failed;
@@ -875,14 +1414,58 @@ fn validate_request(request: &LaunchInstallationRequest) -> Result<(), LaunchErr
     Ok(())
 }
 
-fn inferred_platforms(
-    installation: &Installation,
-    target: &RelativePath,
-) -> Vec<InstallationPlatform> {
-    if target.as_str().to_ascii_lowercase().ends_with(".exe") {
-        vec![InstallationPlatform::Windows]
-    } else {
-        vec![installation.platform]
+/// Keeps the program the player tried as what Play starts, unless the try
+/// was undone or another took its place.
+fn remember_trial(
+    installations: &dyn InstallationStore,
+    trials: &Mutex<BTreeMap<InstallationId, Trial>>,
+    installation_id: &InstallationId,
+    activity_id: &LaunchActivityId,
+    now: &str,
+) {
+    let Ok(mut trials) = trials.lock() else {
+        return;
+    };
+    let Some(trial) = trials
+        .get_mut(installation_id)
+        .filter(|trial| trial.activity_id == *activity_id)
+    else {
+        return;
+    };
+    if !matches!(trial.state, TrialState::Running) {
+        return;
+    }
+    let remembered =
+        installations
+            .read(installation_id)
+            .ok()
+            .flatten()
+            .and_then(|mut installation| {
+                let previous = installation.overrides.preferred_action.clone();
+                let mut overrides = installation.overrides.clone();
+                overrides.preferred_action = Some(ManualLaunchSelection {
+                    action: LaunchActionKind::LaunchExecutable,
+                    target: LaunchTarget::RelativePath(trial.path.clone()),
+                    chosen_by: StartChooser::Player,
+                });
+                installation
+                    .replace_overrides(overrides, now.to_owned())
+                    .ok()?;
+                installations
+                    .replace_overrides(
+                        installation_id,
+                        &installation.overrides,
+                        installation.status,
+                        &installation.updated_at,
+                    )
+                    .ok()
+                    .map(|()| previous)
+            });
+    match remembered {
+        Some(previous) => trial.state = TrialState::Remembered { previous },
+        None => {
+            trials.remove(installation_id);
+        }
     }
 }
 
@@ -911,7 +1494,8 @@ mod tests {
     use dla_domain::{
         installation::{
             CatalogIdentity, ContentItem, InferenceConfidence, InstallationDetection,
-            InstallationOverrides, LaunchCandidate, LaunchCandidateId, ManualLaunchSelection,
+            InstallationOverrides, LaunchCandidate, LaunchCandidateId, ManualCatalogIdentity,
+            ManualLaunchSelection, MediaType,
         },
         package::{
             ArchiveRetentionPolicy, PackageLaunchCandidate, PackageSourceSet, PackageSourceSetKind,
@@ -1323,6 +1907,7 @@ mod tests {
                 preferred_action: with_manual_action.then_some(ManualLaunchSelection {
                     action: LaunchActionKind::LaunchExecutable,
                     target: LaunchTarget::RelativePath(executable),
+                    chosen_by: Default::default(),
                 }),
                 content_items: vec![],
                 reviewed_at: reviewed.then(|| "2026-08-09T00:00:00Z".to_owned()),
@@ -1356,6 +1941,7 @@ mod tests {
             installed_bytes: 7,
             prepared_at: "2026-08-09T00:00:00Z".to_owned(),
             version: None,
+            inner_unpack: None,
         }
     }
 
@@ -1449,6 +2035,73 @@ mod tests {
     }
 
     #[test]
+    fn asks_whether_a_game_runs_only_on_windows_only_when_it_can_be_started() {
+        #[derive(Default)]
+        struct WindowsOnlyExecutor {
+            asked: AtomicUsize,
+        }
+
+        impl LaunchExecutor for WindowsOnlyExecutor {
+            fn execute(
+                &self,
+                _plan: &LaunchExecutionPlan,
+            ) -> Result<LaunchExecutionResult, LaunchError> {
+                unreachable!()
+            }
+
+            fn windows_only(&self, _plan: &LaunchExecutionPlan) -> bool {
+                self.asked.fetch_add(1, Ordering::Relaxed);
+                true
+            }
+        }
+
+        let service = |reviewed: bool, executor: Arc<WindowsOnlyExecutor>| {
+            LaunchService::new(
+                Arc::new(MemoryInstallationStore {
+                    installation: installation(reviewed, true),
+                }),
+                Arc::new(MemoryPreparationStore {
+                    prepared: Some(prepared()),
+                }),
+                executor,
+                Arc::new(MemoryActivityStore::default()),
+                Arc::new(TestClock::default()),
+            )
+        };
+        let id = InstallationId("installation-1".to_owned());
+
+        let executor = Arc::new(WindowsOnlyExecutor::default());
+        assert!(service(true, executor.clone()).windows_only(&id).unwrap());
+        assert_eq!(executor.asked.load(Ordering::Relaxed), 1);
+
+        let executor = Arc::new(WindowsOnlyExecutor::default());
+        assert!(!service(false, executor.clone()).windows_only(&id).unwrap());
+        assert_eq!(executor.asked.load(Ordering::Relaxed), 0);
+
+        assert!(matches!(
+            service(true, executor).windows_only(&InstallationId("other".to_owned())),
+            Err(LaunchError::NotFound(_))
+        ));
+
+        let cannot_tell = LaunchService::new(
+            Arc::new(MemoryInstallationStore {
+                installation: installation(true, true),
+            }),
+            Arc::new(MemoryPreparationStore {
+                prepared: Some(prepared()),
+            }),
+            Arc::new(RecordingExecutor {
+                plans: Mutex::new(vec![]),
+                failure: None,
+                behavior: ProcessBehavior::LongRunning,
+            }),
+            Arc::new(MemoryActivityStore::default()),
+            Arc::new(TestClock::default()),
+        );
+        assert!(!cannot_tell.windows_only(&id).unwrap());
+    }
+
+    #[test]
     fn starts_the_unpacked_program_in_place_of_the_executable_it_came_from() {
         let unpacked = |in_place_of: &str| UnpackedProgram {
             in_place_of: RelativePath::parse(in_place_of).unwrap(),
@@ -1495,6 +2148,105 @@ mod tests {
         assert_eq!(plan.expected_sha256.as_deref(), Some("abc123"));
     }
 
+    /// Answers each start's look at the fix in turn, the last answer for
+    /// every later look.
+    struct SequencedFixes(Mutex<Vec<FixAtStart>>);
+
+    impl StartFixes for SequencedFixes {
+        fn fix_at_start(
+            &self,
+            _installation_id: &InstallationId,
+        ) -> Result<FixAtStart, LaunchError> {
+            let mut answers = self.0.lock().expect("answers");
+            Ok(if answers.len() > 1 {
+                answers.remove(0)
+            } else {
+                answers[0].clone()
+            })
+        }
+    }
+
+    fn fixed_service(
+        answers: Vec<FixAtStart>,
+        executor: Arc<RecordingExecutor>,
+        activities: Arc<MemoryActivityStore>,
+    ) -> LaunchService {
+        LaunchService::new(
+            Arc::new(MemoryInstallationStore {
+                installation: installation(true, true),
+            }),
+            Arc::new(MemoryPreparationStore {
+                prepared: Some(prepared()),
+            }),
+            executor,
+            activities,
+            Arc::new(TestClock::default()),
+        )
+        .with_fixes(Arc::new(SequencedFixes(Mutex::new(answers))))
+    }
+
+    fn recording_executor() -> Arc<RecordingExecutor> {
+        Arc::new(RecordingExecutor {
+            plans: Mutex::new(vec![]),
+            failure: None,
+            behavior: ProcessBehavior::LongRunning,
+        })
+    }
+
+    #[test]
+    fn a_start_program_a_fix_replaced_is_checked_against_the_hash_the_fix_wrote() {
+        for (fix, expected) in [
+            (
+                FixAtStart::Applied {
+                    written: vec![(path("game/Game.exe"), "f1x".to_owned())],
+                },
+                "f1x",
+            ),
+            (FixAtStart::None, "abc123"),
+        ] {
+            let executor = recording_executor();
+            let service = fixed_service(
+                vec![fix],
+                executor.clone(),
+                Arc::new(MemoryActivityStore::default()),
+            );
+            let running = service.launch(request()).expect("running activity");
+            service.stop(&running.id).expect("stop");
+            let plans = executor.plans.lock().expect("plans");
+            assert_eq!(plans[0].expected_sha256.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn nothing_starts_while_a_fix_changes_nor_when_one_begins_after_the_check() {
+        for answers in [
+            vec![FixAtStart::Changing],
+            vec![FixAtStart::None, FixAtStart::Changing],
+            vec![
+                FixAtStart::None,
+                FixAtStart::Applied {
+                    written: vec![(path("game/Game.exe"), "f1x".to_owned())],
+                },
+            ],
+        ] {
+            let executor = recording_executor();
+            let activities = Arc::new(MemoryActivityStore::default());
+            let service = fixed_service(answers.clone(), executor.clone(), activities.clone());
+
+            let error = service.launch(request()).expect_err("refused");
+
+            assert!(matches!(error, LaunchError::FixChanging), "{answers:?}");
+            assert!(executor.plans.lock().expect("plans").is_empty());
+            let saved = activities.activities.lock().expect("activities");
+            assert_eq!(
+                saved.last().map(|activity| activity.status),
+                Some(LaunchActivityStatus::Failed),
+                "{answers:?}"
+            );
+            assert!(!service.is_running());
+        }
+    }
+
     struct ChosenOptions;
 
     impl LaunchOptionStore for ChosenOptions {
@@ -1511,6 +2263,7 @@ mod tests {
                 picture_filter: Some(PictureFilter::Smooth),
                 performance_overlay: true,
                 cursor_hide_delay: Some(3000),
+                hover_bar: false,
             })
         }
 
@@ -1565,6 +2318,19 @@ mod tests {
         assert!(!plans[0].performance_overlay && plans[1].performance_overlay);
         assert_eq!(plans[0].cursor_hide_delay, None);
         assert_eq!(plans[1].cursor_hide_delay, Some(3000));
+        assert!(plans[0].hover_bar && !plans[1].hover_bar);
+        assert_eq!(plans[0].screenshot_name.as_deref(), Some("RJ00000001"));
+    }
+
+    #[test]
+    fn screenshots_are_named_after_the_players_title_then_the_work_code() {
+        let mut work = installation(true, true);
+        assert_eq!(screenshot_name(&work).as_deref(), Some("RJ00000001"));
+        work.overrides.custom_title = Some("  My title ".to_owned());
+        assert_eq!(screenshot_name(&work).as_deref(), Some("My title"));
+        work.overrides.custom_title = Some(" ".to_owned());
+        work.overrides.catalog_identity = Some(ManualCatalogIdentity::Unidentified);
+        assert_eq!(screenshot_name(&work), None);
     }
 
     #[test]
@@ -1756,6 +2522,36 @@ mod tests {
     }
 
     #[test]
+    fn what_is_running_is_listed_and_stopped_until_it_has_ended() {
+        let activities = Arc::new(MemoryActivityStore::default());
+        let service = lifecycle_service(ProcessBehavior::LongRunning, activities.clone());
+        let started = service.launch(request()).expect("launch");
+
+        let running = service.running().expect("running");
+        assert_eq!(
+            running
+                .iter()
+                .map(|activity| (&activity.id, &activity.installation_id))
+                .collect::<Vec<_>>(),
+            [(&started.id, &started.installation_id)]
+        );
+
+        service.stop_all(Duration::from_secs(2)).expect("stop all");
+
+        assert!(!service.is_running());
+        assert!(service.running().expect("running").is_empty());
+        let stopped = activities
+            .read_launch_activity(&started.id)
+            .expect("read")
+            .expect("activity");
+        assert_eq!(stopped.status, LaunchActivityStatus::Stopped);
+        assert!(stopped.stop_requested_at.is_some());
+        service
+            .stop_all(Duration::from_secs(2))
+            .expect("nothing left to stop");
+    }
+
+    #[test]
     fn restart_reconciliation_interrupts_unresolved_activity() {
         let activities = Arc::new(MemoryActivityStore::default());
         let unresolved = LaunchActivity {
@@ -1790,6 +2586,362 @@ mod tests {
                 .error
                 .as_deref()
                 .is_some_and(|value| value.contains("restarted"))
+        );
+    }
+
+    #[test]
+    fn the_notice_and_the_backend_agree_on_how_soon_is_too_soon() {
+        let pill = include_str!("../../../../shared/ui/src/features/library/ActiveLaunchPill.tsx");
+        let millis = pill
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("const QUICK_EXIT_MS = "))
+            .and_then(|value| value.strip_suffix(';'))
+            .map(|value| value.replace('_', ""))
+            .and_then(|value| value.parse::<u128>().ok())
+            .expect("the notice's time");
+        assert_eq!(millis, QUICK_EXIT.as_millis());
+    }
+
+    /// One installation whose overrides can change, as the library keeps it.
+    struct SharedInstallationStore(Mutex<Installation>);
+
+    impl InstallationStore for SharedInstallationStore {
+        fn create(&self, _installation: &Installation) -> Result<(), InstallationLibraryError> {
+            unreachable!()
+        }
+
+        fn create_or_refresh(
+            &self,
+            _installation: &Installation,
+        ) -> Result<Installation, InstallationLibraryError> {
+            unreachable!()
+        }
+
+        fn read(
+            &self,
+            installation_id: &InstallationId,
+        ) -> Result<Option<Installation>, InstallationLibraryError> {
+            let installation = self.0.lock().expect("installation");
+            Ok((installation.id == *installation_id).then(|| installation.clone()))
+        }
+
+        fn list(&self) -> Result<Vec<Installation>, InstallationLibraryError> {
+            Ok(vec![self.0.lock().expect("installation").clone()])
+        }
+
+        fn replace_detection(
+            &self,
+            _installation_id: &InstallationId,
+            _detection: &InstallationDetection,
+            _status: InstallationStatus,
+            _updated_at: &str,
+        ) -> Result<(), InstallationLibraryError> {
+            unreachable!()
+        }
+
+        fn replace_overrides(
+            &self,
+            _installation_id: &InstallationId,
+            overrides: &InstallationOverrides,
+            status: InstallationStatus,
+            _updated_at: &str,
+        ) -> Result<(), InstallationLibraryError> {
+            let mut installation = self.0.lock().expect("installation");
+            installation.overrides = overrides.clone();
+            installation.status = status;
+            Ok(())
+        }
+    }
+
+    struct TrialExecutor {
+        plans: Mutex<Vec<LaunchExecutionPlan>>,
+        behavior: ProcessBehavior,
+        marked: Vec<&'static str>,
+        handed_over: bool,
+    }
+
+    impl LaunchExecutor for TrialExecutor {
+        fn execute(
+            &self,
+            plan: &LaunchExecutionPlan,
+        ) -> Result<LaunchExecutionResult, LaunchError> {
+            self.plans.lock().expect("plans").push(plan.clone());
+            Ok(LaunchExecutionResult {
+                adapter: LaunchAdapter::LinuxWine,
+                process: Box::new(FakeProcess::new(self.behavior)),
+            })
+        }
+
+        fn windows_only(&self, plan: &LaunchExecutionPlan) -> bool {
+            self.marked.contains(&plan.relative_target.as_str())
+        }
+
+        fn game_still_running(&self, _plan: &LaunchExecutionPlan) -> bool {
+            self.handed_over
+        }
+    }
+
+    const PROGRAMS: [&str; 5] = [
+        "Game/Game.exe",
+        "Game/Other.exe",
+        "Game/Third.exe",
+        "Game/Tool.exe",
+        "Game/Setup.exe",
+    ];
+
+    struct Bench {
+        service: LaunchService,
+        store: Arc<SharedInstallationStore>,
+        activities: Arc<MemoryActivityStore>,
+        executor: Arc<TrialExecutor>,
+    }
+
+    fn trial(executor: TrialExecutor, lasting: Duration) -> Bench {
+        let (installation, prepared) = crate::start_program::tests::archive(&PROGRAMS);
+        let store = Arc::new(SharedInstallationStore(Mutex::new(installation)));
+        let activities = Arc::new(MemoryActivityStore::default());
+        let executor = Arc::new(executor);
+        let service = LaunchService::with_poll_interval(
+            store.clone(),
+            Arc::new(MemoryPreparationStore {
+                prepared: Some(prepared),
+            }),
+            executor.clone(),
+            activities.clone(),
+            Arc::new(TestClock::default()),
+            Duration::from_millis(1),
+        )
+        .with_start_files(Arc::new(crate::start_program::tests::Files::of(&PROGRAMS)))
+        .remembering_after(lasting);
+        Bench {
+            service,
+            store,
+            activities,
+            executor,
+        }
+    }
+
+    fn trial_executor(behavior: ProcessBehavior) -> TrialExecutor {
+        TrialExecutor {
+            plans: Mutex::new(vec![]),
+            behavior,
+            marked: vec![],
+            handed_over: false,
+        }
+    }
+
+    impl Bench {
+        /// A start of `program` that ended by itself after `ran_ms`.
+        fn ended(&self, number: u32, program: &str, ran_ms: u64) -> LaunchActivityId {
+            let id = LaunchActivityId(format!("launch-ended-{number}"));
+            self.activities
+                .save_launch_activity(&LaunchActivity {
+                    id: id.clone(),
+                    installation_id: InstallationId("installation-1".to_owned()),
+                    action: Some(LaunchActionKind::LaunchExecutable),
+                    target_path: Some(program.to_owned()),
+                    adapter: Some(LaunchAdapter::LinuxWine),
+                    status: LaunchActivityStatus::Exited,
+                    process_id: Some(42),
+                    error: None,
+                    attempted_at: format!("2026-12-11T00:0{number}:00Z"),
+                    started_at: Some(format!("2026-12-11T00:0{number}:00Z")),
+                    ended_at: Some(format!("2026-12-11T00:0{number}:01Z")),
+                    duration_ms: Some(ran_ms),
+                    exit_code: Some(0),
+                    stop_requested_at: None,
+                })
+                .expect("ended start");
+            id
+        }
+
+        fn try_next(&self, number: u32) -> LaunchActivity {
+            self.service
+                .try_next_program(LaunchInstallationRequest {
+                    installation_id: InstallationId("installation-1".to_owned()),
+                    activity_id: LaunchActivityId(format!("launch-tried-{number}")),
+                    attempted_at: format!("2026-12-11T00:0{number}:00Z"),
+                    program: None,
+                })
+                .expect("next program started")
+        }
+
+        fn chosen(&self) -> Option<ManualLaunchSelection> {
+            self.store
+                .0
+                .lock()
+                .expect("installation")
+                .overrides
+                .preferred_action
+                .clone()
+        }
+
+        fn offer(&self, activity: &LaunchActivityId) -> QuickExitOffer {
+            self.service.quick_exit_offer(activity).expect("offer")
+        }
+    }
+
+    #[test]
+    fn a_program_tried_from_the_notice_is_kept_once_it_ran_long_enough_and_undo_puts_back_play() {
+        let trial = trial(
+            trial_executor(ProcessBehavior::LongRunning),
+            Duration::from_millis(20),
+        );
+        let closed = trial.ended(1, "Game/Game.exe", 2_000);
+        assert_eq!(
+            trial.offer(&closed),
+            QuickExitOffer::Next {
+                program: "Other.exe".to_owned()
+            }
+        );
+
+        let tried = trial.try_next(2);
+        assert_eq!(tried.target_path.as_deref(), Some("Game/Other.exe"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while trial.chosen().is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            trial.chosen(),
+            Some(crate::start_program::tests::player("Game/Other.exe"))
+        );
+        trial.service.stop(&tried.id).expect("stop");
+
+        assert!(
+            trial
+                .service
+                .undo_remembered_start(&InstallationId("installation-1".to_owned()))
+                .expect("undo")
+        );
+        assert_eq!(trial.chosen(), None);
+        assert!(
+            !trial
+                .service
+                .undo_remembered_start(&InstallationId("installation-1".to_owned()))
+                .expect("nothing more to undo")
+        );
+    }
+
+    #[test]
+    fn a_program_tried_that_closes_at_once_is_not_kept_and_the_next_one_is_offered() {
+        let trial = trial(
+            trial_executor(ProcessBehavior::ExitAfter {
+                polls: 3,
+                exit_code: 0,
+            }),
+            Duration::from_secs(10),
+        );
+        trial.ended(1, "Game/Game.exe", 2_000);
+        let tried = trial.try_next(2);
+        let ended = wait_for_status(&trial.activities, &tried.id, LaunchActivityStatus::Exited);
+        assert_eq!(trial.chosen(), None);
+        assert_eq!(
+            trial.offer(&ended.id),
+            QuickExitOffer::Next {
+                program: "Third.exe".to_owned()
+            }
+        );
+
+        let last = trial.ended(3, "Game/Third.exe", 1_000);
+        assert_eq!(trial.offer(&last), QuickExitOffer::ChooseProgram);
+        assert!(matches!(
+            trial.service.try_next_program(LaunchInstallationRequest {
+                installation_id: InstallationId("installation-1".to_owned()),
+                activity_id: LaunchActivityId("launch-tried-4".to_owned()),
+                attempted_at: "2026-12-11T00:04:00Z".to_owned(),
+                program: None,
+            }),
+            Err(LaunchError::NoOtherProgram)
+        ));
+        let plans = trial.executor.plans.lock().expect("plans");
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].relative_target.as_str(), "Game/Other.exe");
+        assert_eq!(plans[0].expected_sha256, None);
+    }
+
+    #[test]
+    fn a_game_that_ran_long_enough_since_has_every_program_to_offer_again() {
+        let trial = trial(
+            trial_executor(ProcessBehavior::LongRunning),
+            Duration::from_secs(10),
+        );
+        trial.ended(1, "Game/Other.exe", 1_000);
+        trial.ended(2, "Game/Game.exe", 60_000);
+        let closed = trial.ended(3, "Game/Game.exe", 1_000);
+        assert_eq!(
+            trial.offer(&closed),
+            QuickExitOffer::Next {
+                program: "Other.exe".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn nothing_else_is_offered_for_a_program_with_the_activation_layer_or_one_that_handed_over() {
+        let mut marked = trial_executor(ProcessBehavior::LongRunning);
+        marked.marked = vec!["Game/Game.exe"];
+        let trial_marked = trial(marked, Duration::from_secs(10));
+        let closed = trial_marked.ended(1, "Game/Game.exe", 2_000);
+        assert_eq!(trial_marked.offer(&closed), QuickExitOffer::TryAgain);
+
+        let mut handed = trial_executor(ProcessBehavior::LongRunning);
+        handed.handed_over = true;
+        let trial_handed = trial(handed, Duration::from_secs(10));
+        let closed = trial_handed.ended(1, "Game/Game.exe", 2_000);
+        assert_eq!(trial_handed.offer(&closed), QuickExitOffer::HandedOver);
+    }
+
+    #[test]
+    fn edit_details_lists_an_archives_programs_with_plays_own_pick() {
+        let trial = trial(
+            trial_executor(ProcessBehavior::LongRunning),
+            Duration::from_secs(10),
+        );
+        let id = InstallationId("installation-1".to_owned());
+        let choice = trial.service.start_programs(&id).expect("programs");
+        assert_eq!(
+            choice
+                .programs
+                .iter()
+                .map(|program| (program.label.as_str(), program.recommended))
+                .collect::<Vec<_>>(),
+            [
+                ("Game.exe", true),
+                ("Other.exe", false),
+                ("Third.exe", false),
+                ("Tool.exe", false),
+            ]
+        );
+        assert_eq!(choice.current, Some(path("Game/Game.exe")));
+        assert!(!choice.chosen_by_player);
+
+        trial
+            .store
+            .0
+            .lock()
+            .expect("installation")
+            .overrides
+            .preferred_action = Some(crate::start_program::tests::player("Game/Third.exe"));
+        let choice = trial.service.start_programs(&id).expect("programs");
+        assert_eq!(choice.current, Some(path("Game/Third.exe")));
+        assert!(choice.chosen_by_player);
+        assert!(choice.programs[0].recommended);
+
+        let running = trial
+            .service
+            .launch(LaunchInstallationRequest {
+                installation_id: id,
+                activity_id: LaunchActivityId("launch-chosen".to_owned()),
+                attempted_at: "2026-12-11T00:01:00Z".to_owned(),
+                program: None,
+            })
+            .expect("start");
+        trial.service.stop(&running.id).expect("stop");
+        let plans = trial.executor.plans.lock().expect("plans");
+        assert_eq!(plans[0].relative_target.as_str(), "Game/Third.exe");
+        assert_eq!(
+            plans[0].expected_sha256.as_deref(),
+            Some("sha-Game/Third.exe")
         );
     }
 }

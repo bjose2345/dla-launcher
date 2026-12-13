@@ -2,6 +2,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import { AnchoredPopover } from "../../app/AnchoredPopover";
+import { markCoverSource } from "../../app/coverTransition";
 import {
   catalogGridPageSize,
   catalogLinePreviewSize,
@@ -11,7 +12,7 @@ import {
 } from "./catalogPagination";
 import { localizedName } from "./localizedNames";
 import {
-  catalogActivityKind,
+  catalogActivityFlag,
   catalogUpdateLabel,
   dateMarker,
   groupWorksByTimeline,
@@ -344,8 +345,8 @@ const timelineOptions: Array<{
 }> = [
   { value: "activity", menuLabel: "catalog.dateActivity" },
   { value: "added", menuLabel: "catalog.dateAdded" },
-  { value: "release", menuLabel: "catalog.dateReleased" },
   { value: "updated", menuLabel: "catalog.dateUpdated" },
+  { value: "release", menuLabel: "catalog.dateReleased" },
 ];
 
 function TimelineSelector({
@@ -519,21 +520,21 @@ export function CatalogGridDays({
   works,
   dayCounts,
   englishLabels,
-  showActivity = false,
+  flagTimeline = null,
   onOpenWork,
 }: {
   groups: CatalogDateGroup[] | null;
   works: CatalogWork[];
   dayCounts: Map<string, number>;
   englishLabels: boolean;
-  showActivity?: boolean;
+  flagTimeline?: CatalogTimeline | null;
   onOpenWork?: (code: string) => void | Promise<void>;
 }) {
   const cards = (list: CatalogWork[]) => list.map((work, index) => (
     <CatalogWorkCard
       work={work}
       englishLabels={englishLabels}
-      showActivity={showActivity}
+      flagTimeline={flagTimeline}
       onOpenWork={onOpenWork}
       animationIndex={index}
       key={work.code}
@@ -561,7 +562,7 @@ export function CatalogLineDay({
   count,
   works,
   englishLabels,
-  showActivity = false,
+  flagTimeline = null,
   onOpenWork,
   onShowAll,
   dataIndex,
@@ -573,7 +574,7 @@ export function CatalogLineDay({
   count: number;
   works: CatalogWork[];
   englishLabels: boolean;
-  showActivity?: boolean;
+  flagTimeline?: CatalogTimeline | null;
   onOpenWork?: (code: string) => void | Promise<void>;
   onShowAll?: () => void;
   dataIndex: number;
@@ -600,7 +601,7 @@ export function CatalogLineDay({
             work={work}
             englishLabels={englishLabels}
             lead={index === 0 && count >= 3}
-            showActivity={showActivity}
+            flagTimeline={flagTimeline}
             onOpenWork={onOpenWork}
             animationIndex={index}
             key={work.code}
@@ -640,21 +641,21 @@ export const CatalogWorkCard = memo(function CatalogWorkCard({
   work,
   englishLabels,
   lead = false,
-  showActivity = false,
+  flagTimeline = null,
   animationIndex,
   onOpenWork,
 }: {
   work: CatalogWork;
   englishLabels: boolean;
   lead?: boolean;
-  /** On the Added + Updated timeline: flag which event put the card here. */
-  showActivity?: boolean;
+  /** The timeline whose event the card flags: Added + Updated, Added or Updated. */
+  flagTimeline?: CatalogTimeline | null;
   animationIndex: number;
   onOpenWork?: (code: string) => void | Promise<void>;
 }) {
   const { locale, t } = usePresentation();
   const circle = work.circles[0];
-  const activity = showActivity ? catalogActivityKind(work) : null;
+  const activity = flagTimeline ? catalogActivityFlag(work, flagTimeline) : null;
   // An update also says which one: the publisher's version and date, which
   // can be much older than the day the archive picked it up.
   const updateLabel = activity === "updated" && work.latestUpdate
@@ -697,7 +698,10 @@ export const CatalogWorkCard = memo(function CatalogWorkCard({
       type="button"
       data-grab-scroll-ignore
       aria-label={t("catalog.openDetails", { title: work.title })}
-      onClick={() => void onOpenWork(work.code)}
+      onClick={(event) => {
+        markCoverSource(event.currentTarget.querySelector<HTMLElement>(".work-card-image"));
+        void onOpenWork(work.code);
+      }}
       style={style}
     >
       {content}

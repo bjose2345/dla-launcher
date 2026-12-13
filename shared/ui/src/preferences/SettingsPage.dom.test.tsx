@@ -11,6 +11,7 @@ import {
   parseSettingsTab,
   type SettingsTab,
 } from "./settingsRoute";
+import type { ScannerRootPreferenceGateway } from "../features/scanner/types";
 import { SettingsPage, type FileNameGateway, type WorkPreferenceGateway } from "./SettingsPage";
 import type { WindowGateway, WindowMetrics } from "./windowSizing";
 import type { CoverCacheGateway, CoverCacheSummary } from "./coverCache";
@@ -47,6 +48,52 @@ describe("SettingsPage", () => {
     expect(document.body.textContent).not.toContain("🇺🇸");
     const masks = [...document.querySelectorAll("svg.locale-flag mask")].map((mask) => mask.id);
     expect(new Set(masks).size).toBe(masks.length);
+  });
+
+  it("turns the question before closing off, where the launcher asks one", async () => {
+    renderSettings({ closeQuestion: true });
+
+    const ask = await screen.findByRole("switch", { name: /Ask before closing/ });
+    expect(ask.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(ask);
+
+    expect(ask.getAttribute("aria-checked")).toBe("false");
+    await waitFor(() => (
+      expect(JSON.parse(window.localStorage.getItem("dla-launcher:presentation:v1") ?? "{}").confirmClose).toBe(false)
+    ));
+    window.localStorage.clear();
+  });
+
+  it("turns looking for new works off in the default works folder, where the launcher looks by itself", async () => {
+    renderSettings({ scannerRootGateway: scannerRootGateway(), lookForNewWorks: true });
+
+    const look = await screen.findByRole("switch", { name: /Look for new works automatically/ });
+    expect(look.closest("section")?.querySelector("h2")?.textContent).toBe("Default works folder");
+    expect(look.getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText(
+      "Looks in this folder when the launcher starts and while the Scanner is open. Nothing is added until you click.",
+    )).toBeTruthy();
+    fireEvent.click(look);
+
+    expect(look.getAttribute("aria-checked")).toBe("false");
+    await waitFor(() => (
+      expect(JSON.parse(window.localStorage.getItem("dla-launcher:presentation:v1") ?? "{}").lookForNewWorks).toBe(false)
+    ));
+    window.localStorage.clear();
+  });
+
+  it("has no switch for looking where the launcher never looks by itself", async () => {
+    renderSettings({ scannerRootGateway: scannerRootGateway() });
+
+    await screen.findByText("Default works folder");
+    expect(screen.queryByRole("switch", { name: /Look for new works/ })).toBeNull();
+  });
+
+  it("has no setting for the question where closing never asks", async () => {
+    renderSettings();
+
+    await screen.findByRole("button", { name: /English/ });
+    expect(screen.queryByRole("switch", { name: /Ask before closing/ })).toBeNull();
   });
 
   it("reports the tab change instead of holding it locally", async () => {
@@ -262,6 +309,9 @@ function renderSettings(props: {
   coverCacheGateway?: CoverCacheGateway;
   workPreferenceGateway?: WorkPreferenceGateway;
   fileNameGateway?: FileNameGateway;
+  closeQuestion?: boolean;
+  scannerRootGateway?: ScannerRootPreferenceGateway;
+  lookForNewWorks?: boolean;
   onOpenWork?: (code: string) => void | Promise<void>;
 } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
@@ -276,6 +326,9 @@ function renderSettings(props: {
             coverCacheGateway={props.coverCacheGateway}
             workPreferenceGateway={props.workPreferenceGateway}
             fileNameGateway={props.fileNameGateway}
+            closeQuestion={props.closeQuestion}
+            scannerRootGateway={props.scannerRootGateway}
+            lookForNewWorks={props.lookForNewWorks}
             onOpenWork={props.onOpenWork}
           />
         </KeyBindingsProvider>
@@ -299,6 +352,22 @@ function coverCacheGateway(): CoverCacheGateway {
       summary = { ...summary, retention, capacity };
       return summary;
     }),
+  };
+}
+
+function scannerRootGateway(): ScannerRootPreferenceGateway {
+  const preference = {
+    platform: "linux",
+    displayPath: "/home/developer/My Works",
+    source: "platform_default" as const,
+    available: true,
+    canPrepare: true,
+  };
+  return {
+    readRootPreference: vi.fn().mockResolvedValue(preference),
+    selectPreferredRoot: vi.fn().mockResolvedValue(null),
+    resetPreferredRoot: vi.fn().mockResolvedValue(preference),
+    preparePreferredRoot: vi.fn(),
   };
 }
 

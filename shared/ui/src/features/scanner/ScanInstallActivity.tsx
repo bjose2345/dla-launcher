@@ -11,6 +11,7 @@ import { catalogKeys } from "../catalog/catalogQueryKeys";
 import { workTitle } from "../catalog/localizedNames";
 import {
   packagePreparationPercent,
+  unpackingSetupText,
   usePackagePreparationProgress,
   type PackagePreparationProgressGateway,
 } from "../library/usePackagePreparationProgress";
@@ -27,12 +28,15 @@ export function ScanInstallActivity({
   gateway,
   progressGateway,
   catalogGateway,
+  scannerOnScreen = false,
   onOpenScanner,
   onShowInLibrary,
 }: {
   gateway: ScanInstallGateway;
   progressGateway: PackagePreparationProgressGateway;
   catalogGateway: Pick<CatalogDetailGateway, "readWorks">;
+  /** The Scanner page shows the install itself, so the sidebar entry steps aside. */
+  scannerOnScreen?: boolean;
   onOpenScanner: () => void;
   onShowInLibrary: (installationId: string) => void;
 }) {
@@ -82,12 +86,13 @@ export function ScanInstallActivity({
           title={title(running)}
           label={t("scanner.activity.label", { title: title(running) })}
           percent={percent}
+          hidden={scannerOnScreen}
           onOpen={onOpenScanner}
         >
           <span>
-            {percent === null
+            {unpackingSetupText(t, current, percent) ?? (percent === null
               ? t("scanner.status.installing")
-              : t("scanner.status.installingPercent", { percent })}
+              : t("scanner.status.installingPercent", { percent }))}
           </span>
           {waiting > 0 ? <span>{t("scanner.activity.waiting", { count: waiting.toLocaleString(locale) })}</span> : null}
         </SidebarActivity>

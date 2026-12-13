@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { CatalogWork } from "./types";
 import {
+  catalogActivityFlag,
   catalogActivityKind,
   catalogUpdateLabel,
   dateMarker,
@@ -112,6 +113,11 @@ describe("Added + Updated timeline", () => {
     expect(catalogActivityKind(updated)).toBe("updated");
     expect(catalogActivityKind(added)).toBe("added");
     expect(catalogActivityKind(sameDay)).toBe("added");
+    // On its own timeline a card flags that timeline's event.
+    expect(catalogActivityFlag(sameDay, "activity")).toBe("added");
+    expect(catalogActivityFlag(updated, "added")).toBe("added");
+    expect(catalogActivityFlag(updated, "updated")).toBe("updated");
+    expect(catalogActivityFlag(updated, "release")).toBeNull();
   });
 
   it("labels an update with its version and a short date, adding the year only for older ones", () => {

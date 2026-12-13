@@ -13,6 +13,10 @@ pub const CHEAT_SHEET_FORMAT: u32 = 1;
 
 // A sheet names game variables by number; a range this wide is a mistake.
 const MAX_VARIABLES: u32 = 2_000;
+// The most variables an RPG Maker editor lets a game have.
+const LAST_VARIABLE: u32 = 5_000;
+// More points than any game's skills cost would be a mistake in a sheet.
+const MOST_SKILL_POINTS: u32 = 9_999;
 
 /// The cheats the launcher has for one work, tried on the versions named.
 /// A sheet is data only: what each cheat does is one of the effects the
@@ -60,6 +64,22 @@ pub enum CheatEffect {
         below: i64,
         value: i64,
     },
+    /// Keeps the party's MP (SP in RPG Maker XP) at its maximum.
+    MpFull,
+    /// Keeps the party's TP at its maximum. RPG Maker XP and VX have no TP.
+    TpFull,
+    /// Keeps the game variable `id` from going under `value`, in battle
+    /// too: a count the game takes from (uses left of a command).
+    VariableFloor {
+        id: u32,
+        value: i64,
+    },
+    /// Gives each member `value` more of the points skills are learned
+    /// with, in a game that counts them with a script the launcher's own
+    /// script knows (kure's skill point script for RPG Maker VX Ace).
+    SkillPoints {
+        value: u32,
+    },
 }
 
 impl CheatEffect {
@@ -67,8 +87,38 @@ impl CheatEffect {
     /// remembers those in the save and puts them back when the cheat goes
     /// off; the others last only while they are on.
     pub fn changes_save(&self) -> bool {
-        !matches!(self, Self::NoDamage | Self::NoEncounters)
+        matches!(
+            self,
+            Self::MoneyMax | Self::LevelMax | Self::Variables { .. } | Self::VariableFloor { .. }
+        )
     }
+
+    /// Whether the effect is one of the four offered for a game without a
+    /// sheet. The others come only with a work's own sheet.
+    pub fn is_standard(&self) -> bool {
+        matches!(
+            self,
+            Self::MoneyMax | Self::LevelMax | Self::NoDamage | Self::NoEncounters
+        )
+    }
+}
+
+/// The cheats offered for a game the launcher has no sheet for. Nobody
+/// tried them on that game.
+pub fn standard_cheats() -> Vec<Cheat> {
+    [
+        ("max_money", CheatEffect::MoneyMax),
+        ("max_level", CheatEffect::LevelMax),
+        ("no_damage", CheatEffect::NoDamage),
+        ("no_encounters", CheatEffect::NoEncounters),
+    ]
+    .into_iter()
+    .map(|(id, effect)| Cheat {
+        id: id.to_owned(),
+        name: BTreeMap::new(),
+        effect,
+    })
+    .collect()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -81,6 +131,7 @@ pub enum CheatSheetProblem {
     Id(String),
     Name(String),
     Variables(String),
+    SkillPoints(String),
 }
 
 impl std::fmt::Display for CheatSheetProblem {
@@ -97,6 +148,10 @@ impl std::fmt::Display for CheatSheetProblem {
                 "the name of cheat {id:?} needs English and no empty text"
             ),
             Self::Variables(id) => write!(formatter, "the variables of cheat {id:?} make no sense"),
+            Self::SkillPoints(id) => write!(
+                formatter,
+                "the skill points of cheat {id:?} are none or too many"
+            ),
         }
     }
 }
@@ -155,12 +210,18 @@ impl CheatSheet {
                     return Err(CheatSheetProblem::Variables(cheat.id.clone()));
                 }
             }
+            if let CheatEffect::VariableFloor { id, .. } = cheat.effect
+                && !(1..=LAST_VARIABLE).contains(&id)
+            {
+                return Err(CheatSheetProblem::Variables(cheat.id.clone()));
+            }
+            if let CheatEffect::SkillPoints { value } = cheat.effect
+                && !(1..=MOST_SKILL_POINTS).contains(&value)
+            {
+                return Err(CheatSheetProblem::SkillPoints(cheat.id.clone()));
+            }
         }
         Ok(())
-    }
-
-    pub fn cheat(&self, id: &str) -> Option<&Cheat> {
-        self.cheats.iter().find(|cheat| cheat.id == id)
     }
 }
 
@@ -197,7 +258,11 @@ mod tests {
                 {"id":"max_level","effect":{"type":"level_max"}},
                 {"id":"no_damage","effect":{"type":"no_damage"}},
                 {"id":"no_encounters","effect":{"type":"no_encounters"}},
-                {"id":"gallery","effect":{"type":"variables","from":501,"to":564,"below":1,"value":2}}]"#,
+                {"id":"gallery","effect":{"type":"variables","from":501,"to":564,"below":1,"value":2}},
+                {"id":"full_mp","effect":{"type":"mp_full"}},
+                {"id":"full_tp","effect":{"type":"tp_full"}},
+                {"id":"guard","effect":{"type":"variable_floor","id":67,"value":99}},
+                {"id":"points","effect":{"type":"skill_points","value":999}}]"#,
         )
         .unwrap();
 
@@ -208,10 +273,41 @@ mod tests {
                 .iter()
                 .map(|cheat| cheat.effect.changes_save())
                 .collect::<Vec<_>>(),
-            [true, true, false, false, true]
+            [true, true, false, false, true, false, false, true, false]
         );
-        assert!(sheet.cheat("gallery").is_some());
-        assert!(sheet.cheat("other").is_none());
+    }
+
+    #[test]
+    fn the_standard_cheats_name_nothing_of_one_work() {
+        let standard = standard_cheats();
+        assert_eq!(
+            standard
+                .iter()
+                .map(|cheat| cheat.id.as_str())
+                .collect::<Vec<_>>(),
+            ["max_money", "max_level", "no_damage", "no_encounters"]
+        );
+        assert!(standard.iter().all(|cheat| cheat.effect.is_standard()));
+        let gallery = CheatEffect::Variables {
+            from: 501,
+            to: 564,
+            below: 1,
+            value: 2,
+        };
+        assert!(!gallery.is_standard());
+        assert!(!CheatEffect::MpFull.is_standard());
+        assert!(!CheatEffect::TpFull.is_standard());
+        assert!(!CheatEffect::VariableFloor { id: 67, value: 99 }.is_standard());
+        assert!(!CheatEffect::SkillPoints { value: 999 }.is_standard());
+        let as_sheet = CheatSheet {
+            format: CHEAT_SHEET_FORMAT,
+            work: "RJ000001".to_owned(),
+            revision: 1,
+            engines: Vec::new(),
+            tested: Vec::new(),
+            cheats: standard,
+        };
+        assert_eq!(as_sheet.validate(), Ok(()));
     }
 
     #[test]
@@ -268,10 +364,20 @@ mod tests {
             r#"{"type":"variables","from":9,"to":5,"below":1,"value":2}"#,
             r#"{"type":"variables","from":1,"to":9000,"below":1,"value":2}"#,
             r#"{"type":"variables","from":1,"to":5,"below":3,"value":2}"#,
+            r#"{"type":"variable_floor","id":0,"value":99}"#,
+            r#"{"type":"variable_floor","id":5001,"value":99}"#,
         ] {
             assert_eq!(
                 problem(&format!(r#"[{{"id":"v","effect":{variables}}}]"#)),
                 CheatSheetProblem::Variables("v".to_owned())
+            );
+        }
+        for points in [0, 10_000] {
+            assert_eq!(
+                problem(&format!(
+                    r#"[{{"id":"p","effect":{{"type":"skill_points","value":{points}}}}}]"#
+                )),
+                CheatSheetProblem::SkillPoints("p".to_owned())
             );
         }
         let plain = || sheet(r#"[{"id":"a","effect":{"type":"money_max"}}]"#).unwrap();

@@ -12,7 +12,7 @@ import {
   RefreshCw,
   Square,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { AnimatedDots } from "../../app/AnimatedDots";
 import { ProgressBar, timeLeftText } from "../../app/ProgressBar";
@@ -36,6 +36,7 @@ import type {
   TranslationSettings,
 } from "./types";
 import { Switch } from "../../app/Switch";
+import { requestFailedText } from "../../app/requestFailed";
 
 export const gameTranslationKey = (installationId: string) =>
   ["translation", "game", installationId] as const;
@@ -80,6 +81,7 @@ export function GameTranslationTab({
   playing = null,
   onStop,
   stopping = false,
+  playNotice,
 }: {
   installationId: string;
   gateway: TranslationGateway;
@@ -93,6 +95,8 @@ export function GameTranslationTab({
   playing?: "starting" | "running" | null;
   onStop?: () => void;
   stopping?: boolean;
+  /** Said by Play, such as that this system cannot start the game. */
+  playNotice?: ReactNode;
 }) {
   const { locale, t } = usePresentation();
   const queryClient = useQueryClient();
@@ -171,7 +175,7 @@ export function GameTranslationTab({
     <div className="library-manage-stack">
       {error ? (
         <div className="app-callout" role="alert">
-          <AlertTriangle aria-hidden="true" />{t("common.requestFailed", { error: String(error) })}
+          <AlertTriangle aria-hidden="true" />{requestFailedText(t, error)}
         </div>
       ) : null}
       {view.isPending ? (
@@ -279,6 +283,7 @@ export function GameTranslationTab({
               playing={playing}
               onStop={onStop}
               stopping={stopping}
+              playNotice={playNotice}
               onOpenSettings={onOpenSettings}
             />
           ) : null}
@@ -437,6 +442,7 @@ function PreparationCard({
   playing,
   onStop,
   stopping,
+  playNotice,
   onOpenSettings,
 }: {
   preparation: PreparationView;
@@ -450,6 +456,7 @@ function PreparationCard({
   playing: "starting" | "running" | null;
   onStop?: () => void;
   stopping: boolean;
+  playNotice?: ReactNode;
   onOpenSettings?: () => void;
 }) {
   const { locale, t } = usePresentation();
@@ -511,6 +518,7 @@ function PreparationCard({
               {t("translation.play")}
             </button>
           ) : null}
+          {onPlay ? playNotice : null}
         </div>
         {confirmAgain ? (
           <div

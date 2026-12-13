@@ -125,6 +125,32 @@ pub fn install_open_url_listener(app: &tauri::App) {
     }
 }
 
+/// The deep-link plugin names the user's handler entry after the program, and
+/// the program was `dla-launcher-chromium` or `dla-launcher-tauri` until
+/// 0.1.0-alpha.7. An entry of an old name would stay behind after an update,
+/// pointing at a program the update removed (ADR 0096).
+#[cfg(target_os = "linux")]
+const LEGACY_LINK_HANDLERS: [&str; 2] = [
+    "dla-launcher-chromium-handler.desktop",
+    "dla-launcher-tauri-handler.desktop",
+];
+
+#[cfg(target_os = "linux")]
+pub fn remove_legacy_link_handlers(applications: &std::path::Path) {
+    for name in LEGACY_LINK_HANDLERS {
+        match std::fs::remove_file(applications.join(name)) {
+            Ok(()) => {
+                log::info!(target: "dla::navigation", "event=legacy_link_handler_removed name={name}")
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => log::warn!(
+                target: "dla::navigation",
+                "event=legacy_link_handler_remove_failed name={name} error={error}"
+            ),
+        }
+    }
+}
+
 pub fn signal_runtime_ready(app: &AppHandle) {
     app.state::<ReadOnlyNavigationState>()
         .signal_runtime_ready();
@@ -328,5 +354,39 @@ mod tests {
         assert!(template.contains("Exec={{exec}} %u"));
         assert!(template.contains("MimeType=x-scheme-handler/dla-launcher;"));
         assert!(!template.contains("%U"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_the_handler_entries_of_the_old_program_names_are_removed() {
+        let applications = tempfile::tempdir().expect("applications folder");
+        let kept = [
+            "dla-launcher-handler.desktop",
+            "DLA Launcher.desktop",
+            "other-app-handler.desktop",
+        ];
+        for name in super::LEGACY_LINK_HANDLERS.iter().chain(&kept) {
+            std::fs::write(applications.path().join(name), "[Desktop Entry]\n").expect("entry");
+        }
+
+        super::remove_legacy_link_handlers(applications.path());
+        super::remove_legacy_link_handlers(applications.path());
+
+        for name in super::LEGACY_LINK_HANDLERS {
+            assert!(!applications.path().join(name).exists(), "{name} stayed");
+        }
+        for name in kept {
+            assert!(
+                applications.path().join(name).exists(),
+                "{name} was removed"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_desktop_entry_names_the_window_class_of_the_program() {
+        let template = include_str!("../linux/dla-launcher.desktop.hbs");
+        assert!(template.contains("StartupWMClass=dla-launcher\n"));
     }
 }

@@ -6,7 +6,8 @@ This directory contains the active DLA Launcher product implementation.
 crates/       Rust domain, application, and native adapters
 src-tauri/    Tauri composition root, commands, configuration, and assets
 ui/           Thin frontend gateway and router around shared/ui
-scripts/      Platform verification and Android release tooling
+scripts/      Sidecar builds, platform verification, Android release tooling
+patches/      Changes the bundled Linux gamescope is built with
 tests/        Synthetic native test applications
 ```
 

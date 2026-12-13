@@ -44,7 +44,12 @@
 
 .content-carousel-track[data-dragging="true"] {
   cursor: grabbing;
-  scroll-behavior: auto;
+}
+
+/* Cards do not answer the pointer that drags the rail under it: their hover
+   effects would start and stop on every card it passes. */
+.content-carousel-track[data-dragging="true"] > * {
+  pointer-events: none;
 }
 
 .content-carousel-track > * {

@@ -12,6 +12,7 @@ import {
   libraryLensCounts,
   matchesLibraryLens,
   playTimeParts,
+  featureTitleSize,
 } from "./libraryHome";
 import type { CatalogWork } from "../catalog";
 import type { Installation, LibraryShelves, OwnWorkDetails } from "./types";
@@ -203,5 +204,20 @@ describe("lastPlayedDay", () => {
     expect(lastPlayedDay(new Date(2026, 10, 15, 0, 5).toISOString(), now)).toBe("today");
     expect(lastPlayedDay(new Date(2026, 10, 14, 23, 55).toISOString(), now)).toBe("yesterday");
     expect(lastPlayedDay(new Date(2026, 10, 13, 23, 55).toISOString(), now)).toBeNull();
+  });
+});
+
+describe("featureTitleSize", () => {
+  it("sets a longer title smaller", () => {
+    expect(featureTitleSize("Moonlit garden")).toBe("short");
+    expect(featureTitleSize("The lighthouse keeper and the winter sea")).toBe("medium");
+    expect(featureTitleSize("A".repeat(110))).toBe("long");
+    expect(featureTitleSize("A".repeat(111))).toBe("longest");
+  });
+
+  it("counts a full-width character as two letters", () => {
+    expect(featureTitleSize("月".repeat(14))).toBe("short");
+    expect(featureTitleSize("月".repeat(15))).toBe("medium");
+    expect(featureTitleSize("【" + "月".repeat(54) + "】")).toBe("longest");
   });
 });

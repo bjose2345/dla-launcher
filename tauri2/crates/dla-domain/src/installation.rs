@@ -177,6 +177,21 @@ pub struct LaunchCandidate {
 pub struct ManualLaunchSelection {
     pub action: LaunchActionKind,
     pub target: LaunchTarget,
+    /// Set by the library, never taken from a screen: a player's own choice
+    /// comes before a published correction (ADR 0095).
+    #[serde(default)]
+    pub chosen_by: StartChooser,
+}
+
+/// Who chose what Play starts.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartChooser {
+    /// The launcher's own pick when the work was added. A work added before
+    /// the launcher told the two apart counts as this.
+    #[default]
+    Launcher,
+    Player,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -368,6 +383,7 @@ impl InstallationDetection {
         best.map(|candidate| ManualLaunchSelection {
             action: candidate.action,
             target: candidate.target.clone(),
+            chosen_by: StartChooser::Launcher,
         })
     }
 }
@@ -495,6 +511,12 @@ pub fn review_status(
     let Some(preferred) = &overrides.preferred_action else {
         return detection.suggested_status;
     };
+    // A work unpacked from an archive starts from its install's folder: the
+    // player's choice there is checked when Play starts, not against the
+    // files the archive was found with.
+    if detection.package_inspection.is_some() && preferred.chosen_by == StartChooser::Player {
+        return detection.suggested_status;
+    }
     let LaunchTarget::RelativePath(target) = &preferred.target else {
         return InstallationStatus::Ready;
     };
@@ -579,6 +601,7 @@ mod tests {
             preferred_action: Some(ManualLaunchSelection {
                 action: LaunchActionKind::LaunchExecutable,
                 target: LaunchTarget::RelativePath(preferred_path.clone()),
+                chosen_by: Default::default(),
             }),
             content_items: vec![ContentItemOverride {
                 relative_path: preferred_path,
@@ -639,6 +662,7 @@ mod tests {
             preferred_action: Some(ManualLaunchSelection {
                 action: LaunchActionKind::LaunchExecutable,
                 target: LaunchTarget::RelativePath(game.clone()),
+                chosen_by: Default::default(),
             }),
             content_items: vec![ContentItemOverride {
                 relative_path: game,
@@ -666,6 +690,7 @@ mod tests {
             preferred_action: Some(ManualLaunchSelection {
                 action: LaunchActionKind::LaunchExecutable,
                 target: LaunchTarget::RelativePath(path("GAME.EXE")),
+                chosen_by: Default::default(),
             }),
             ..InstallationOverrides::default()
         };
@@ -678,6 +703,69 @@ mod tests {
             ),
             InstallationStatus::Ready
         );
+    }
+
+    #[test]
+    fn a_work_without_any_identity_stays_in_review_whatever_its_detection_suggests() {
+        let detected = detection(&["Game.exe"]);
+        assert_eq!(detected.suggested_status, InstallationStatus::Ready);
+
+        assert_eq!(
+            review_status(
+                &detected,
+                &InstallationOverrides::default(),
+                InstallationPlatform::Windows
+            ),
+            InstallationStatus::NeedsReview
+        );
+    }
+
+    #[test]
+    fn an_identity_the_user_chose_takes_the_detections_suggestion_without_a_chosen_start() {
+        for identity in [
+            ManualCatalogIdentity::Unidentified,
+            ManualCatalogIdentity::CatalogWork {
+                work_code: "RJ000001".to_owned(),
+            },
+        ] {
+            let overrides = InstallationOverrides {
+                catalog_identity: Some(identity.clone()),
+                reviewed_at: Some("2026-12-08T00:00:00Z".to_owned()),
+                ..InstallationOverrides::default()
+            };
+            for suggested in [InstallationStatus::Ready, InstallationStatus::NeedsReview] {
+                let mut detected = detection(&[]);
+                detected.suggested_status = suggested;
+
+                assert_eq!(
+                    review_status(&detected, &overrides, InstallationPlatform::Windows),
+                    suggested,
+                    "{identity:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_detected_work_without_a_chosen_start_keeps_its_detections_suggestion() {
+        for suggested in [InstallationStatus::Ready, InstallationStatus::NeedsReview] {
+            let mut detected = detection(&["Game.exe"]);
+            detected.catalog_identity = Some(CatalogIdentity {
+                work_code: "RJ000001".to_owned(),
+                confidence: ScanMatchConfidence::Exact,
+                reason_codes: vec!["archive_sha256_match".to_owned()],
+            });
+            detected.suggested_status = suggested;
+
+            assert_eq!(
+                review_status(
+                    &detected,
+                    &InstallationOverrides::default(),
+                    InstallationPlatform::Windows
+                ),
+                suggested
+            );
+        }
     }
 
     #[test]
@@ -746,6 +834,7 @@ mod tests {
             Some(ManualLaunchSelection {
                 action: LaunchActionKind::LaunchExecutable,
                 target: LaunchTarget::RelativePath(path("Game.exe")),
+                chosen_by: Default::default(),
             })
         );
         detected.launch_candidates.clear();

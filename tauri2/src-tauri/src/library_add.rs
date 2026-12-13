@@ -422,14 +422,15 @@ impl LibraryAddController {
             Ok(_) => return JobOutcome::Failed("the scan no longer lists this work".to_owned()),
             Err(error) => return JobOutcome::Failed(error.to_string()),
         };
-        let (installation_id, identity, name, work_code) = match added {
+        let (installation_id, root_id, identity, name, work_code) = match added {
             AddedScanFinding::NeedsInstall {
                 installation_id,
+                root_id,
                 identity,
                 name,
                 work_code,
                 ..
-            } => (installation_id, identity, name, work_code),
+            } => (installation_id, root_id, identity, name, work_code),
             AddedScanFinding::Added {
                 installation_id, ..
             }
@@ -464,14 +465,15 @@ impl LibraryAddController {
         self.installs.queue(
             ScanInstall {
                 installation_id: installation_id.clone(),
+                root_id: Some(root_id),
                 key: job.item.key.clone(),
                 name,
                 work_code,
                 status: ScanInstallStatus::Queued,
                 detail: None,
                 conflict: None,
+                identity,
             },
-            identity,
             archive_retention(delete_archives),
         );
         let mut cancel_sent = false;

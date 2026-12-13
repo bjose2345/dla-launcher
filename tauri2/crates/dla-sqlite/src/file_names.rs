@@ -6,7 +6,7 @@
 use dla_application::maintenance::{InstalledPathStore, LibraryMaintenanceError};
 use dla_domain::{
     installation::{InstallationId, RelativePath},
-    package::{PackageInspection, PackageLaunchCandidate},
+    package::{InnerUnpack, PackageInspection, PackageLaunchCandidate},
 };
 use rusqlite::{OptionalExtension, Transaction, params, types::Type};
 
@@ -15,7 +15,7 @@ use crate::SqliteLibraryStore;
 type Rename<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 /// Columns that hold one path inside a work, and which rows are the work's.
-const PATH_COLUMNS: [(&str, &str, &str); 10] = [
+const PATH_COLUMNS: [(&str, &str, &str); 13] = [
     (
         "library_launch_candidate",
         "target_path",
@@ -64,6 +64,17 @@ const PATH_COLUMNS: [(&str, &str, &str); 10] = [
     (
         "library_game_translation_change",
         "path",
+        "installation_id = ?1",
+    ),
+    (
+        "library_prepared_file",
+        "relative_path",
+        "installation_id = ?1",
+    ),
+    ("library_applied_fix", "base", "installation_id = ?1"),
+    (
+        "library_applied_fix_file",
+        "relative_path",
         "installation_id = ?1",
     ),
 ];
@@ -149,7 +160,8 @@ fn rename_content_items(
     Ok(())
 }
 
-/// The install's folder and start file, and the archive scan they came from.
+/// The install's folder and start file, the installer unpacked in it, and
+/// the archive scan they came from.
 fn rename_package(
     transaction: &Transaction<'_>,
     id: &str,
@@ -157,18 +169,19 @@ fn rename_package(
 ) -> rusqlite::Result<()> {
     let prepared = transaction
         .query_row(
-            "SELECT content_root, preferred_action
+            "SELECT content_root, preferred_action, inner_unpack
              FROM library_prepared_package WHERE installation_id = ?1",
             params![id],
             |row| {
                 Ok((
                     row.get::<_, Option<String>>(0)?,
                     row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
                 ))
             },
         )
         .optional()?;
-    if let Some((content_root, action)) = prepared {
+    if let Some((content_root, action, inner_unpack)) = prepared {
         let content_root = content_root.map(|root| rename(&root).unwrap_or(root));
         let action = action
             .map(|json| {
@@ -177,10 +190,18 @@ fn rename_package(
                 to_json(&action)
             })
             .transpose()?;
+        let inner_unpack = inner_unpack
+            .map(|json| {
+                let mut inner_unpack = from_json::<InnerUnpack>(&json)?;
+                rename_path(&mut inner_unpack.setup.relative_path, rename);
+                to_json(&inner_unpack)
+            })
+            .transpose()?;
         transaction.execute(
-            "UPDATE library_prepared_package SET content_root = ?2, preferred_action = ?3
+            "UPDATE library_prepared_package
+             SET content_root = ?2, preferred_action = ?3, inner_unpack = ?4
              WHERE installation_id = ?1",
-            params![id, content_root, action],
+            params![id, content_root, action, inner_unpack],
         )?;
     }
     let inspection = transaction
@@ -268,17 +289,21 @@ fn to_json<T: serde::Serialize>(value: &T) -> rusqlite::Result<String> {
 #[cfg(test)]
 mod tests {
     use dla_application::{
-        installation::InstallationStore, package_preparation::PackagePreparationStore,
+        fixes::AppliedFixStore,
+        installation::InstallationStore,
+        package_preparation::{PackagePreparationStore, UnpackedFileStore},
     };
     use dla_domain::{
+        fix::{AppliedFix, AppliedFixFile, AppliedFixState, FileHash, FixFileChange, FixLetter},
         installation::{
             ContentItem, InferenceConfidence, Installation, InstallationDetection,
             InstallationOverrides, InstallationPlatform, InstallationStatus, LaunchActionKind,
             LaunchCandidate, LaunchCandidateId, LaunchTarget, MediaType,
         },
         package::{
-            ArchiveRetentionPolicy, PackageSourceSet, PackageSourceSetKind,
-            PreparedPackageInstallation, SourceArtifact, SourceArtifactKind,
+            ArchiveRetentionPolicy, InnerUnpackFile, InnerUnpackSetup, PackageSourceSet,
+            PackageSourceSetKind, PreparedPackageInstallation, SelfExtractorFamily, SourceArtifact,
+            SourceArtifactKind,
         },
         scanner::ScanEntryId,
     };
@@ -334,36 +359,56 @@ mod tests {
         }
         let path = |value: &str| RelativePath::parse(value).expect("path");
         store
-            .save_prepared_package(&PreparedPackageInstallation {
-                installation_id: id.clone(),
-                destination_root: "/library/RJ000001".to_owned(),
-                content_root: Some(path("Old")),
-                preferred_action: Some(PackageLaunchCandidate {
-                    action: LaunchActionKind::LaunchExecutable,
-                    relative_path: path("Old/Game.exe"),
-                    supported_platforms: vec![InstallationPlatform::Windows],
-                    confidence: InferenceConfidence::High,
-                    reason_codes: vec![],
-                    expected_sha256: None,
-                }),
-                source_set: PackageSourceSet {
-                    kind: PackageSourceSetKind::SingleArchive,
-                    volumes: vec![SourceArtifact {
-                        scan_entry_id: ScanEntryId("entry".to_owned()),
-                        kind: SourceArtifactKind::Archive,
-                        relative_path: path("RJ000001.zip"),
-                        size_bytes: None,
-                        sha256: None,
-                    }],
+            .save_installed_package(
+                &PreparedPackageInstallation {
+                    installation_id: id.clone(),
+                    destination_root: "/library/RJ000001".to_owned(),
+                    content_root: Some(path("Old")),
+                    preferred_action: Some(PackageLaunchCandidate {
+                        action: LaunchActionKind::LaunchExecutable,
+                        relative_path: path("Old/Game.exe"),
+                        supported_platforms: vec![InstallationPlatform::Windows],
+                        confidence: InferenceConfidence::High,
+                        reason_codes: vec![],
+                        expected_sha256: None,
+                    }),
+                    source_set: PackageSourceSet {
+                        kind: PackageSourceSetKind::SingleArchive,
+                        volumes: vec![SourceArtifact {
+                            scan_entry_id: ScanEntryId("entry".to_owned()),
+                            kind: SourceArtifactKind::Archive,
+                            relative_path: path("RJ000001.zip"),
+                            size_bytes: None,
+                            sha256: None,
+                        }],
+                    },
+                    archive_retention: ArchiveRetentionPolicy::Keep,
+                    sources_deleted: false,
+                    source_cleanup_error: None,
+                    installed_file_count: 1,
+                    installed_bytes: 1,
+                    prepared_at: "2026-10-30T00:00:00Z".to_owned(),
+                    version: None,
+                    inner_unpack: Some(InnerUnpack {
+                        family: SelfExtractorFamily::LhaSfx,
+                        setup: InnerUnpackSetup {
+                            relative_path: path("Old/Setup.exe"),
+                            size_bytes: 10,
+                            sha256: "c".repeat(64),
+                        },
+                    }),
                 },
-                archive_retention: ArchiveRetentionPolicy::Keep,
-                sources_deleted: false,
-                source_cleanup_error: None,
-                installed_file_count: 1,
-                installed_bytes: 1,
-                prepared_at: "2026-10-30T00:00:00Z".to_owned(),
-                version: None,
-            })
+                &[
+                    InnerUnpackFile {
+                        relative_path: path("Old/Game.exe"),
+                        size_bytes: 1,
+                    },
+                    InnerUnpackFile {
+                        relative_path: path("Readme.txt"),
+                        size_bytes: 2,
+                    },
+                ],
+            )
             .expect("prepared package");
         store
             .with_connection(|connection| {
@@ -387,6 +432,44 @@ mod tests {
                 Ok(())
             })
             .expect("stored paths");
+        for (number, installation_id) in [&id, &other].into_iter().enumerate() {
+            let hash = |digit: &str, bytes| FileHash {
+                sha256: digit.repeat(64),
+                bytes,
+            };
+            store
+                .begin_applied_fix(&AppliedFix {
+                    installation_id: installation_id.clone(),
+                    operation_id: format!("00000000-0000-4000-8000-00000000000{number}"),
+                    work: "RJ000001".to_owned(),
+                    day: "2024-05-01".to_owned(),
+                    letter: FixLetter::parse("D").expect("letter"),
+                    zip_sha256: "a".repeat(64),
+                    base: Some(path("Old")),
+                    state: AppliedFixState::Applying,
+                    started_at: "2026-12-10T00:00:00Z".to_owned(),
+                    applied_at: None,
+                    package_prepared_at: Some("2026-12-10T00:00:00Z".to_owned()),
+                    files: vec![
+                        AppliedFixFile {
+                            path: path("Old/Game.exe"),
+                            change: FixFileChange::Replaced {
+                                slot: 0,
+                                written: hash("b", 2),
+                                original: hash("c", 1),
+                            },
+                        },
+                        AppliedFixFile {
+                            path: path("Old/new.pak"),
+                            change: FixFileChange::Added {
+                                slot: 1,
+                                written: hash("d", 3),
+                            },
+                        },
+                    ],
+                })
+                .expect("applied fix");
+        }
 
         store
             .rename_paths(&id, &|path| {
@@ -402,6 +485,17 @@ mod tests {
         assert_eq!(
             prepared.preferred_action.map(|action| action.relative_path),
             Some(path("作品/Game.exe"))
+        );
+        let inner_unpack = prepared.inner_unpack.expect("unpacked installer");
+        assert_eq!(inner_unpack.setup.relative_path, path("作品/Setup.exe"));
+        assert_eq!(
+            store
+                .read_unpacked_files(&id)
+                .expect("unpacked files")
+                .iter()
+                .map(|file| file.relative_path.as_str())
+                .collect::<Vec<_>>(),
+            ["Readme.txt", "作品/Game.exe"]
         );
         let stored = |installation_id: &InstallationId| {
             store
@@ -453,6 +547,39 @@ mod tests {
                 "Old/Game.exe".to_owned(),
                 "old/game.exe".to_owned(),
                 LaunchTarget::RelativePath(path("Old/Game.exe"))
+            )
+        );
+        // The fix's rows follow, so Play and Undo find its files, and the
+        // fix stays its package's.
+        let fixed = |installation_id: &InstallationId| {
+            let fix = store
+                .read_applied_fix(installation_id)
+                .expect("read")
+                .expect("applied fix");
+            assert_eq!(
+                fix.package_prepared_at.as_deref(),
+                Some("2026-12-10T00:00:00Z")
+            );
+            (
+                fix.base.map(|base| base.as_str().to_owned()),
+                fix.files
+                    .iter()
+                    .map(|file| file.path.as_str().to_owned())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            fixed(&id),
+            (
+                Some("作品".to_owned()),
+                vec!["作品/Game.exe".to_owned(), "作品/new.pak".to_owned()]
+            )
+        );
+        assert_eq!(
+            fixed(&other),
+            (
+                Some("Old".to_owned()),
+                vec!["Old/Game.exe".to_owned(), "Old/new.pak".to_owned()]
             )
         );
     }

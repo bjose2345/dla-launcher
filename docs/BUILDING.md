@@ -32,9 +32,13 @@ cargo install tauri-cli --version 2.12.4 --locked
 The desktop packages bundle two pinned sidecars: `cloudflared`, which carries
 the launcher's downloads from the DLA archive through a private route, and the
 official 7-Zip console tool for RAR and 7z preparation. Both are installed as
-`dla-cloudflared` and `dla-7zip` beside the launcher with their license texts.
-Fetch them once before any desktop build; each download is verified against the
-SHA-256 pinned in the script:
+`dla-cloudflared` and `dla-7zip`: on Windows in the `tools` folder of the
+install folder, with 7-Zip's `7z.dll` beside it; on Linux in `/usr/bin`. The
+launcher looks in `tools`, then beside itself, then on `PATH`. The build
+compiles their license texts into the launcher for the License buttons in
+About: a release build stops when one is missing, a development build only
+leaves that button out. Fetch them once before any desktop build; each download
+is verified against the SHA-256 pinned in the script:
 
 ```bash
 sh tauri2/scripts/fetch-cloudflared.sh
@@ -45,6 +49,24 @@ The scripts run on Linux and place the Linux and Windows binaries in
 `tauri2/src-tauri/binaries/`, which stays out of Git. A Windows build machine
 takes a copy of that folder; `tauri2/scripts/build-windows.ps1` checks the
 checksums again before building.
+
+The Linux packages also bundle the launcher's own build of
+[gamescope](https://github.com/ValveSoftware/gamescope) (BSD-2-Clause) as
+`dla-gamescope` and `dla-gamescopereaper`, and the hover bar `dla-gamebar`
+(from `tauri2/crates/dla-gamebar`). Both Linux builds name them as sidecars,
+so build them once before a Linux build, `cargo test` or `cargo clippy`:
+
+```bash
+sh tauri2/scripts/build-gamescope.sh
+sh tauri2/scripts/build-gamebar.sh
+```
+
+`build-gamescope.sh` needs Docker: it builds the pinned upstream commit with
+the patches in `tauri2/patches/gamescope/` in an Ubuntu 24.04 container capped
+at 6 GB and 4 CPUs (a few minutes), and writes gamescope's license and the
+notices of what it links statically to `tauri2/src-tauri/binaries/gamescope/`.
+`build-gamebar.sh` uses the cargo on `PATH` and refuses a result that needs
+more than libc, libm and libgcc_s or a glibc newer than Ubuntu 24.04's.
 
 Install from DLA also needs the launcher's access token for the downloads
 route, which the project owner issues. Put it in
@@ -141,11 +163,19 @@ prefix lacks, the launcher says so beside Play and, on the player's click,
 downloads it from its maker's site (`cdn.tkool.jp`), accepts it only with the
 expected size and SHA-256, and runs its setup in that prefix.
 
-gamescope and libdecor-0-plugin-1-cairo are optional and Linux only. They give
-the **Display** tab in a game's Edit details, which sets a resolution and refresh
-rate for older games that open in a small window by running them through
-gamescope; that needs a Vulkan-capable GPU. The Linux package recommends both,
-and `mangoapp` for the performance overlay of that tab.
+On Linux, the **Display** tab in a game's Edit details sets a resolution and
+refresh rate for older games that open in a small window by running them
+through gamescope, which needs a Vulkan-capable GPU. The launcher
+uses the gamescope its package bundles (see Bundled sidecars), else a
+`gamescope` on the `PATH`, and shows the tab only when a short headless start
+of that gamescope succeeds. `DLA_GAMESCOPE_BINARY` names another gamescope and
+turns the bundled one off. Only the bundled build draws the Picture looks
+(old TV screen, scanlines, rounded pixel art, drawn art with clearer lines;
+their effect files are compiled into the launcher from
+`tauri2/crates/dla-launch/effects/`) and the hover bar, which takes the place
+of the desktop's title bar on the enlarged window. The package recommends
+libdecor-0-plugin-1-cairo, and `mangoapp` for the performance overlay when the
+hover bar is off.
 
 On Windows the same tab uses [Magpie](https://github.com/Blinue/Magpie)
 (GPL-3.0). It is not part of the build: the launcher downloads the pinned
@@ -217,12 +247,14 @@ cargo tauri dev
 cargo tauri build --ci --bundles deb
 ```
 
-The deb installs the launcher with its CEF files under `/usr/share/DLA
-Launcher/` and a `/usr/bin/dla-launcher-chromium` symlink, declares Chromium's
-host libraries and GTK 4 as dependencies, and needs no GStreamer: video decodes
-inside Chromium. The package is a few hundred MB because Chromium ships inside
-it. An AppImage can be built with `--bundles appimage` and an RPM with
-`--bundles rpm`, but neither is part of the release.
+The deb installs the launcher with its CEF files under
+`/usr/share/dla-launcher/` (a folder without a space, so Chromium's
+setuid sandbox can start) and a `/usr/bin/dla-launcher` symlink,
+declares Chromium's host libraries and GTK 4 as dependencies, and needs no
+GStreamer: video decodes inside Chromium. The package is a few hundred MB
+because Chromium ships inside it. An AppImage can be built with
+`--bundles appimage` and an RPM with `--bundles rpm`, but neither is part of
+the release; the RPM still uses `/usr/share/DLA Launcher/`.
 
 ## Windows 11
 
@@ -256,7 +288,12 @@ installed under `tauri2\.windows-tools`, verifies the sidecar checksums, and
 produces the NSIS installer.
 
 The packages are written below `tauri2/target/release/bundle`. The default
-machine-wide installation is `C:\Program Files\DLA Launcher`. If MSI creation
+machine-wide installation is `C:\Program Files\DLA Launcher`, holding
+`dla-launcher.exe`, `uninstall.exe` and `tools\` (`dla-7zip.exe`, `7z.dll`,
+`dla-cloudflared.exe`). Up to 0.1.0-alpha.7 the program was
+`dla-launcher-tauri.exe` with the helpers and a `licenses\` folder beside it;
+the NSIS installer's hook (`tauri2/src-tauri/windows/installer-hooks.nsh`)
+closes and removes those when it updates such an install. If MSI creation
 fails while running WiX `light.exe`, confirm that Windows' optional VBSCRIPT
 feature is enabled.
 

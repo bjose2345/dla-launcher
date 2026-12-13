@@ -1,6 +1,6 @@
 import { Pause, Play, RotateCcw, Trash2, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { ProgressBar } from "../../app/ProgressBar";
 import { usePresentation } from "../../preferences/PresentationProvider";
@@ -20,10 +20,13 @@ export function DeliveryJobControls({
   gateway,
   job,
   progress,
+  children,
 }: {
   gateway: DeliveryGateway;
   job: DeliveryJob;
   progress: DeliveryProgress | null;
+  /** What the place showing the job adds after the job's own actions. */
+  children?: ReactNode;
 }) {
   const { t, locale } = usePresentation();
   const queryClient = useQueryClient();
@@ -82,6 +85,7 @@ export function DeliveryJobControls({
             <Trash2 aria-hidden="true" />{t("delivery.remove")}
           </button>
         )}
+        {children}
       </div>
       {failure && <p className="delivery-problem" role="alert">{problemText(t, failure.problem)}</p>}
     </div>

@@ -148,6 +148,8 @@ pub struct FoundUpdate {
     /// The finding's path below the scan root, or the root's own name.
     pub name: String,
     pub work_code: Option<String>,
+    /// The scan root the finding is in, which with `key` names it.
+    pub root_id: ScanRootId,
     /// The scanned folder, which the archive is read from.
     pub folder: String,
     /// The release the archive holds.
@@ -213,6 +215,8 @@ pub enum AddedScanFinding {
     /// confirmed then.
     NeedsInstall {
         key: String,
+        /// The scan root the finding is in, which with `key` names it.
+        root_id: ScanRootId,
         installation_id: InstallationId,
         identity: Option<ManualCatalogIdentity>,
         /// The finding's path below the scan root, or the root's own name.
@@ -473,7 +477,13 @@ impl ScanFindingService {
             .into_iter()
             .map(|item| {
                 let finding = by_key.get(item.key.as_str()).copied();
-                self.add_one(&request.session_id, finding, item, reviewed_at)
+                self.add_one(
+                    &request.session_id,
+                    &list.root_id,
+                    finding,
+                    item,
+                    reviewed_at,
+                )
             })
             .collect())
     }
@@ -481,6 +491,7 @@ impl ScanFindingService {
     fn add_one(
         &self,
         session_id: &ScanSessionId,
+        root_id: &ScanRootId,
         finding: Option<&ScanFinding>,
         item: AddScanFinding,
         reviewed_at: &str,
@@ -531,6 +542,7 @@ impl ScanFindingService {
             };
             return AddedScanFinding::NeedsInstall {
                 key: item.key,
+                root_id: root_id.clone(),
                 installation_id: installation.id,
                 identity,
                 name,
@@ -600,6 +612,7 @@ fn found_update(list: &ScanFindingList, finding: &ScanFinding) -> Option<FoundUp
             finding.relative_path.clone()
         },
         work_code: finding.work_code.clone(),
+        root_id: list.root_id.clone(),
         folder: list.root_path.clone(),
         release: finding.release.clone()?,
         files: finding.files.clone(),
@@ -2179,6 +2192,7 @@ mod tests {
                 installed_bytes: 1,
                 prepared_at: "2026-10-01T00:00:00Z".to_owned(),
                 version: Some(version("2026-01-10", "1.0")),
+                inner_unpack: None,
             }])),
         );
         fixture
@@ -2224,6 +2238,7 @@ mod tests {
         );
         assert_eq!(update.name, "second.zip");
         assert_eq!(update.work_code.as_deref(), Some("RJ01000001"));
+        assert_eq!(update.root_id, ScanRootId("root-1".to_owned()));
         assert_eq!(update.release, version("2026-02-20", "1.1"));
         assert_eq!(update.files, ["second.zip"]);
 

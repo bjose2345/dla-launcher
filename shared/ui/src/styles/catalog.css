@@ -2446,6 +2446,23 @@ button.catalog-page.ellipsis {
   height: 14px;
 }
 
+.work-system-chip {
+  display: inline-flex;
+  align-items: center;
+  margin: 14px 0 23px;
+  padding: 5px 10px;
+  border: 1px solid color-mix(in oklch, var(--color-warning) 45%, transparent);
+  border-radius: 6px;
+  color: var(--color-warning);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.work-code ~ .work-system-chip {
+  margin-left: 8px;
+}
+
 .work-metadata-row {
   display: grid;
   grid-template-columns: 160px minmax(0, 1fr);

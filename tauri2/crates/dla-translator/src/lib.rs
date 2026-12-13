@@ -1,6 +1,7 @@
 //! The player's own translators, behind the application's `Translator` port.
 
 mod deepl;
+mod fixes;
 mod local_model;
 mod names;
 mod pack;

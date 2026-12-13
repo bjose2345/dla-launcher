@@ -94,9 +94,11 @@ pub async fn turn_on_game_cheats(
     state: tauri::State<'_, AppState>,
     installation_id: String,
 ) -> Result<CheatsView, String> {
+    let hold = state.file_jobs.hold_command(&installation_id)?;
     let cheats = Arc::clone(&state.cheats);
     let translation = Arc::clone(&state.translation);
     blocking(move || {
+        let _hold = hold;
         let installation_id = InstallationId(installation_id);
         let view = cheats.turn_on(&installation_id, dla_sqlite::current_timestamp())?;
         log::info!(target: "dla::cheats", "event=cheats_turned_on installation_id={}", installation_id.0);
@@ -111,9 +113,11 @@ pub async fn turn_off_game_cheats(
     state: tauri::State<'_, AppState>,
     installation_id: String,
 ) -> Result<CheatsView, String> {
+    let hold = state.file_jobs.hold_command(&installation_id)?;
     let cheats = Arc::clone(&state.cheats);
     let translation = Arc::clone(&state.translation);
     blocking(move || {
+        let _hold = hold;
         let installation_id = InstallationId(installation_id);
         let view = cheats.turn_off(&installation_id)?;
         log::info!(target: "dla::cheats", "event=cheats_turned_off installation_id={}", installation_id.0);
@@ -130,6 +134,11 @@ pub async fn set_game_cheat(
     cheat: String,
     on: bool,
 ) -> Result<CheatsView, String> {
+    let hold = state.file_jobs.hold_command(&installation_id)?;
     let cheats = Arc::clone(&state.cheats);
-    blocking(move || cheats.set(&InstallationId(installation_id), &cheat, on)).await
+    blocking(move || {
+        let _hold = hold;
+        cheats.set(&InstallationId(installation_id), &cheat, on)
+    })
+    .await
 }

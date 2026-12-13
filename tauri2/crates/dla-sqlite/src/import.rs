@@ -134,6 +134,34 @@ impl SqliteCatalogImportWriter {
         Ok(())
     }
 
+    /// Stores the credits in the given order. A name repeated for the same
+    /// work keeps its first position, so writing the same credits twice
+    /// changes nothing.
+    pub fn insert_voice_actors(&self, work_code: &str, names: &[String]) -> rusqlite::Result<()> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        let canonical = self.canonical_work_code(work_code)?;
+        let mut position: i64 = self.connection.query_row(
+            "SELECT count(*) FROM catalog_work_voice_actor WHERE work_code = ?1",
+            params![canonical],
+            |row| row.get(0),
+        )?;
+        for name in names {
+            self.connection.execute(
+                "INSERT INTO catalog_voice_actor (name) VALUES (?1) ON CONFLICT(name) DO NOTHING",
+                params![name],
+            )?;
+            position += self.connection.execute(
+                "INSERT INTO catalog_work_voice_actor (work_code, voice_actor_id, position)
+                 SELECT ?1, voice_actor_id, ?3 FROM catalog_voice_actor WHERE name = ?2
+                 ON CONFLICT(work_code, voice_actor_id) DO NOTHING",
+                params![canonical, name, position],
+            )? as i64;
+        }
+        Ok(())
+    }
+
     pub fn insert_rom_file(
         &mut self,
         work_code: &str,
@@ -749,6 +777,7 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
     };
 
+    use dla_domain::CatalogWork;
     use tempfile::tempdir;
 
     use super::*;
@@ -772,6 +801,87 @@ mod tests {
             assert!(details.iter().any(|detail| detail.contains("SEARCH")));
             assert!(!details.iter().any(|detail| detail.starts_with("SCAN ")));
         }
+    }
+
+    #[test]
+    fn voice_actors_keep_their_order_and_are_not_stored_twice() {
+        let directory = tempdir().expect("temporary directory");
+        let mut writer =
+            SqliteCatalogImportWriter::create(&directory.path().join("catalog.sqlite"))
+                .expect("catalog writer");
+        for code in ["RJ00000005", "RJ00000002"] {
+            let detail = CatalogWorkDetail {
+                work: CatalogWork {
+                    code: code.to_owned(),
+                    source_code: "DL".to_owned(),
+                    title: code.to_owned(),
+                    title_english: String::new(),
+                    added_date: String::new(),
+                    release_date: String::new(),
+                    updated_date: String::new(),
+                    age_rating: String::new(),
+                    release_type: String::new(),
+                    main_image_urls: Vec::new(),
+                    thumbnail_urls: Vec::new(),
+                    circles: Vec::new(),
+                    categories: Vec::new(),
+                    tags: Vec::new(),
+                    synthetic: false,
+                    latest_update: None,
+                },
+                sample_image_urls: Vec::new(),
+                file_formats: Vec::new(),
+                supported_languages: Vec::new(),
+                miscellanies: Vec::new(),
+                roms: Vec::new(),
+                related_works: Vec::new(),
+                rating: None,
+                descriptions: Default::default(),
+            };
+            assert!(writer.ensure_work(detail).expect("work"));
+        }
+        let credits = ["声優一", "声優二", "声優一"].map(str::to_owned);
+        writer
+            .insert_voice_actors("RJ00000005", &credits)
+            .expect("credits");
+        writer
+            .insert_voice_actors("rj00000005", &credits)
+            .expect("the same credits again");
+        writer
+            .insert_voice_actors("RJ00000002", &["声優二".to_owned()])
+            .expect("shared actor");
+
+        let stored = writer
+            .connection
+            .prepare(
+                "SELECT credit.work_code, credit.position, actor.name
+                 FROM catalog_work_voice_actor credit
+                 JOIN catalog_voice_actor actor USING (voice_actor_id)
+                 ORDER BY credit.work_code, credit.position",
+            )
+            .expect("credit query")
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .expect("credit rows")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("credits");
+        assert_eq!(
+            stored,
+            [
+                ("RJ00000002".to_owned(), 0, "声優二".to_owned()),
+                ("RJ00000005".to_owned(), 0, "声優一".to_owned()),
+                ("RJ00000005".to_owned(), 1, "声優二".to_owned()),
+            ]
+        );
+        assert_eq!(
+            count(&writer.connection, "catalog_voice_actor").expect("actors"),
+            2
+        );
     }
 
     #[test]

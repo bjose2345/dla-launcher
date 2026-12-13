@@ -32,8 +32,11 @@ use walkdir::WalkDir;
 use zip::ZipArchive;
 
 use crate::{
-    DesktopPackageManifestReader, portable_path,
-    rar_tool::{RarToolKind, rar_tool_candidates},
+    DesktopPackageManifestReader,
+    install_information::named_start,
+    portable_path,
+    rar_tool::{RarTool, RarToolKind, rar_tool_candidates},
+    self_extractor::{SETUP_UNPACK_FOLDER, unpack_setup},
     source::resolve_source_files,
 };
 
@@ -154,8 +157,24 @@ impl PackageInstaller for DesktopPackageInstaller {
                     cancellation,
                     progress,
                 )?,
+                ArchiveFormat::Lzh => {
+                    return Err(PackagePreparationError::adapter(
+                        "an LZH archive is only unpacked from an installer the package holds",
+                    ));
+                }
             }
-            let verified = verify_staging(request, &staging, &manifest, cancellation, progress)?;
+            let mut verified =
+                verify_staging(request, &staging, &manifest, cancellation, progress)?;
+            if let Some(unpacked) =
+                unpack_setup(request, &staging, &manifest, cancellation, progress)?
+            {
+                verified.installed_file_count = unpacked.installed_file_count;
+                verified.installed_bytes = unpacked.installed_bytes;
+                verified.unpacked_setup = Some(unpacked.unpacked);
+            } else {
+                verified.install_information_start =
+                    named_start(request, &staging, &manifest, cancellation)?;
+            }
             fs::remove_file(staging.join(STAGING_MARKER))
                 .map_err(PackagePreparationError::adapter)?;
             write_marker(&staging, request, &verified)?;
@@ -163,7 +182,7 @@ impl PackageInstaller for DesktopPackageInstaller {
                 request,
                 progress,
                 PackagePreparationStage::Activating,
-                completed_counters(&manifest),
+                completed_counters(&verified),
                 None,
                 "Activating the verified installation atomically",
             )?;
@@ -206,6 +225,8 @@ impl PackageInstaller for DesktopPackageInstaller {
                 destination_root: destination.to_string_lossy().into_owned(),
                 installed_file_count: verified.installed_file_count,
                 installed_bytes: verified.installed_bytes,
+                unpacked_setup: verified.unpacked_setup,
+                install_information_start: verified.install_information_start,
             })
         })();
         if result.is_err() && staging.exists() {
@@ -279,6 +300,7 @@ impl PackageInstaller for DesktopPackageInstaller {
             replace_managed_installation_id: None,
             inspection: request.inspection.clone(),
             source_set: request.source_set.clone(),
+            setup_unpack: request.setup_unpack.clone(),
         };
         let repaired = self.extract(&repair_request, cancellation, progress)?;
         let repaired_path = PathBuf::from(&repaired.destination_root);
@@ -309,6 +331,8 @@ impl PackageInstaller for DesktopPackageInstaller {
             destination_root: destination.to_string_lossy().into_owned(),
             installed_file_count: repaired.installed_file_count,
             installed_bytes: repaired.installed_bytes,
+            unpacked_setup: repaired.unpacked_setup,
+            install_information_start: repaired.install_information_start,
         })
     }
 }
@@ -433,17 +457,31 @@ fn restore_quarantined_sources(
 
 fn validate_internal_paths(manifest: &PackageManifest) -> Result<(), PackagePreparationError> {
     if manifest.entries.iter().any(|entry| {
-        entry.relative_path.as_ref().is_some_and(|path| {
-            [INSTALLATION_MARKER, STAGING_MARKER, REPLACEMENT_MARKER]
-                .iter()
-                .any(|reserved| path.as_str().eq_ignore_ascii_case(reserved))
-        })
+        entry
+            .relative_path
+            .as_ref()
+            .is_some_and(|path| is_reserved_path(path.as_str()))
     }) {
         return Err(PackagePreparationError::adapter(
             "archive contains a path reserved for DLA installation metadata",
         ));
     }
     Ok(())
+}
+
+/// Paths at the top of an installation that belong to the launcher.
+pub(crate) fn is_reserved_path(path: &str) -> bool {
+    let unpack_folder = path
+        .get(..SETUP_UNPACK_FOLDER.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(SETUP_UNPACK_FOLDER))
+        && matches!(
+            path.as_bytes().get(SETUP_UNPACK_FOLDER.len()),
+            None | Some(b'/')
+        );
+    unpack_folder
+        || [INSTALLATION_MARKER, STAGING_MARKER, REPLACEMENT_MARKER]
+            .iter()
+            .any(|reserved| path.eq_ignore_ascii_case(reserved))
 }
 
 /// The folder and the file to start come from the scan. An archive scanned
@@ -851,7 +889,7 @@ pub(crate) fn rename_directory_noreplace(
     ))
 }
 
-fn validate_available_space(
+pub(crate) fn validate_available_space(
     parent: &Path,
     expanded_bytes: u64,
 ) -> Result<(), PackagePreparationError> {
@@ -981,21 +1019,53 @@ fn extract_rar(
     cancellation: &PackagePreparationCancellationToken,
     progress: &dyn PackagePreparationProgressSink,
 ) -> Result<(), PackagePreparationError> {
-    publish(
-        request,
-        progress,
-        PackagePreparationStage::Extracting,
-        PackagePreparationCounters {
-            total_bytes: manifest.total_uncompressed_bytes,
-            total_files: manifest.file_count,
-            ..PackagePreparationCounters::default()
-        },
-        Some(primary.to_string_lossy().into_owned()),
-        "Extracting RAR volumes as archive data; executable volumes are never run",
-    )?;
+    let run = ToolExtraction {
+        archive: primary,
+        destination: staging,
+        total_bytes: manifest.total_uncompressed_bytes,
+        total_files: manifest.file_count,
+        stage: PackagePreparationStage::Extracting,
+        detail: "Extracting RAR volumes as archive data; executable volumes are never run",
+    };
+    run.publish(request, progress, 0, 0)?;
     let mut unavailable = Vec::new();
     for tool in rar_tool_candidates() {
-        let mut command = tool.extraction_command(primary, staging);
+        match run.run(request, &tool, cancellation, progress)? {
+            ToolRun::Finished => return Ok(()),
+            ToolRun::Unavailable => unavailable.push(tool.program().to_owned()),
+        }
+    }
+    Err(PackagePreparationError::adapter(format!(
+        "RAR support requires 7-Zip or UnRAR ({})",
+        unavailable.join(", ")
+    )))
+}
+
+pub(crate) enum ToolRun {
+    Finished,
+    Unavailable,
+}
+
+/// One archive extracted by an external tool, with its progress published
+/// and the tool stopped when the work is cancelled.
+pub(crate) struct ToolExtraction<'a> {
+    pub archive: &'a Path,
+    pub destination: &'a Path,
+    pub total_bytes: u64,
+    pub total_files: u64,
+    pub stage: PackagePreparationStage,
+    pub detail: &'a str,
+}
+
+impl ToolExtraction<'_> {
+    pub(crate) fn run(
+        &self,
+        request: &PackageInstallExecution,
+        tool: &RarTool,
+        cancellation: &PackagePreparationCancellationToken,
+        progress: &dyn PackagePreparationProgressSink,
+    ) -> Result<ToolRun, PackagePreparationError> {
+        let mut command = tool.extraction_command(self.archive, self.destination);
         let reports_percent = tool.kind() == RarToolKind::SevenZip;
         let mut child = match command
             .stdin(Stdio::null())
@@ -1009,8 +1079,7 @@ fn extract_rar(
         {
             Ok(child) => child,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                unavailable.push(tool.program().to_owned());
-                continue;
+                return Ok(ToolRun::Unavailable);
             }
             Err(error) => return Err(PackagePreparationError::adapter(error)),
         };
@@ -1027,7 +1096,7 @@ fn extract_rar(
                 return Err(PackagePreparationError::Cancelled);
             }
             match child.try_wait().map_err(PackagePreparationError::adapter)? {
-                Some(status) if status.success() => return Ok(()),
+                Some(status) if status.success() => return Ok(ToolRun::Finished),
                 Some(status) => {
                     return Err(PackagePreparationError::adapter(format!(
                         "{} extraction failed with status {status}",
@@ -1042,27 +1111,11 @@ fn extract_rar(
                         // filling them, so its own percentage is used.
                         let (bytes, files) = if reports_percent {
                             let done = percent.load(Ordering::Relaxed);
-                            (
-                                manifest.total_uncompressed_bytes * done / 100,
-                                manifest.file_count * done / 100,
-                            )
+                            (self.total_bytes * done / 100, self.total_files * done / 100)
                         } else {
-                            extracted_so_far(staging)
+                            extracted_so_far(self.destination)
                         };
-                        let published = publish(
-                            request,
-                            progress,
-                            PackagePreparationStage::Extracting,
-                            PackagePreparationCounters {
-                                total_bytes: manifest.total_uncompressed_bytes,
-                                processed_bytes: bytes.min(manifest.total_uncompressed_bytes),
-                                total_files: manifest.file_count,
-                                processed_files: files.min(manifest.file_count),
-                            },
-                            Some(primary.to_string_lossy().into_owned()),
-                            "Extracting RAR volumes as archive data; executable volumes are never run",
-                        );
-                        if let Err(error) = published {
+                        if let Err(error) = self.publish(request, progress, bytes, files) {
                             let _ = child.kill();
                             let _ = child.wait();
                             return Err(error);
@@ -1073,10 +1126,28 @@ fn extract_rar(
             }
         }
     }
-    Err(PackagePreparationError::adapter(format!(
-        "RAR support requires 7-Zip or UnRAR ({})",
-        unavailable.join(", ")
-    )))
+
+    pub(crate) fn publish(
+        &self,
+        request: &PackageInstallExecution,
+        progress: &dyn PackagePreparationProgressSink,
+        bytes: u64,
+        files: u64,
+    ) -> Result<(), PackagePreparationError> {
+        publish(
+            request,
+            progress,
+            self.stage,
+            PackagePreparationCounters {
+                total_bytes: self.total_bytes,
+                processed_bytes: bytes.min(self.total_bytes),
+                total_files: self.total_files,
+                processed_files: files.min(self.total_files),
+            },
+            Some(self.archive.to_string_lossy().into_owned()),
+            self.detail,
+        )
+    }
 }
 
 const RAR_PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
@@ -1145,66 +1216,29 @@ fn verify_staging(
                 .ok_or(PackagePreparationError::UnsafePackage)
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
-    let mut actual = BTreeMap::new();
     let mut counters = PackagePreparationCounters {
         total_bytes: manifest.total_uncompressed_bytes,
         total_files: manifest.file_count,
         ..PackagePreparationCounters::default()
     };
-    for entry in WalkDir::new(staging).follow_links(false).into_iter() {
-        cancellation.check()?;
-        let entry = entry.map_err(PackagePreparationError::adapter)?;
-        if entry.path() == staging {
-            continue;
-        }
-        let metadata =
-            fs::symlink_metadata(entry.path()).map_err(PackagePreparationError::adapter)?;
-        if metadata.file_type().is_symlink() {
-            return Err(PackagePreparationError::adapter(
-                "extracted content contains a symbolic link",
-            ));
-        }
-        if metadata.is_dir() {
-            continue;
-        }
-        if !metadata.is_file() {
-            return Err(PackagePreparationError::adapter(
-                "extracted content contains a special filesystem entry",
-            ));
-        }
-        let relative = entry
-            .path()
-            .strip_prefix(staging)
-            .map_err(PackagePreparationError::adapter)?;
-        let key = relative
-            .components()
-            .map(|component| component.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
-        if key == STAGING_MARKER {
-            continue;
-        }
-        if actual.insert(key.clone(), metadata.len()).is_some() {
-            return Err(PackagePreparationError::adapter(
-                "extracted content contains duplicate paths",
-            ));
-        }
-        counters.processed_files += 1;
-        counters.processed_bytes = counters.processed_bytes.saturating_add(metadata.len());
-        publish(
-            request,
-            progress,
-            PackagePreparationStage::Verifying,
-            counters.clone(),
-            Some(key),
-            "Verifying extracted files against the archive manifest",
-        )?;
-    }
-    if actual != expected {
-        return Err(PackagePreparationError::adapter(
-            "extracted files do not match the inspected archive manifest",
-        ));
-    }
+    verify_tree(
+        staging,
+        &expected,
+        "extracted files do not match the inspected archive manifest",
+        cancellation,
+        |key, size| {
+            counters.processed_files += 1;
+            counters.processed_bytes = counters.processed_bytes.saturating_add(size);
+            publish(
+                request,
+                progress,
+                PackagePreparationStage::Verifying,
+                counters.clone(),
+                Some(key.to_owned()),
+                "Verifying extracted files against the archive manifest",
+            )
+        },
+    )?;
     if let Some(content_root) = request.inspection.install_plan.content_root.as_ref() {
         let root = staging.join(portable_path(content_root));
         if !root.is_dir() {
@@ -1233,7 +1267,68 @@ fn verify_staging(
         destination_root: staging.to_string_lossy().into_owned(),
         installed_file_count: counters.processed_files,
         installed_bytes: counters.processed_bytes,
+        unpacked_setup: None,
+        install_information_start: None,
     })
+}
+
+/// Checks that the regular files under `root` are exactly `expected`, by
+/// path and size, and returns their count and bytes. The staging marker is
+/// not counted; links and special entries are refused.
+pub(crate) fn verify_tree(
+    root: &Path,
+    expected: &BTreeMap<String, u64>,
+    mismatch: &str,
+    cancellation: &PackagePreparationCancellationToken,
+    mut on_file: impl FnMut(&str, u64) -> Result<(), PackagePreparationError>,
+) -> Result<(u64, u64), PackagePreparationError> {
+    let mut actual = BTreeMap::new();
+    let mut bytes = 0_u64;
+    for entry in WalkDir::new(root).follow_links(false).into_iter() {
+        cancellation.check()?;
+        let entry = entry.map_err(PackagePreparationError::adapter)?;
+        if entry.path() == root {
+            continue;
+        }
+        let metadata =
+            fs::symlink_metadata(entry.path()).map_err(PackagePreparationError::adapter)?;
+        if metadata.file_type().is_symlink() {
+            return Err(PackagePreparationError::adapter(
+                "extracted content contains a symbolic link",
+            ));
+        }
+        if metadata.is_dir() {
+            continue;
+        }
+        if !metadata.is_file() {
+            return Err(PackagePreparationError::adapter(
+                "extracted content contains a special filesystem entry",
+            ));
+        }
+        let relative = entry
+            .path()
+            .strip_prefix(root)
+            .map_err(PackagePreparationError::adapter)?;
+        let key = relative
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        if key == STAGING_MARKER {
+            continue;
+        }
+        if actual.insert(key.clone(), metadata.len()).is_some() {
+            return Err(PackagePreparationError::adapter(
+                "extracted content contains duplicate paths",
+            ));
+        }
+        bytes = bytes.saturating_add(metadata.len());
+        on_file(&key, metadata.len())?;
+    }
+    if actual != *expected {
+        return Err(PackagePreparationError::adapter(mismatch));
+    }
+    Ok((actual.len() as u64, bytes))
 }
 
 fn write_marker(
@@ -1282,7 +1377,7 @@ pub(crate) fn validate_owned_installation(
     Ok(marker)
 }
 
-fn sha256_file(
+pub(crate) fn sha256_file(
     path: &Path,
     cancellation: &PackagePreparationCancellationToken,
 ) -> Result<String, PackagePreparationError> {
@@ -1302,16 +1397,16 @@ fn sha256_file(
     Ok(hex::encode(digest.finalize()))
 }
 
-fn completed_counters(manifest: &PackageManifest) -> PackagePreparationCounters {
+fn completed_counters(verified: &PackageExtractionResult) -> PackagePreparationCounters {
     PackagePreparationCounters {
-        total_bytes: manifest.total_uncompressed_bytes,
-        processed_bytes: manifest.total_uncompressed_bytes,
-        total_files: manifest.file_count,
-        processed_files: manifest.file_count,
+        total_bytes: verified.installed_bytes,
+        processed_bytes: verified.installed_bytes,
+        total_files: verified.installed_file_count,
+        processed_files: verified.installed_file_count,
     }
 }
 
-fn publish(
+pub(crate) fn publish(
     request: &PackageInstallExecution,
     sink: &dyn PackagePreparationProgressSink,
     stage: PackagePreparationStage,
@@ -1333,6 +1428,7 @@ fn publish(
 mod tests {
     use std::{io::Write, sync::Mutex};
 
+    use dla_application::package_preparation::SetupUnpack;
     use dla_domain::{
         installation::{
             InferenceConfidence, InstallationId, InstallationPlatform, LaunchActionKind,
@@ -1452,6 +1548,7 @@ mod tests {
                 inspected_at: "2026-08-08T00:00:00Z".to_owned(),
             },
             source_set,
+            setup_unpack: SetupUnpack::Off,
         };
         let progress = Progress(Mutex::new(Vec::new()));
         let result = DesktopPackageInstaller::new()

@@ -72,6 +72,8 @@ export function LibraryCollection({
   const [columnCount, setColumnCount] = useState(1);
   const [scrollMargin, setScrollMargin] = useState(0);
   const rowCount = Math.ceil(entries.length / columnCount);
+  // The grid exists only with entries, so it is measured again when it appears.
+  const gridShown = entries.length > 0;
   const rowVirtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => scrollElement,
@@ -103,7 +105,7 @@ export function LibraryCollection({
       observer?.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, []);
+  }, [gridShown]);
 
   return (
     <section className="library-collection" aria-labelledby="library-collection-title">
@@ -115,7 +117,7 @@ export function LibraryCollection({
         </div>
       </header>
 
-      {entries.length ? (
+      {gridShown ? (
         <div
           className="library-collection-grid library-collection-grid-virtual"
           ref={gridRef}

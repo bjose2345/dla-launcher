@@ -1,18 +1,23 @@
 use crate::cancellation::{CancellationToken, Cancelled};
 use std::sync::Arc;
 
+use dla_detection::{sole_executable, unpacked_setup_start};
 use dla_domain::{
-    installation::{Installation, InstallationId, ManualCatalogIdentity},
+    installation::{Installation, InstallationId, ManualCatalogIdentity, RelativePath},
     package::{
-        ArchiveRetentionPolicy, CatalogPackageRelease, PackageInspection,
-        PackagePreparationCounters, PackagePreparationProgress, PackagePreparationStage,
-        PackageSafety, PackageSourceSet, PackageSourceSetKind, PreparedPackageInstallation,
+        ArchiveRetentionPolicy, CatalogPackageRelease, InnerUnpack, InnerUnpackFile,
+        PackageInspection, PackageLaunchCandidate, PackagePreparationCounters,
+        PackagePreparationProgress, PackagePreparationStage, PackageSafety, PackageSourceSet,
+        PackageSourceSetKind, PreparedPackageInstallation,
     },
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::installation::{InstallationLibrary, InstallationLibraryError, InstallationStore};
+use crate::{
+    installation::{InstallationLibrary, InstallationLibraryError, InstallationStore},
+    package_inspection::PackageManifestReader,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutePackagePreparationRequest {
@@ -39,6 +44,22 @@ pub struct PackageInstallExecution {
     pub replace_managed_installation_id: Option<InstallationId>,
     pub inspection: PackageInspection,
     pub source_set: PackageSourceSet,
+    pub setup_unpack: SetupUnpack,
+}
+
+/// Whether an installer the package holds is unpacked as data, in place of
+/// itself, while the package is prepared. The installer is never run.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SetupUnpack {
+    Off,
+    /// The package holds only this program: unpack it when it is an
+    /// installer the launcher knows, else install the package as it is.
+    WhenRecognized(RelativePath),
+    /// Unpack the installer again into exactly the files it gave before.
+    Redo {
+        record: InnerUnpack,
+        files: Vec<InnerUnpackFile>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -81,6 +102,20 @@ pub struct PackageExtractionResult {
     pub destination_root: String,
     pub installed_file_count: u64,
     pub installed_bytes: u64,
+    pub unpacked_setup: Option<UnpackedSetup>,
+    /// For a package installed as its files: the program the install
+    /// information file directly in its content root names, when the file
+    /// is accepted and the program is one of the installed files.
+    pub install_information_start: Option<PackageLaunchCandidate>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnpackedSetup {
+    pub record: InnerUnpack,
+    /// The final tree of the installation, sorted by path.
+    pub files: Vec<InnerUnpackFile>,
+    /// The program the installer's own settings start, as written there.
+    pub start_command: Option<String>,
 }
 
 pub type PackagePreparationCancellationToken = CancellationToken<PackagePreparationError>;
@@ -191,9 +226,31 @@ pub trait PackagePreparationStore: Send + Sync {
     ) -> Result<(), PackagePreparationError>;
 }
 
+/// The files an installer was unpacked into, stored apart from the prepared
+/// record so that reading prepared records never carries them. A plain save
+/// of the record leaves them as they are.
+pub trait UnpackedFileStore: Send + Sync {
+    /// Saves the record of a finished install or repair and replaces the
+    /// files stored for it with `unpacked_files`, in one transaction. A
+    /// package installed as it is passes none.
+    fn save_installed_package(
+        &self,
+        prepared: &PreparedPackageInstallation,
+        unpacked_files: &[InnerUnpackFile],
+    ) -> Result<(), PackagePreparationError>;
+
+    /// Sorted by path; empty when no installer was unpacked.
+    fn read_unpacked_files(
+        &self,
+        installation_id: &InstallationId,
+    ) -> Result<Vec<InnerUnpackFile>, PackagePreparationError>;
+}
+
 pub struct PackagePreparationService {
     installations: InstallationLibrary,
     preparations: Arc<dyn PackagePreparationStore>,
+    unpacked_files: Arc<dyn UnpackedFileStore>,
+    manifests: Arc<dyn PackageManifestReader>,
     installer: Arc<dyn PackageInstaller>,
 }
 
@@ -201,11 +258,15 @@ impl PackagePreparationService {
     pub fn new(
         installations: Arc<dyn InstallationStore>,
         preparations: Arc<dyn PackagePreparationStore>,
+        unpacked_files: Arc<dyn UnpackedFileStore>,
+        manifests: Arc<dyn PackageManifestReader>,
         installer: Arc<dyn PackageInstaller>,
     ) -> Self {
         Self {
             installations: InstallationLibrary::new(installations),
             preparations,
+            unpacked_files,
+            manifests,
             installer,
         }
     }
@@ -287,6 +348,7 @@ impl PackagePreparationService {
             ) => destination_preview.managed_installation_id,
             _ => None,
         };
+        let setup_unpack = self.setup_unpack(&source_root, &inspection, &source_set)?;
         let execution = PackageInstallExecution {
             operation_id: request.operation_id.clone(),
             installation_id: request.installation_id.clone(),
@@ -297,17 +359,42 @@ impl PackagePreparationService {
             replace_managed_installation_id,
             inspection: inspection.clone(),
             source_set: source_set.clone(),
+            setup_unpack,
         };
         let extracted = self.installer.extract(&execution, cancellation, progress)?;
         if let Err(error) = cancellation.check() {
             let _ = self.installer.rollback(&extracted.destination_root);
             return Err(error);
         }
+        let (content_root, preferred_action, inner_unpack, unpacked_files) =
+            match extracted.unpacked_setup {
+                Some(unpacked) => {
+                    let start = unpacked_setup_start(
+                        unpacked.start_command.as_deref(),
+                        &unpacked.record,
+                        &unpacked.files,
+                    );
+                    (
+                        start.content_root,
+                        start.preferred_action,
+                        Some(unpacked.record),
+                        unpacked.files,
+                    )
+                }
+                None => (
+                    inspection.install_plan.content_root.clone(),
+                    extracted
+                        .install_information_start
+                        .or_else(|| inspection.install_plan.preferred_action.clone()),
+                    None,
+                    Vec::new(),
+                ),
+            };
         let mut prepared = PreparedPackageInstallation {
             installation_id: request.installation_id.clone(),
             destination_root: extracted.destination_root,
-            content_root: inspection.install_plan.content_root.clone(),
-            preferred_action: inspection.install_plan.preferred_action.clone(),
+            content_root,
+            preferred_action,
             source_set,
             archive_retention: request.archive_retention,
             sources_deleted: false,
@@ -319,8 +406,12 @@ impl PackagePreparationService {
                 .catalog_release
                 .as_ref()
                 .and_then(CatalogPackageRelease::game_version),
+            inner_unpack,
         };
-        if let Err(error) = self.preparations.save_prepared_package(&prepared) {
+        if let Err(error) = self
+            .unpacked_files
+            .save_installed_package(&prepared, &unpacked_files)
+        {
             let _ = self.installer.rollback(&prepared.destination_root);
             return Err(error);
         }
@@ -331,7 +422,7 @@ impl PackagePreparationService {
                 operation_id: request.operation_id.clone(),
                 installation_id: request.installation_id.clone(),
                 stage: PackagePreparationStage::CleaningSources,
-                counters: completed_counters(&inspection),
+                counters: completed_counters(&prepared),
                 current_path: None,
                 detail: "Removing the complete verified source-volume set".to_owned(),
             })?;
@@ -348,7 +439,7 @@ impl PackagePreparationService {
             operation_id: request.operation_id,
             installation_id: request.installation_id,
             stage: PackagePreparationStage::Completed,
-            counters: completed_counters(&inspection),
+            counters: completed_counters(&prepared),
             current_path: None,
             detail: prepared.source_cleanup_error.clone().map_or_else(
                 || "Package prepared and verified".to_owned(),
@@ -382,6 +473,26 @@ impl PackagePreparationService {
             destination_parent,
             destination_name: destination_name(&installation, inspection),
         })
+    }
+
+    /// A package that holds one program and nothing else may be an
+    /// installer; the installer adapter tells whether it is one it knows.
+    fn setup_unpack(
+        &self,
+        source_root: &str,
+        inspection: &PackageInspection,
+        source_set: &PackageSourceSet,
+    ) -> Result<SetupUnpack, PackagePreparationError> {
+        if inspection.file_count != 1 {
+            return Ok(SetupUnpack::Off);
+        }
+        let manifest = self
+            .manifests
+            .read_manifest(source_root, source_set)
+            .map_err(PackagePreparationError::adapter)?;
+        Ok(sole_executable(&manifest)
+            .cloned()
+            .map_or(SetupUnpack::Off, SetupUnpack::WhenRecognized))
     }
 
     fn inspect_destination_preview(
@@ -495,12 +606,12 @@ fn progress_value(
     }
 }
 
-fn completed_counters(inspection: &PackageInspection) -> PackagePreparationCounters {
+fn completed_counters(prepared: &PreparedPackageInstallation) -> PackagePreparationCounters {
     PackagePreparationCounters {
-        total_bytes: inspection.total_uncompressed_bytes,
-        processed_bytes: inspection.total_uncompressed_bytes,
-        total_files: inspection.file_count,
-        processed_files: inspection.file_count,
+        total_bytes: prepared.installed_bytes,
+        processed_bytes: prepared.installed_bytes,
+        total_files: prepared.installed_file_count,
+        processed_files: prepared.installed_file_count,
     }
 }
 
@@ -517,11 +628,15 @@ mod tests {
             RelativePath,
         },
         package::{
-            ArchiveFormat, GameVersion, InstallPlan, PackageClassification, PackageContentKind,
-            PackageSourceSetKind, SourceArtifact, SourceArtifactKind,
+            ArchiveFormat, GameVersion, InnerUnpackFile, InnerUnpackSetup, InstallPlan,
+            PackageClassification, PackageContentKind, PackageLaunchCandidate, PackageManifest,
+            PackageManifestEntry, PackageSourceSetKind, SelfExtractorFamily, SourceArtifact,
+            SourceArtifactKind,
         },
         scanner::ScanEntryId,
     };
+
+    use crate::package_inspection::PackageManifestError;
 
     use super::*;
 
@@ -601,9 +716,104 @@ mod tests {
         }
     }
 
+    /// Saves the record through the preparations fake and keeps the files.
+    struct MemoryUnpackedFiles {
+        preparations: Arc<MemoryPreparations>,
+        files: Mutex<Vec<InnerUnpackFile>>,
+    }
+
+    impl MemoryUnpackedFiles {
+        fn new(preparations: &Arc<MemoryPreparations>) -> Arc<Self> {
+            Arc::new(Self {
+                preparations: Arc::clone(preparations),
+                files: Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    impl UnpackedFileStore for MemoryUnpackedFiles {
+        fn save_installed_package(
+            &self,
+            prepared: &PreparedPackageInstallation,
+            unpacked_files: &[InnerUnpackFile],
+        ) -> Result<(), PackagePreparationError> {
+            self.preparations.save_prepared_package(prepared)?;
+            *self.files.lock().expect("files") = unpacked_files.to_vec();
+            Ok(())
+        }
+
+        fn read_unpacked_files(
+            &self,
+            _installation_id: &InstallationId,
+        ) -> Result<Vec<InnerUnpackFile>, PackagePreparationError> {
+            Ok(self.files.lock().expect("files").clone())
+        }
+    }
+
+    struct FixedManifest {
+        paths: Vec<&'static str>,
+        reads: AtomicUsize,
+    }
+
+    impl PackageManifestReader for FixedManifest {
+        fn read_manifest(
+            &self,
+            _root_path: &str,
+            _source_set: &PackageSourceSet,
+        ) -> Result<PackageManifest, PackageManifestError> {
+            self.reads.fetch_add(1, Ordering::AcqRel);
+            let entries = self
+                .paths
+                .iter()
+                .enumerate()
+                .map(|(index, path)| PackageManifestEntry {
+                    entry_index: index as u64,
+                    relative_path: Some(RelativePath::parse(*path).expect("manifest path")),
+                    raw_name: (*path).to_owned(),
+                    is_directory: false,
+                    is_symlink: false,
+                    encrypted: false,
+                    compressed_size: 1,
+                    uncompressed_size: 1,
+                    crc32: 0,
+                })
+                .collect::<Vec<_>>();
+            Ok(PackageManifest {
+                format: ArchiveFormat::Zip,
+                file_count: entries.len() as u64,
+                directory_count: 0,
+                total_compressed_bytes: entries.len() as u64,
+                total_uncompressed_bytes: entries.len() as u64,
+                entries,
+                common_root: None,
+                safety: PackageSafety::Safe,
+                issues: Vec::new(),
+            })
+        }
+    }
+
+    struct RecordingProgress {
+        published: Mutex<Vec<PackagePreparationProgress>>,
+    }
+
+    impl PackagePreparationProgressSink for RecordingProgress {
+        fn publish(
+            &self,
+            progress: &PackagePreparationProgress,
+        ) -> Result<(), PackagePreparationError> {
+            self.published
+                .lock()
+                .expect("published")
+                .push(progress.clone());
+            Ok(())
+        }
+    }
+
     struct RecordingInstaller {
         cancel_after_extract: bool,
         delete_error: bool,
+        unpacked_setup: Mutex<Option<UnpackedSetup>>,
+        install_information_start: Mutex<Option<PackageLaunchCandidate>>,
         rollbacks: Mutex<Vec<String>>,
         executions: Mutex<Vec<PackageInstallExecution>>,
         destination_preview: Mutex<Option<PackageDestinationPreview>>,
@@ -646,10 +856,24 @@ mod tests {
             if self.cancel_after_extract {
                 cancellation.cancel();
             }
+            let unpacked_setup = self.unpacked_setup.lock().expect("unpacked setup").clone();
+            let (installed_file_count, installed_bytes) = match &unpacked_setup {
+                Some(unpacked) => (
+                    unpacked.files.len() as u64,
+                    unpacked.files.iter().map(|file| file.size_bytes).sum(),
+                ),
+                None => (2, 7),
+            };
             Ok(PackageExtractionResult {
                 destination_root: "/library/RJ000001".to_owned(),
-                installed_file_count: 2,
-                installed_bytes: 7,
+                installed_file_count,
+                installed_bytes,
+                unpacked_setup,
+                install_information_start: self
+                    .install_information_start
+                    .lock()
+                    .expect("install information start")
+                    .clone(),
             })
         }
 
@@ -903,6 +1127,8 @@ mod tests {
                 installation: newer,
             }),
             Arc::clone(&preparations) as Arc<dyn PackagePreparationStore>,
+            MemoryUnpackedFiles::new(&preparations),
+            Arc::new(two_file_manifest()),
             Arc::clone(&installer) as Arc<dyn PackageInstaller>,
         );
 
@@ -964,6 +1190,243 @@ mod tests {
         assert!(installer.executions.lock().expect("executions").is_empty());
     }
 
+    #[test]
+    fn a_package_of_more_than_one_file_is_unpacked_as_it_is() {
+        let preparations = Arc::new(MemoryPreparations {
+            saved: Mutex::new(Vec::new()),
+            fail_next_save: std::sync::atomic::AtomicBool::new(false),
+        });
+        let installer = Arc::new(recording_installer(false, false));
+        let manifests = Arc::new(two_file_manifest());
+        let unpacked_files = MemoryUnpackedFiles::new(&preparations);
+        PackagePreparationService::new(
+            Arc::new(MemoryInstallations {
+                installation: installation(),
+            }),
+            preparations,
+            Arc::clone(&unpacked_files) as Arc<dyn UnpackedFileStore>,
+            Arc::clone(&manifests) as Arc<dyn PackageManifestReader>,
+            Arc::clone(&installer) as Arc<dyn PackageInstaller>,
+        )
+        .execute(
+            request(ArchiveRetentionPolicy::Keep),
+            &PackagePreparationCancellationToken::default(),
+            &NoopProgress,
+        )
+        .expect("installation");
+
+        assert_eq!(manifests.reads.load(Ordering::Acquire), 0);
+        assert_eq!(
+            installer.executions.lock().expect("executions")[0].setup_unpack,
+            SetupUnpack::Off
+        );
+    }
+
+    #[test]
+    fn a_package_installed_as_its_files_starts_what_its_install_information_names() {
+        let preparations = Arc::new(MemoryPreparations {
+            saved: Mutex::new(Vec::new()),
+            fail_next_save: std::sync::atomic::AtomicBool::new(false),
+        });
+        let installer = Arc::new(recording_installer(false, false));
+        let named = PackageLaunchCandidate {
+            action: dla_domain::installation::LaunchActionKind::LaunchExecutable,
+            relative_path: RelativePath::parse("Work/Sample.exe").expect("program"),
+            supported_platforms: vec![InstallationPlatform::Windows],
+            confidence: dla_domain::installation::InferenceConfidence::High,
+            reason_codes: vec!["install_information_execute_file".to_owned()],
+            expected_sha256: None,
+        };
+        *installer
+            .install_information_start
+            .lock()
+            .expect("install information start") = Some(named.clone());
+        let unpacked_files = MemoryUnpackedFiles::new(&preparations);
+
+        let prepared = PackagePreparationService::new(
+            Arc::new(MemoryInstallations {
+                installation: installation(),
+            }),
+            preparations,
+            Arc::clone(&unpacked_files) as Arc<dyn UnpackedFileStore>,
+            Arc::new(two_file_manifest()),
+            Arc::clone(&installer) as Arc<dyn PackageInstaller>,
+        )
+        .execute(
+            request(ArchiveRetentionPolicy::Keep),
+            &PackagePreparationCancellationToken::default(),
+            &NoopProgress,
+        )
+        .expect("installation");
+
+        assert_eq!(prepared.preferred_action, Some(named));
+        assert_eq!(prepared.content_root, None);
+        assert_eq!(prepared.inner_unpack, None);
+    }
+
+    #[test]
+    fn an_unpacked_installer_gives_the_start_program_and_counts_of_its_files() {
+        let preparations = Arc::new(MemoryPreparations {
+            saved: Mutex::new(Vec::new()),
+            fail_next_save: std::sync::atomic::AtomicBool::new(false),
+        });
+        let installer = Arc::new(recording_installer(false, false));
+        let record = InnerUnpack {
+            family: SelfExtractorFamily::LhaSfx,
+            setup: InnerUnpackSetup {
+                relative_path: RelativePath::parse("Disk/VIPER.exe").expect("setup"),
+                size_bytes: 40,
+                sha256: "a".repeat(64),
+            },
+        };
+        let files = ["Disk/Bin/SGS.DAT", "Disk/Bin/SGS.EXE", "Disk/Game.exe"]
+            .into_iter()
+            .map(|path| InnerUnpackFile {
+                relative_path: RelativePath::parse(path).expect("file"),
+                size_bytes: 10,
+            })
+            .collect::<Vec<_>>();
+        *installer.unpacked_setup.lock().expect("unpacked setup") = Some(UnpackedSetup {
+            record: record.clone(),
+            files: files.clone(),
+            start_command: Some("Bin\\sgs.exe".to_owned()),
+        });
+        let progress = RecordingProgress {
+            published: Mutex::new(Vec::new()),
+        };
+        let unpacked_files = MemoryUnpackedFiles::new(&preparations);
+
+        let prepared = setup_service(&unpacked_files, Arc::clone(&installer))
+            .execute(
+                request(ArchiveRetentionPolicy::DeleteAfterVerifiedInstall),
+                &PackagePreparationCancellationToken::default(),
+                &progress,
+            )
+            .expect("installation");
+
+        assert_eq!(
+            installer.executions.lock().expect("executions")[0].setup_unpack,
+            SetupUnpack::WhenRecognized(RelativePath::parse("Disk/VIPER.exe").expect("setup"))
+        );
+        let action = prepared.preferred_action.as_ref().expect("start program");
+        assert_eq!(action.relative_path.as_str(), "Disk/Bin/SGS.EXE");
+        assert_eq!(action.reason_codes, vec!["setup_command"]);
+        assert_eq!(
+            prepared.content_root.as_ref().map(RelativePath::as_str),
+            Some("Disk/Bin")
+        );
+        assert_eq!(prepared.inner_unpack.as_ref(), Some(&record));
+        assert_eq!(
+            (prepared.installed_file_count, prepared.installed_bytes),
+            (3, 30)
+        );
+        assert_eq!(
+            preparations.saved.lock().expect("saved").last(),
+            Some(&prepared)
+        );
+        assert_eq!(*unpacked_files.files.lock().expect("files"), files);
+        let published = progress.published.lock().expect("published");
+        for stage in [
+            PackagePreparationStage::CleaningSources,
+            PackagePreparationStage::Completed,
+        ] {
+            let counters = &published
+                .iter()
+                .find(|progress| progress.stage == stage)
+                .expect("stage published")
+                .counters;
+            assert_eq!(
+                (counters.total_files, counters.processed_bytes),
+                (3, 30),
+                "{stage:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_installer_the_adapter_does_not_know_is_installed_as_it_is() {
+        let preparations = Arc::new(MemoryPreparations {
+            saved: Mutex::new(Vec::new()),
+            fail_next_save: std::sync::atomic::AtomicBool::new(false),
+        });
+        let installer = Arc::new(recording_installer(false, false));
+        let unpacked_files = MemoryUnpackedFiles::new(&preparations);
+        unpacked_files
+            .files
+            .lock()
+            .expect("files")
+            .push(InnerUnpackFile {
+                relative_path: RelativePath::parse("Disk/Old.exe").expect("file"),
+                size_bytes: 1,
+            });
+
+        let prepared = setup_service(&unpacked_files, Arc::clone(&installer))
+            .execute(
+                request(ArchiveRetentionPolicy::Keep),
+                &PackagePreparationCancellationToken::default(),
+                &NoopProgress,
+            )
+            .expect("installation");
+
+        assert!(matches!(
+            installer.executions.lock().expect("executions")[0].setup_unpack,
+            SetupUnpack::WhenRecognized(_)
+        ));
+        assert_eq!(prepared.inner_unpack, None);
+        assert_eq!(
+            prepared
+                .preferred_action
+                .map(|action| action.relative_path.as_str().to_owned()),
+            Some("Disk/VIPER.exe".to_owned())
+        );
+        assert_eq!(
+            prepared.content_root.as_ref().map(RelativePath::as_str),
+            Some("Disk")
+        );
+        assert!(unpacked_files.files.lock().expect("files").is_empty());
+    }
+
+    /// A package of one program, which its inspection takes for the game.
+    fn setup_service(
+        unpacked_files: &Arc<MemoryUnpackedFiles>,
+        installer: Arc<RecordingInstaller>,
+    ) -> PackagePreparationService {
+        let mut installation = installation();
+        let inspection = installation
+            .detection
+            .package_inspection
+            .as_mut()
+            .expect("inspection");
+        inspection.entry_count = 1;
+        inspection.file_count = 1;
+        inspection.install_plan.content_root = Some(RelativePath::parse("Disk").expect("root"));
+        inspection.install_plan.preferred_action = Some(PackageLaunchCandidate {
+            action: dla_domain::installation::LaunchActionKind::LaunchExecutable,
+            relative_path: RelativePath::parse("Disk/VIPER.exe").expect("program"),
+            supported_platforms: vec![InstallationPlatform::Windows],
+            confidence: dla_domain::installation::InferenceConfidence::Low,
+            reason_codes: vec!["windows_executable".to_owned()],
+            expected_sha256: None,
+        });
+        PackagePreparationService::new(
+            Arc::new(MemoryInstallations { installation }),
+            Arc::clone(&unpacked_files.preparations) as Arc<dyn PackagePreparationStore>,
+            Arc::clone(unpacked_files) as Arc<dyn UnpackedFileStore>,
+            Arc::new(FixedManifest {
+                paths: vec!["Disk/VIPER.exe"],
+                reads: AtomicUsize::new(0),
+            }),
+            installer,
+        )
+    }
+
+    fn two_file_manifest() -> FixedManifest {
+        FixedManifest {
+            paths: vec!["Work/Game.exe", "Work/data.bin"],
+            reads: AtomicUsize::new(0),
+        }
+    }
+
     fn service(
         preparations: Arc<MemoryPreparations>,
         installer: Arc<RecordingInstaller>,
@@ -972,7 +1435,9 @@ mod tests {
             Arc::new(MemoryInstallations {
                 installation: installation(),
             }),
-            preparations,
+            Arc::clone(&preparations) as Arc<dyn PackagePreparationStore>,
+            MemoryUnpackedFiles::new(&preparations),
+            Arc::new(two_file_manifest()),
             installer,
         )
     }
@@ -981,6 +1446,8 @@ mod tests {
         RecordingInstaller {
             cancel_after_extract,
             delete_error,
+            unpacked_setup: Mutex::new(None),
+            install_information_start: Mutex::new(None),
             rollbacks: Mutex::new(Vec::new()),
             executions: Mutex::new(Vec::new()),
             destination_preview: Mutex::new(None),

@@ -1,4 +1,5 @@
 export { ActiveLaunchPill } from "./ActiveLaunchPill";
+export { CloseLauncherDialog } from "./CloseLauncherDialog";
 export { MediaDock } from "./MediaDock";
 export { ReaderProvider, useReader } from "./ReaderProvider";
 export { ReaderOverlay } from "./ReaderOverlay";
@@ -24,6 +25,13 @@ export type {
   FileNameReport,
   GameCheat,
   GameCheats,
+  FixAction,
+  FixFailure,
+  FixOffer,
+  FixStage,
+  FixTurnedOff,
+  GameFixProgress,
+  GameFixView,
   GameRuntime,
   GameSaves,
   GameVersion,
@@ -41,6 +49,7 @@ export type {
   LaunchAdapter,
   LaunchActivity,
   LaunchActivityStatus,
+  LauncherCloseRequest,
   LaunchOptions,
   LaunchOptionsRequest,
   MediaPlayerKind,
@@ -69,6 +78,9 @@ export type {
   OwnWorkDetails,
   OwnWorkKind,
   PersonalizationAnchor,
+  QuickExitOffer,
+  StartProgramChoice,
+  StartProgramOption,
   PersonalizedRecommendationItem,
   PackageDestinationConflictPolicy,
   PackageDestinationPreview,

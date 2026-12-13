@@ -10,3 +10,19 @@ DLsite or EISYS.
 
 Third-party dependencies remain under their respective licenses. Their package
 names and exact versions are recorded in pnpm-lock.yaml and tauri2/Cargo.lock.
+
+The desktop packages also install programs that are not in those lock files,
+each listed in About under Included software, where a License button shows its
+license text (the Linux packages also install the texts under licenses/):
+cloudflared (Apache-2.0) and the 7-Zip console tool (LGPL-2.1 with
+the unRAR restriction), fetched by tauri2/scripts/fetch-cloudflared.sh and
+fetch-7zip.sh, and on Linux gamescope (BSD-2-Clause; built by
+tauri2/scripts/build-gamescope.sh from a pinned upstream commit with the
+patches in tauri2/patches/gamescope, which change gamescope's source and carry
+its context lines). The notices of the software gamescope links statically
+are written beside it as licenses/gamescope-third-party.txt.
+
+Two effect files in tauri2/crates/dla-launch/effects are ports of software
+under the MIT license, whose notices they keep in their opening comment:
+dla-xbr.fx (xBR-lv2, Copyright (C) 2011-2022 Hyllian) and dla-lines.fx
+(Anime4K v3.2 Deblur DoG, Copyright (c) 2019-2021 bloc97).

@@ -5,7 +5,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use dla_domain::{
-    cheat::{Cheat, CheatSheet, GameCheats},
+    cheat::{Cheat, CheatSheet, GameCheats, standard_cheats},
     game_engine::{GameEngine, GameEngineDetection},
     installation::{InstallationId, RelativePath},
     package::GameVersion,
@@ -118,14 +118,16 @@ pub trait CheatFolder: Send + Sync {
 #[serde(rename_all = "camelCase")]
 pub struct CheatsView {
     pub installation_id: InstallationId,
-    /// The launcher has cheats for the game as it is installed.
+    /// The launcher has a cheat script for the game as it is installed.
     pub available: bool,
     pub on: bool,
-    /// The versions of the game the cheats were tried on.
+    /// The versions of the game the cheats were tried on; none without a
+    /// sheet.
     pub tested: Vec<GameVersion>,
     /// The version installed, when the launcher knows it.
     pub installed: Option<GameVersion>,
-    /// The revision of the work's sheet; 0 without one.
+    /// The revision of the work's sheet; 0 when the cheats are the standard
+    /// ones, offered without a sheet.
     pub revision: u32,
     pub sheets_checked_at: Option<String>,
     pub cheats: Vec<CheatView>,
@@ -140,6 +142,35 @@ pub struct CheatView {
     pub name: BTreeMap<String, String>,
     pub on: bool,
     pub changes_save: bool,
+    /// Works on what every game of the engine has, not on something of
+    /// this work.
+    pub standard: bool,
+}
+
+/// The cheats offered for a game: the work's sheet when it is for the
+/// engine found, else the standard ones.
+struct Offered {
+    sheet: Option<CheatSheet>,
+    cheats: Vec<Cheat>,
+}
+
+impl Offered {
+    fn of(sheet: Option<CheatSheet>, engine: GameEngine) -> Self {
+        match sheet.filter(|sheet| sheet.engines.contains(&engine)) {
+            Some(sheet) => Self {
+                cheats: sheet.cheats.clone(),
+                sheet: Some(sheet),
+            },
+            None => Self {
+                sheet: None,
+                cheats: standard_cheats(),
+            },
+        }
+    }
+
+    fn has(&self, id: &str) -> bool {
+        self.cheats.iter().any(|cheat| cheat.id == id)
+    }
 }
 
 pub struct CheatService {
@@ -171,37 +202,37 @@ impl CheatService {
     }
 
     pub fn read(&self, installation_id: &InstallationId) -> Result<CheatsView, CheatError> {
-        let record = self.store.read_game_cheats(installation_id)?;
+        let record = self
+            .store
+            .read_game_cheats(installation_id)?
+            .filter(|record| record.enabled);
         let (sheet, root, installed) = self.game(installation_id)?;
-        let on = record.as_ref().is_some_and(|record| record.enabled);
-        let sheet = match sheet {
+        let engine = match &record {
             // A game already set up is not examined again.
-            Some(sheet) if on => Some(sheet),
-            Some(sheet) => self.usable(&sheet, &root)?.map(|_| sheet),
-            None => None,
+            Some(record) => Some(record.engine),
+            None => self.scripted(&root)?.map(|detection| detection.engine),
         };
+        let offered = engine.map(|engine| Offered::of(sheet, engine));
+        let sheet = offered.as_ref().and_then(|offered| offered.sheet.as_ref());
         Ok(CheatsView {
             installation_id: installation_id.clone(),
-            available: sheet.is_some(),
-            on: on && sheet.is_some(),
-            tested: sheet
-                .as_ref()
-                .map(|sheet| sheet.tested.clone())
-                .unwrap_or_default(),
+            available: offered.is_some(),
+            on: record.is_some(),
+            tested: sheet.map(|sheet| sheet.tested.clone()).unwrap_or_default(),
             installed,
-            revision: sheet.as_ref().map_or(0, |sheet| sheet.revision),
+            revision: sheet.map_or(0, |sheet| sheet.revision),
             sheets_checked_at: self.sheets.checked_at(),
-            cheats: sheet
+            cheats: offered
                 .iter()
-                .flat_map(|sheet| &sheet.cheats)
+                .flat_map(|offered| &offered.cheats)
                 .map(|cheat| CheatView {
                     id: cheat.id.clone(),
                     name: cheat.name.clone(),
-                    on: on
-                        && record
-                            .as_ref()
-                            .is_some_and(|record| record.on.contains(&cheat.id)),
+                    on: record
+                        .as_ref()
+                        .is_some_and(|record| record.on.contains(&cheat.id)),
                     changes_save: cheat.effect.changes_save(),
+                    standard: cheat.effect.is_standard(),
                 })
                 .collect(),
         })
@@ -215,12 +246,12 @@ impl CheatService {
     ) -> Result<CheatsView, CheatError> {
         if self.enabled(installation_id)?.is_none() {
             let (sheet, root, _) = self.game(installation_id)?;
-            let sheet = sheet.ok_or(CheatError::NoCheats)?;
-            let detection = self.usable(&sheet, &root)?.ok_or(CheatError::NoCheats)?;
+            let detection = self.scripted(&root)?.ok_or(CheatError::NoCheats)?;
             let plugin = self
                 .folder
                 .plugin(detection.engine)
                 .ok_or(CheatError::NoCheats)?;
+            let offered = Offered::of(sheet, detection.engine);
             self.saves.back_up(installation_id, &turned_on_at)?;
             let changes = self.folder.install(&root, &detection)?;
             let record = GameCheats {
@@ -240,7 +271,7 @@ impl CheatService {
                     .remove(&root, record.engine, record.game_folder.as_ref());
                 return Err(error);
             }
-            self.write_state(&root, &record, &sheet)?;
+            self.write_state(&root, &record, &offered)?;
         }
         self.read(installation_id)
     }
@@ -268,8 +299,8 @@ impl CheatService {
     ) -> Result<CheatsView, CheatError> {
         let mut record = self.enabled(installation_id)?.ok_or(CheatError::NotOn)?;
         let (sheet, root, _) = self.game(installation_id)?;
-        let sheet = sheet.ok_or(CheatError::NoCheats)?;
-        if sheet.cheat(cheat).is_none() {
+        let offered = Offered::of(sheet, record.engine);
+        if !offered.has(cheat) {
             return Err(CheatError::UnknownCheat(cheat.to_owned()));
         }
         record.on.retain(|id| id != cheat);
@@ -277,7 +308,7 @@ impl CheatService {
             record.on.push(cheat.to_owned());
         }
         self.store.save_game_cheats(&record)?;
-        self.write_state(&root, &record, &sheet)?;
+        self.write_state(&root, &record, &offered)?;
         self.read(installation_id)
     }
 
@@ -298,15 +329,13 @@ impl CheatService {
             .plugin(record.engine)
             .ok_or(CheatError::NoCheats)?;
         let changes = self.folder.install(&root, &detection)?;
-        // A newer launcher may have dropped a cheat from the sheet.
+        let offered = Offered::of(sheet, record.engine);
+        // A newer sheet may have dropped a cheat, or a first sheet for the
+        // work one of the standard ones.
         let known = record
             .on
             .iter()
-            .filter(|id| {
-                sheet
-                    .as_ref()
-                    .is_some_and(|sheet| sheet.cheat(id).is_some())
-            })
+            .filter(|id| offered.has(id))
             .cloned()
             .collect::<Vec<_>>();
         if plugin != record.plugin || changes != record.changes || known != record.on {
@@ -315,12 +344,7 @@ impl CheatService {
             record.on = known;
             self.store.save_game_cheats(&record)?;
         }
-        match sheet {
-            Some(sheet) => self.write_state(&root, &record, &sheet),
-            None => self
-                .folder
-                .write_state(&root, record.engine, record.game_folder.as_ref(), &[]),
-        }
+        self.write_state(&root, &record, &offered)
     }
 
     fn enabled(&self, installation_id: &InstallationId) -> Result<Option<GameCheats>, CheatError> {
@@ -334,9 +358,9 @@ impl CheatService {
         &self,
         root: &str,
         record: &GameCheats,
-        sheet: &CheatSheet,
+        offered: &Offered,
     ) -> Result<(), CheatError> {
-        let cheats = sheet
+        let cheats = offered
             .cheats
             .iter()
             .map(|cheat| (cheat, record.on.contains(&cheat.id)))
@@ -345,17 +369,13 @@ impl CheatService {
             .write_state(root, record.engine, record.game_folder.as_ref(), &cheats)
     }
 
-    /// The game found in the folder, when the sheet is for its engine and
-    /// the launcher has a script for it.
-    fn usable(
-        &self,
-        sheet: &CheatSheet,
-        root: &str,
-    ) -> Result<Option<GameEngineDetection>, CheatError> {
-        Ok(self.folder.detect(root)?.filter(|detection| {
-            sheet.engines.contains(&detection.engine)
-                && self.folder.plugin(detection.engine).is_some()
-        }))
+    /// The game found in the folder, when the launcher has a cheat script
+    /// for its engine.
+    fn scripted(&self, root: &str) -> Result<Option<GameEngineDetection>, CheatError> {
+        Ok(self
+            .folder
+            .detect(root)?
+            .filter(|detection| self.folder.plugin(detection.engine).is_some()))
     }
 
     /// The work's cheat sheet, the folder the installation is played from,
@@ -635,7 +655,7 @@ mod tests {
     }
 
     #[test]
-    fn offers_cheats_only_for_a_work_with_a_sheet_for_the_game_found() {
+    fn offers_the_works_sheet_for_the_game_found() {
         let folder = Folder::of(Some(GameEngine::RpgMakerMz));
         let view = service(&folder, Some(sheet())).0.read(&id()).unwrap();
         assert!(view.available);
@@ -650,16 +670,72 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("max_money", false, true), ("no_damage", false, false)]
         );
+        assert!(view.cheats.iter().all(|cheat| cheat.standard));
         assert!(view.cheats[0].name.is_empty());
         assert_eq!(view.cheats[1].name["en"], "Unhurt");
 
-        for (engine, sheet) in [
-            (Some(GameEngine::RpgMakerMz), None),
-            (Some(GameEngine::RpgMakerVxAce), Some(sheet())),
-            (None, Some(sheet())),
-        ] {
+        let mut with_gallery = sheet();
+        with_gallery.cheats.push(Cheat {
+            id: "gallery".to_owned(),
+            name: BTreeMap::new(),
+            effect: CheatEffect::Variables {
+                from: 501,
+                to: 564,
+                below: 1,
+                value: 2,
+            },
+        });
+        let view = service(&folder, Some(with_gallery)).0.read(&id()).unwrap();
+        assert_eq!(
+            view.cheats
+                .iter()
+                .map(|cheat| cheat.standard)
+                .collect::<Vec<_>>(),
+            [true, true, false]
+        );
+    }
+
+    #[test]
+    fn offers_the_standard_cheats_for_a_game_without_a_sheet_for_its_engine() {
+        let mut for_another_engine = sheet();
+        for_another_engine.engines = vec![GameEngine::RpgMakerVxAce];
+        for sheet in [None, Some(for_another_engine)] {
+            let folder = Folder::of(Some(GameEngine::RpgMakerMz));
+            let (service, records) = service(&folder, sheet);
+            let view = service.read(&id()).unwrap();
+            assert!(view.available && !view.on);
+            assert_eq!((view.revision, view.tested.len()), (0, 0));
+            assert_eq!(
+                view.cheats
+                    .iter()
+                    .map(|cheat| (cheat.id.as_str(), cheat.changes_save, cheat.standard))
+                    .collect::<Vec<_>>(),
+                [
+                    ("max_money", true, true),
+                    ("max_level", true, true),
+                    ("no_damage", false, true),
+                    ("no_encounters", false, true),
+                ]
+            );
+
+            assert!(service.turn_on(&id(), "now".to_owned()).unwrap().on);
+            folder.calls();
+            let view = service.set(&id(), "max_level", true).unwrap();
+            assert_eq!(folder.calls(), ["state 4 on [max_level]"]);
+            assert!(view.cheats[1].on);
+            assert!(matches!(
+                service.set(&id(), "gallery", true),
+                Err(CheatError::UnknownCheat(_))
+            ));
+            assert_eq!(records.0.lock().unwrap().clone().unwrap().on, ["max_level"]);
+        }
+    }
+
+    #[test]
+    fn offers_nothing_for_a_game_the_launcher_has_no_script_for() {
+        for engine in [Some(GameEngine::RpgMakerVxAce), None] {
             let folder = Folder::of(engine);
-            let (service, _) = service(&folder, sheet);
+            let (service, _) = service(&folder, Some(sheet()));
             let view = service.read(&id()).unwrap();
             assert!(!view.available);
             assert!(view.cheats.is_empty());
@@ -794,6 +870,30 @@ mod tests {
             folder.calls(),
             ["install /library/RJ01", "state 1 on [no_damage]"]
         );
+        assert_eq!(
+            later_records.0.lock().unwrap().clone().unwrap().on,
+            ["no_damage"]
+        );
+    }
+
+    #[test]
+    fn a_game_on_the_standard_cheats_follows_a_sheet_that_comes_later() {
+        let folder = Folder::of(Some(GameEngine::RpgMakerMz));
+        let (first, records) = service(&folder, None);
+        first.turn_on(&id(), "now".to_owned()).unwrap();
+        first.set(&id(), "max_level", true).unwrap();
+        first.set(&id(), "no_damage", true).unwrap();
+        folder.calls();
+
+        let (later, later_records) = service(&folder, Some(sheet()));
+        *later_records.0.lock().unwrap() = records.0.lock().unwrap().clone();
+        later.refresh(&id()).unwrap();
+        assert_eq!(
+            folder.calls(),
+            ["install /library/RJ01", "state 2 on [no_damage]"]
+        );
+        let view = later.read(&id()).unwrap();
+        assert_eq!((view.on, view.revision), (true, 1));
         assert_eq!(
             later_records.0.lock().unwrap().clone().unwrap().on,
             ["no_damage"]

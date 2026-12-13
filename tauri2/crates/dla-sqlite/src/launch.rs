@@ -24,7 +24,7 @@ impl LaunchOptionStore for SqliteLibraryStore {
             connection
                 .prepare_cached(
                     "SELECT japanese_locale, video_player, audio_player, window_scale, refresh_rate,
-                            picture_filter, performance_overlay, cursor_hide_delay
+                            picture_filter, performance_overlay, cursor_hide_delay, hover_bar
                      FROM library_launch_option WHERE installation_id = ?1",
                 )?
                 .query_row([installation_id.0.as_str()], |row| {
@@ -43,6 +43,7 @@ impl LaunchOptionStore for SqliteLibraryStore {
                             .and_then(PictureFilter::parse),
                         performance_overlay: row.get(6)?,
                         cursor_hide_delay: row.get(7)?,
+                        hover_bar: row.get(8)?,
                     })
                 })
                 .optional()
@@ -57,14 +58,15 @@ impl LaunchOptionStore for SqliteLibraryStore {
         options: LaunchOptions,
     ) -> Result<(), LaunchError> {
         self.with_connection(|connection| {
-            connection.prepare_cached("INSERT INTO library_launch_option (installation_id, japanese_locale, video_player, audio_player, window_scale, refresh_rate, picture_filter, performance_overlay, cursor_hide_delay)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            connection.prepare_cached("INSERT INTO library_launch_option (installation_id, japanese_locale, video_player, audio_player, window_scale, refresh_rate, picture_filter, performance_overlay, cursor_hide_delay, hover_bar)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT (installation_id) DO UPDATE
                  SET japanese_locale = excluded.japanese_locale, video_player = excluded.video_player,
                      audio_player = excluded.audio_player, window_scale = excluded.window_scale,
                      refresh_rate = excluded.refresh_rate, picture_filter = excluded.picture_filter,
                      performance_overlay = excluded.performance_overlay,
-                     cursor_hide_delay = excluded.cursor_hide_delay")?.execute(
+                     cursor_hide_delay = excluded.cursor_hide_delay,
+                     hover_bar = excluded.hover_bar")?.execute(
                 params![
                     installation_id.0,
                     options.japanese_locale,
@@ -74,7 +76,8 @@ impl LaunchOptionStore for SqliteLibraryStore {
                     options.refresh_rate,
                     options.picture_filter.map(|filter| filter.to_string()),
                     options.performance_overlay,
-                    options.cursor_hide_delay
+                    options.cursor_hide_delay,
+                    options.hover_bar
                 ],
             )
         })
@@ -380,7 +383,7 @@ mod tests {
             Installation, InstallationDetection, InstallationId, InstallationOverrides,
             InstallationPlatform, InstallationStatus, LaunchActionKind,
         },
-        launch::{LaunchActivityId, LaunchActivityStatus, LaunchAdapter, Sharpness},
+        launch::{LaunchActivityId, LaunchActivityStatus, LaunchAdapter, Strength},
     };
     use tempfile::tempdir;
 
@@ -430,7 +433,7 @@ mod tests {
                     height: 960,
                 }),
                 Some(120),
-                Some(PictureFilter::Fsr(Sharpness::Strong)),
+                Some(PictureFilter::Fsr(Strength::Strong)),
                 Some(3000),
             ),
             (
@@ -451,6 +454,7 @@ mod tests {
                 picture_filter,
                 performance_overlay: cursor_hide_delay.is_some(),
                 cursor_hide_delay,
+                hover_bar: refresh_rate != Some(60),
             };
             store
                 .save_launch_options(&installation_id, options.clone())

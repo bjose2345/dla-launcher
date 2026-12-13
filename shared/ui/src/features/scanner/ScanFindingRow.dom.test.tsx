@@ -123,6 +123,7 @@ describe("ScanFindingRow", () => {
         outcome,
         install: {
           installationId: "installation-1",
+          rootId: "root-1",
           key: "package:entry:new",
           name: "RJ01000001 new.zip",
           workCode: "RJ01000001",

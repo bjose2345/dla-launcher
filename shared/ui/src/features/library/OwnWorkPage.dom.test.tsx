@@ -48,15 +48,38 @@ describe("OwnWorkPage", () => {
     expect(screen.getByText("No sample images yet. Pick some in Edit metadata.")).toBeTruthy();
     expect(screen.getByText("No description yet.")).toBeTruthy();
   });
+
+  it("says beside the code and by Play that a game runs only on Windows, and keeps Play", async () => {
+    const game = installation();
+    game.overrides.preferredAction = { action: "launch_executable", target: { kind: "relative_path", path: "Game.exe" } };
+    const readWindowsOnly = vi.fn().mockResolvedValue(true);
+    renderPage(details(), game, readWindowsOnly);
+
+    const chip = await screen.findByText("Windows only");
+    expect(chip.previousElementSibling?.previousElementSibling?.textContent).toContain("D_123456");
+    const notice = screen.getByText("Not supported on Linux").closest(".runtime-notice")!;
+    expect(notice.textContent).toContain("This game runs only on Windows.");
+    expect(notice.querySelector("button")).toBeNull();
+    const play = screen.getByRole("button", { name: /^Play/ }) as HTMLButtonElement;
+    expect(play.disabled).toBe(false);
+    expect(readWindowsOnly).toHaveBeenCalledTimes(1);
+    expect(readWindowsOnly).toHaveBeenCalledWith("installation-1");
+  });
 });
 
-function renderPage(own: OwnWorkDetails | null) {
+function renderPage(
+  own: OwnWorkDetails | null,
+  entry: Installation = installation(),
+  readWindowsOnly?: (installationId: string) => Promise<boolean>,
+) {
   const gateway = {
-    readInstallation: vi.fn().mockResolvedValue(installation()),
+    readWindowsOnly,
+    readInstallation: vi.fn().mockResolvedValue(entry),
     readOwnWorkDetails: vi.fn().mockResolvedValue(own),
     readPreparedPackage: vi.fn().mockResolvedValue(null),
     ownWorkArtworkUrl: vi.fn((installationId: string, artworkId: string) => `art:${installationId}:${artworkId}`),
     listInstallationLaunchHistory: vi.fn().mockResolvedValue([]),
+    readShelves: vi.fn().mockResolvedValue({ launchTotals: [] }),
     readMediaSession: vi.fn(),
     readOpenPersonalizedMediaSession: vi.fn().mockResolvedValue(null),
   } as unknown as LibraryGateway;

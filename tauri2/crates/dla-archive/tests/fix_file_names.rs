@@ -118,6 +118,7 @@ fn fix(start_file_chosen: bool) -> Installation {
                 preferred_action: start_file_chosen.then(|| ManualLaunchSelection {
                     action: LaunchActionKind::LaunchExecutable,
                     target: LaunchTarget::RelativePath(path(FILES[0].0)),
+                    chosen_by: Default::default(),
                 }),
                 ..InstallationOverrides::default()
             },
@@ -126,6 +127,7 @@ fn fix(start_file_chosen: bool) -> Installation {
         })
         .expect("installation");
     let service = LibraryMaintenanceService::new(
+        store.clone(),
         store.clone(),
         store.clone(),
         store.clone(),

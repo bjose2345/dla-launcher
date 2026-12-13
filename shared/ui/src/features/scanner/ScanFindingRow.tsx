@@ -26,7 +26,7 @@ import { localizedName, workTitle } from "../catalog/localizedNames";
 import { versionLabel } from "../library/GameCheatsTab";
 import type { ManageTab } from "../library/LibraryManageDrawer";
 import type { PackagePreparationProgress } from "../library/types";
-import { packagePreparationPercent } from "../library/usePackagePreparationProgress";
+import { packagePreparationPercent, unpackingSetupText } from "../library/usePackagePreparationProgress";
 import type { SearchGateway } from "../search/types";
 import { findingConfidence, findingName, findingRelease } from "./scanFindings";
 import type {
@@ -66,6 +66,7 @@ export function ScanFindingRow({
   install,
   progress,
   busy,
+  isNew = false,
   catalogGateway,
   searchGateway,
   onAdd,
@@ -82,6 +83,8 @@ export function ScanFindingRow({
   install: ScanInstall | undefined;
   progress: PackagePreparationProgress | null;
   busy: boolean;
+  /** Found since the user last had this folder's list on screen. */
+  isNew?: boolean;
   catalogGateway: Pick<CatalogDetailGateway, "readWorks">;
   searchGateway?: Pick<SearchGateway, "search">;
   onAdd: (item: AddScanFinding) => void;
@@ -157,6 +160,7 @@ export function ScanFindingRow({
           {finding.state === "unknown" && !work ? <em>{t("scanner.unknownWork")}</em> : null}
         </div>
         <div className="scan-finding-facts">
+          {isNew ? <span className="scan-finding-chip is-newer">{t("scanner.new")}</span> : null}
           <span className="scan-finding-chip">{kindLabel(finding, locale, t)}</span>
           {finding.state === "ready" && confidence ? (
             <span className="scan-finding-chip is-match">
@@ -450,9 +454,9 @@ function InstallProgress({
         <LoaderCircle className="app-spin" aria-hidden="true" />
         {status === "queued"
           ? t("scanner.status.queued")
-          : percent === null
+          : unpackingSetupText(t, progress, percent) ?? (percent === null
             ? t("scanner.status.installing")
-            : t("scanner.status.installingPercent", { percent })}
+            : t("scanner.status.installingPercent", { percent }))}
       </span>
       <ProgressBar
         percent={percent}

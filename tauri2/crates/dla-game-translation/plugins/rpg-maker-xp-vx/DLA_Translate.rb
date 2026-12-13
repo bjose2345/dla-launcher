@@ -78,6 +78,17 @@ module DLA_Translate
   XP_ROW = 32
   XP_MARGIN = 12
   VX_FACE = 112
+  # A speaker's name alone on a message's first line, as a game without a
+  # name window writes it: lenticular brackets, colour codes around them.
+  NAME_OPEN = [0x3010].pack("U")
+  NAME_CLOSE = [0x3011].pack("U")
+  NAME_SPACE = [0x3000].pack("U")
+  NAME_CODES = '(?:\\\\[A-Za-z]+\[\d+\])*'
+  NAME_START = /\A#{NAME_CODES}#{NAME_OPEN}/u
+  NAME_LINE = /\A#{NAME_CODES}#{NAME_OPEN}[^#{NAME_CLOSE}]*#{NAME_CLOSE}#{NAME_CODES}[ #{NAME_SPACE}]*\z/u
+  # That name at the head of the English: the model writes either kind of
+  # bracket and does not always keep the line break after it.
+  NAME_HEAD = /\A(#{NAME_CODES}(?:#{NAME_OPEN}|\[)(?:\\[A-Za-z]+\[\d+\]|[^#{NAME_CLOSE}\]\n])*(?:#{NAME_CLOSE}|\])#{NAME_CODES})[ \n#{NAME_SPACE}]*/u
   # The XRXS message window: its text surface is 16 pixels narrower than
   # the window and text starts 4 pixels in; a face takes 120.
   XRXS_EDGE = 24
@@ -669,10 +680,28 @@ module DLA_Translate
         lines << list[at].parameters[0].to_s
         at += 1
       end
-      [english(lines.join("\n")), lines.size]
+      japanese = lines.join("\n")
+      [english(japanese), lines.size, japanese]
     rescue StandardError => error
       log("message: #{error.message}")
       [nil, 0]
+    end
+
+    # The name's line and the speech of a message's English, when the
+    # Japanese has a speaker's name alone on its first line: the name keeps
+    # that line, where the game's window has its place.
+    def name_and_speech(japanese, english)
+      first = japanese.to_s.split("\n", 2)
+      return nil unless first.size == 2
+      if first[0] =~ NAME_LINE && (match = NAME_HEAD.match(english))
+        head, speech = match[1], match.post_match
+      elsif first[0] =~ NAME_START && english.index("\n")
+        head, speech = english.split("\n", 2)
+      end
+      head && !speech.to_s.strip.empty? ? [head, speech] : nil
+    rescue StandardError => error
+      log("name: #{error.message}")
+      nil
     end
 
     # XP: the message window draws $game_temp.message_text, the message's
@@ -689,22 +718,32 @@ module DLA_Translate
         return fit_xp_message(window)
       end
       $game_temp.dla_pending = nil
-      english, count = pending
+      english, count, japanese = pending
       english = with_variable_texts(english)
       lines = $game_temp.message_text.split("\n", -1)
       lines.pop if lines.last == ""
       return nil if lines.size < count
       rest = lines[count..-1]
+      head, speech = name_and_speech(japanese, english)
       width, size = own_surface(window, english)
       if width
-        wrapped, size = wrap(english, width, size), nil
+        wrapped, size = wrap(speech || english, width, size), nil
       else
-        rows = window.contents.height / XP_ROW
-        available = rows - rest.size
+        available = window.contents.height / XP_ROW - rest.size
         available = 1 if available < 1
-        wrapped, size = fit_lines(english, window.contents.width - XP_MARGIN, available)
+        room = window.contents.width - XP_MARGIN
+        # XP shows one page: the name keeps its row when the speech fits
+        # the rows left under it.
+        under = head && available > 1 ? fit_lines(speech, room, available - 1) : nil
+        if under && under[0].count("\n") < available - 1
+          wrapped, size = under
+        else
+          head = nil
+          wrapped, size = fit_lines(english, room, available)
+        end
       end
       ours = wrapped.split("\n")
+      ours.unshift(head) if head
       $game_temp.message_text = (ours + rest).join("\n") + "\n"
       shift = ours.size - count
       $game_temp.choice_start += shift if $game_temp.choice_max > 0
@@ -869,22 +908,41 @@ module DLA_Translate
     end
 
     # VX: the message window takes $game_message.texts, the message's lines
-    # then the choices', and turns a page when they run past four.
+    # then the choices', and turns a page when they run past four. A name
+    # with a line of its own heads every page the speech needs.
     def replace_vx_message(window)
       pending = $game_message.dla_pending
       return unless pending
       $game_message.dla_pending = nil
-      english, count = pending
+      english, count, japanese = pending
       texts = $game_message.texts
       return if texts.size < count
       room = window.contents.width - ($game_message.face_name.empty? ? 0 : VX_FACE) - 4
-      ours = wrap(english, room).split("\n")
+      head, speech = name_and_speech(japanese, english)
+      ours = wrap(speech || english, room).split("\n")
+      if head
+        under = vx_rows - 1
+        rows, ours = ours, []
+        at = 0
+        while at < rows.size
+          ours << head
+          ours.concat(rows[at, under])
+          at += under
+        end
+      end
       texts[0, count] = ours
       shift = ours.size - count
       $game_message.choice_start += shift if $game_message.choice_max > 0
       $game_message.num_input_start += shift if $game_message.num_input_variable_id > 0
     rescue StandardError => error
       log("message: #{error.message}")
+    end
+
+    def vx_rows
+      rows = Window_Message.const_defined?(:MAX_LINE) ? Window_Message.const_get(:MAX_LINE).to_i : 4
+      rows > 1 ? rows : 4
+    rescue StandardError
+      4
     end
 
     # English is longer than the Japanese it replaces: wrapped to `width`

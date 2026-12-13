@@ -2,6 +2,7 @@ import {
   AppShell,
   type AppShellNavItem,
   type ReadOnlyDeepLinkTarget,
+  withCoverTransition,
 } from "@dla-launcher/shared-ui/app";
 import {
   CatalogPage,
@@ -12,13 +13,15 @@ import {
 import { DeliveryActivity } from "@dla-launcher/shared-ui/delivery/shell";
 import {
   ActiveLaunchPill,
+  CloseLauncherDialog,
   MediaDock,
   ReaderOverlay,
   manageTabs,
+  useLibraryAddRefresh,
   type ManageTab,
 } from "@dla-launcher/shared-ui/library/shell";
 import { parseSettingsSearch, usePresentation } from "@dla-launcher/shared-ui/preferences/shell";
-import { ScanInstallActivity } from "@dla-launcher/shared-ui/scanner/shell";
+import { ScanInstallActivity, useLookForNewWorks } from "@dla-launcher/shared-ui/scanner/shell";
 import { SupportRecoveryNotice } from "@dla-launcher/shared-ui/support/shell";
 import { lazy, Suspense, useCallback, type ReactNode } from "react";
 import {
@@ -46,7 +49,7 @@ import { tauriFileNameGateway, tauriLibraryGateway } from "./gateways/tauriLibra
 import { tauriSupportGateway } from "./gateways/tauriSupportGateway";
 import { tauriSystemGateway } from "./gateways/tauriSystemGateway";
 import { tauriTranslationGateway } from "./gateways/tauriTranslationGateway";
-import { includedSoftware } from "./includedSoftware";
+import { includedSoftware, includedSoftwareOnLinux } from "./includedSoftware";
 
 // The catalog is the default route and stays in the startup chunk; every other
 // page loads when it is first opened.
@@ -101,15 +104,25 @@ const aboutRoute = createRoute({
   component: AboutRoute,
 });
 
+// The list follows the package the build is for; a build outside the Tauri
+// CLI names no platform and gets what every desktop package has.
+const packagedSoftware =
+  __DLA_TARGET_PLATFORM__ === "android"
+    ? []
+    : __DLA_TARGET_PLATFORM__ === "linux"
+      ? [...includedSoftware, ...includedSoftwareOnLinux]
+      : includedSoftware;
+
 function AboutRoute() {
   return (
     <LazyRoute>
       <AboutPage
         systemGateway={tauriSystemGateway}
         windowGateway={tauriSystemGateway}
+        licenseGateway={tauriSystemGateway}
         onOpenProject={() => tauriSupportGateway.openProject()}
         version={`v${__DLA_LAUNCHER_VERSION__}`}
-        includedSoftware={__DLA_TARGET_PLATFORM__ === "android" ? [] : includedSoftware}
+        includedSoftware={packagedSoftware}
       />
     </LazyRoute>
   );
@@ -137,6 +150,8 @@ function SettingsRoute() {
         scannerRootGateway={tauriScannerGateway}
         windowGateway={tauriSystemGateway}
         translationGateway={translationGateway}
+        closeQuestion={__DLA_TARGET_PLATFORM__ !== "android"}
+        lookForNewWorks={__DLA_TARGET_PLATFORM__ !== "android"}
         tab={tab}
         onOpenWork={(code) => navigate({ to: "/works/$code", params: { code } })}
         onTabChange={(next) => navigate({ search: { tab: next } })}
@@ -176,9 +191,10 @@ const libraryRoute = createRoute({
 const libraryManageRoute = createRoute({
   getParentRoute: () => libraryRoute,
   path: "$installationId",
-  validateSearch: (search: Record<string, unknown>): { intent?: "install"; tab?: ManageTab } => ({
+  validateSearch: (search: Record<string, unknown>): { intent?: "install"; tab?: ManageTab; field?: "start" } => ({
     intent: search.intent === "install" ? "install" as const : undefined,
     tab: manageTabs.find((tab) => tab === search.tab),
+    field: search.field === "start" ? "start" as const : undefined,
   }),
 });
 
@@ -229,7 +245,7 @@ function DownloadsRoute() {
       <DownloadsPage
         gateway={tauriDeliveryGateway}
         catalogGateway={tauriCatalogGateway}
-        onOpenWork={(code) => navigate({ to: "/works/$code", params: { code } })}
+        onOpenWork={(code) => withCoverTransition(() => navigate({ to: "/works/$code", params: { code } }))}
         onOpenInstallation={(installationId) => navigate({ to: "/library", search: { show: installationId } })}
         onOpenExternal={openUrl}
       />
@@ -280,15 +296,29 @@ function RootRoute() {
   const navigate = useNavigate();
   const { t } = usePresentation();
   const showAndroidPackages = __DLA_TARGET_PLATFORM__ === "android";
+  const scannerOnScreen = Boolean(useMatch({ from: "/scanner", shouldThrow: false }));
+  const newWorks = useLookForNewWorks({
+    gateway: __DLA_TARGET_PLATFORM__ === "android" ? undefined : tauriScannerGateway,
+    progressGateway: tauriLibraryGateway,
+    deliveryGateway,
+    windowGateway: tauriSystemGateway,
+    scannerOnScreen,
+  });
+  useLibraryAddRefresh(__DLA_TARGET_PLATFORM__ === "android" ? undefined : tauriLibraryAddGateway);
   return (
     <>
       <AppShell
       candidate={t("app.candidate")}
-      navigation={launcherNavigation(t, showAndroidPackages)}
+      navigation={launcherNavigation(t, showAndroidPackages, newWorks)}
       launchIndicator={(
         <ActiveLaunchPill
           gateway={tauriLibraryGateway}
           onOpenLibrary={() => navigate({ to: "/library" })}
+          onChooseProgram={(installationId) => navigate({
+            to: "/library/$installationId",
+            params: { installationId },
+            search: { tab: "general", field: "start" },
+          })}
         />
       )}
       mediaDock={(
@@ -314,6 +344,7 @@ function RootRoute() {
             gateway={tauriScannerGateway}
             progressGateway={tauriLibraryGateway}
             catalogGateway={tauriCatalogGateway}
+            scannerOnScreen={scannerOnScreen}
             onOpenScanner={() => navigate({ to: "/scanner" })}
             onShowInLibrary={(installationId) => navigate({ to: "/library", search: { show: installationId } })}
           />
@@ -325,6 +356,7 @@ function RootRoute() {
         onOpenWork: (code) => navigate({ to: "/works/$code", params: { code } }),
       }}
       />
+      <CloseLauncherDialog gateway={tauriLibraryGateway} />
       <SupportRecoveryNotice
         gateway={tauriSupportGateway}
         onOpenSupport={() => navigate({ to: "/support" })}
@@ -336,11 +368,19 @@ function RootRoute() {
 function launcherNavigation(
   t: ReturnType<typeof usePresentation>["t"],
   showAndroidPackages: boolean,
+  newWorks: number,
 ): AppShellNavItem[] {
   const items: AppShellNavItem[] = [
     { to: "/", label: t("nav.catalog"), icon: "catalog", exact: true },
     { to: "/library", label: t("nav.library"), icon: "library" },
-    { to: "/scanner", label: t("nav.scanner"), icon: "scanner" },
+    {
+      to: "/scanner",
+      label: t("nav.scanner"),
+      icon: "scanner",
+      badge: newWorks > 0
+        ? { text: newWorks > 99 ? "99+" : String(newWorks), label: t("nav.scannerNew", { count: newWorks }) }
+        : undefined,
+    },
     { to: "/import", label: t("nav.import"), icon: "import" },
     ...(deliveryGateway
       ? [{ to: "/downloads", label: t("nav.downloads"), icon: "downloads" } satisfies AppShellNavItem]
@@ -402,6 +442,7 @@ function LibraryRoute() {
           ? {
             installationId: manage.params.installationId,
             tab: manage.search.tab ?? (manage.search.intent === "install" ? "files" : undefined),
+            field: manage.search.field,
           }
           : undefined}
         spotlight={show}
@@ -419,8 +460,10 @@ function LibraryRoute() {
             params: { installationId },
           })
         }
-        onOpenWork={(code) => navigate({ to: "/works/$code", params: { code } })}
-        onOpenOwnWork={(installationId) => navigate({ to: "/library/$installationId/work", params: { installationId } })}
+        onOpenWork={(code) => withCoverTransition(() => navigate({ to: "/works/$code", params: { code } }))}
+        onOpenOwnWork={(installationId) => withCoverTransition(() => (
+          navigate({ to: "/library/$installationId/work", params: { installationId } })
+        ))}
         onReinstallAndroidApp={(work) => navigate({
           to: "/android-packages",
           search: { work },
@@ -525,7 +568,7 @@ function CatalogRoute() {
       filters={filters}
       gateway={tauriCatalogGateway}
       onRouteChange={updateRoute}
-      onOpenWork={(code) => navigate({ to: "/works/$code", params: { code } })}
+      onOpenWork={(code) => withCoverTransition(() => navigate({ to: "/works/$code", params: { code } }))}
     />
   );
 }

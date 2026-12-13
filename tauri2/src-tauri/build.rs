@@ -67,7 +67,57 @@ fn main() {
         fs::read(ca_path).unwrap_or_default(),
     )
     .expect("write overlay CA");
+    embed_license_files(&manifest_directory, &out);
     tauri_build::build()
+}
+
+/// Compiles the license texts of the programs a package installs with the
+/// launcher into it, for About (ADR 0097). The fetched files are not in
+/// source control: a development build goes without a missing one, a
+/// release build stops.
+fn embed_license_files(manifest_directory: &std::path::Path, out: &std::path::Path) {
+    let tauri2 = manifest_directory.join("../../tauri2");
+    let files: &[(&str, &str)] = match env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("windows") => &[
+            ("7-zip", "src-tauri/binaries/7zip/windows/License.txt"),
+            ("cloudflared", "src-tauri/binaries/cloudflared/LICENSE"),
+            ("jmnedict", "crates/dla-translator/data/JMnedict-NOTICE.txt"),
+        ],
+        Ok("linux") => &[
+            ("7-zip", "src-tauri/binaries/7zip/linux/License.txt"),
+            ("cloudflared", "src-tauri/binaries/cloudflared/LICENSE"),
+            ("jmnedict", "crates/dla-translator/data/JMnedict-NOTICE.txt"),
+            ("gamescope", "src-tauri/binaries/gamescope/LICENSE"),
+            (
+                "gamescope-third-party",
+                "src-tauri/binaries/gamescope/THIRD-PARTY-LICENSES.txt",
+            ),
+        ],
+        _ => &[],
+    };
+    let release = env::var("PROFILE").as_deref() == Ok("release");
+    let mut entries = String::new();
+    for (name, relative) in files {
+        let path = tauri2.join(relative);
+        println!("cargo:rerun-if-changed={}", path.display());
+        if path.is_file() {
+            let path = path.to_str().expect("license file path is UTF-8");
+            entries.push_str(&format!("    ({name:?}, include_str!({path:?})),\n"));
+        } else if release {
+            panic!(
+                "tauri2/{relative} is missing: a release build carries the license texts of every included program; fetch or build it with tauri2/scripts first"
+            );
+        } else {
+            println!(
+                "cargo:warning=No license text at tauri2/{relative}; About shows no License button for it in this build."
+            );
+        }
+    }
+    fs::write(
+        out.join("license_files.rs"),
+        format!("pub(crate) const LICENSE_FILES: &[(&str, &str)] = &[\n{entries}];\n"),
+    )
+    .expect("write license file table");
 }
 
 /// Embeds the launcher's Cloudflare Access service token for the downloads

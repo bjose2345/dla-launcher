@@ -10,7 +10,7 @@ import {
   RefreshCw,
   Square,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Notice, type NoticeAction } from "../../app/Notice";
 import { useGatewaySubscription } from "../../app/useGatewaySubscription";
@@ -32,6 +32,14 @@ import type { DeliveryGateway } from "../delivery/types";
 import type { TranslationGateway } from "../translation/types";
 import { ScanFindingRow, type RowOutcome } from "./ScanFindingRow";
 import {
+  forgetListed,
+  readScannerMemory,
+  rememberListed,
+  rememberSeen,
+  unseenFindings,
+  useScannerMemory,
+} from "./scannerMemory";
+import {
   findingName,
   findingWorkCodes,
   groupFindings,
@@ -42,22 +50,28 @@ import type {
   ScanAddResult,
   ScanExtent,
   ScanFinding,
+  ScanFindingList,
+  ScanInstall,
   ScanProgress,
   ScanSessionView,
   ScannerGateway,
 } from "./types";
-import { scanInstallIsActive, scannerRootPreferenceKey } from "./types";
+import {
+  scanFindingsKey,
+  scanInstallIsActive,
+  scanIsActive,
+  scannerLatestKey,
+  scannerRootPreferenceKey,
+} from "./types";
 import { acceptScanInstallView, useScanInstalls } from "./useScanInstalls";
 
-const latestKey = ["scanner", "latest"] as const;
+const SETTLE_POLL_MS = 300;
 
 interface ScannerNotice {
-  tone: "success" | "progress" | "problem";
+  tone: "success" | "problem";
   title: string;
   detail?: string;
   actions: NoticeAction[];
-  /** An install this notice reports; it closes once the install settles. */
-  installationId?: string;
 }
 
 /**
@@ -107,39 +121,64 @@ export function ScannerPage({
   const [outcomes, setOutcomes] = useState<Record<string, RowOutcome>>({});
   const [notice, setNotice] = useState<ScannerNotice | null>(null);
   const [managing, setManaging] = useState<{ installationId: string; tab: ManageTab } | null>(null);
+  const memory = useScannerMemory();
+  // What the user had on screen before this visit; the rest of a list is new.
+  const [seenBefore] = useState(() => readScannerMemory().seen);
 
   const latest = useQuery({
-    queryKey: latestKey,
+    queryKey: scannerLatestKey,
     queryFn: () => gateway.readLatest(),
-    refetchInterval: (query) => isActive(query.state.data?.session.status) ? 750 : false,
+    refetchInterval: (query) => scanIsActive(query.state.data?.session.status) ? 750 : false,
   });
   const rootPreference = useQuery({
     queryKey: scannerRootPreferenceKey,
     queryFn: () => gateway.readRootPreference(),
   });
   const view = latest.data;
-  const sessionId = view?.session.id;
-  const completed = view?.session.status === "completed";
+  const active = scanIsActive(view?.session.status);
+  const automatic = Boolean(view && memory.automatic.includes(view.session.id));
+  // A look the launcher takes by itself leaves the last complete list of its
+  // folder on screen, and one that does not finish leaves it there.
+  const shown = view?.session.status === "completed"
+    ? view
+    : automatic && memory.listed?.root.id === view?.root.id ? memory.listed : null;
+  const looking = automatic && active && shown !== null;
+  const scanning = active && !looking;
+  const stopped = Boolean(view && !active && !shown && !automatic);
+  const shownId = shown?.session.id;
   const findings = useQuery({
-    queryKey: ["scanner", "findings", sessionId],
-    queryFn: () => gateway.listFindings(sessionId!),
-    enabled: Boolean(sessionId) && completed,
+    queryKey: scanFindingsKey(shownId),
+    queryFn: () => gateway.listFindings(shownId!),
+    // The look rewrites what this list was read from; it is read again after.
+    enabled: Boolean(shownId) && !looking,
+    placeholderData: (previous) => previous?.rootId === shown?.root.id ? previous : undefined,
   });
-  const issueCount = view?.session.counters.recoverableErrors ?? 0;
+  // A kept list whose session was pruned can no longer be read: it is
+  // forgotten, and the page shows the folder as one to scan.
+  const keptUnreadable = findings.isError && Boolean(shown) && shown?.session.id !== view?.session.id;
+  useEffect(() => {
+    if (keptUnreadable && shownId) forgetListed(shownId);
+  }, [keptUnreadable, shownId]);
+  const reported = scanning ? undefined : shown ?? view;
+  const issueCount = reported?.session.counters.recoverableErrors ?? 0;
   const issues = useQuery({
-    queryKey: ["scanner", "issues", sessionId],
-    queryFn: () => gateway.browseIssues({ sessionId: sessionId!, limit: 50, offset: 0 }),
-    enabled: Boolean(sessionId) && !isActive(view?.session.status) && issueCount > 0,
+    queryKey: ["scanner", "issues", reported?.session.id],
+    queryFn: () => gateway.browseIssues({ sessionId: reported!.session.id, limit: 50, offset: 0 }),
+    enabled: Boolean(reported) && issueCount > 0,
   });
   const installs = useScanInstalls(gateway);
   const progress = usePackagePreparationProgress(libraryGateway);
   const list = findings.data?.findings ?? [];
+  const rowOutcomes = useMemo<Record<string, RowOutcome>>(
+    () => ({ ...listedOutcomes(list, installs.data?.installs ?? [], findings.data?.rootId), ...outcomes }),
+    [list, installs.data, findings.data?.rootId, outcomes],
+  );
   const codes = useMemo(() => [...new Set([
     ...findingWorkCodes(list),
-    ...Object.values(outcomes).flatMap((outcome) => (
+    ...Object.values(rowOutcomes).flatMap((outcome) => (
       outcome.kind !== "refused" && outcome.workCode ? [outcome.workCode] : []
     )),
-  ])].sort(), [list, outcomes]);
+  ])].sort(), [list, rowOutcomes]);
   const works = useQuery({
     queryKey: catalogKeys.works(codes),
     queryFn: () => catalogGateway.readWorks(codes),
@@ -151,22 +190,50 @@ export function ScannerPage({
     [works.data],
   );
 
+  const shownBefore = useRef(shown);
   useEffect(() => {
+    const before = shownBefore.current;
+    shownBefore.current = shown;
+    if (!shown || before?.session.id === shown.session.id) return;
+    // What the user did on the list stays when a look renews it.
+    if (before?.root.id === shown.root.id && readScannerMemory().automatic.includes(shown.session.id)) return;
     setOutcomes({});
-  }, [sessionId]);
+  }, [shown]);
 
   useEffect(() => {
-    if (!notice?.installationId) return;
-    const install = installs.data?.installs.find((item) => item.installationId === notice.installationId);
-    if (install && !scanInstallIsActive(install.status)) setNotice(null);
-  }, [installs.data, notice]);
+    if (view) rememberListed(view);
+  }, [view]);
+
+  const shownList = findings.data;
+  useEffect(() => {
+    if (shownList) rememberSeen(shownList.rootId, shownList.findings.map((finding) => finding.key));
+  }, [shownList]);
+
+  // A look rewrites what the list on screen was read from, file by file, so a
+  // change waits for it to end. It then applies to the list the look read, or
+  // to the list on screen when the look did not finish. A look is stopped only
+  // by a scan the user starts in its place, which takes the list away and the
+  // change with it: then there is no session to apply to.
+  const settledSessionId = async (): Promise<string | null> => {
+    const isLook = (scan: ScanSessionView | null) => Boolean(scan && readScannerMemory().automatic.includes(scan.session.id));
+    let current = queryClient.getQueryData<ScanSessionView | null>(scannerLatestKey) ?? null;
+    const waited = isLook(current) && scanIsActive(current?.session.status);
+    while (current && scanIsActive(current.session.status) && isLook(current)) {
+      await new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
+      current = await gateway.readLatest();
+      queryClient.setQueryData(scannerLatestKey, current);
+    }
+    if (current?.session.status === "completed" && current.root.id === shown?.root.id) return current.session.id;
+    const takenOver = !isLook(current) || (waited && current?.session.status === "cancelled");
+    return takenOver ? null : shownId ?? null;
+  };
 
   const acceptStartedScan = async (started: ScanSessionView | null) => {
     if (!started) return;
     setLive(null);
     setNotice(null);
-    queryClient.setQueryData(latestKey, started);
-    await queryClient.invalidateQueries({ queryKey: latestKey });
+    queryClient.setQueryData(scannerLatestKey, started);
+    await queryClient.invalidateQueries({ queryKey: scannerLatestKey });
   };
   const startPreferred = useMutation({
     mutationFn: async () => {
@@ -188,12 +255,12 @@ export function ScannerPage({
   useGatewaySubscription(
     gateway.subscribeProgress.bind(gateway),
     (update) => {
-      queryClient.setQueryData<ScanSessionView | null>(latestKey, (current) => mergeProgress(current, update));
-      setLive(isActive(update.status)
+      queryClient.setQueryData<ScanSessionView | null>(scannerLatestKey, (current) => mergeProgress(current, update));
+      setLive(scanIsActive(update.status)
         ? { sessionId: update.sessionId, path: update.currentRelativePath, extent: update.extent ?? null }
         : null);
-      if (!isActive(update.status)) {
-        void queryClient.invalidateQueries({ queryKey: latestKey });
+      if (!scanIsActive(update.status)) {
+        void queryClient.invalidateQueries({ queryKey: scannerLatestKey });
       }
     },
     [gateway],
@@ -202,7 +269,7 @@ export function ScannerPage({
   const refreshLibrary = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["library"] }),
-      queryClient.invalidateQueries({ queryKey: ["scanner", "findings", sessionId] }),
+      queryClient.invalidateQueries({ queryKey: ["scanner", "findings"] }),
     ]);
   };
 
@@ -210,10 +277,12 @@ export function ScannerPage({
   const closeManaging = async () => {
     const closed = managing;
     setManaging(null);
-    if (!closed || !sessionId) return;
+    if (!closed || !shownId) return;
+    const settled = await settledSessionId();
+    if (!settled) return;
     const fresh = await queryClient.fetchQuery({
-      queryKey: ["scanner", "findings", sessionId],
-      queryFn: () => gateway.listFindings(sessionId),
+      queryKey: scanFindingsKey(settled),
+      queryFn: () => gateway.listFindings(settled),
     });
     setOutcomes((current) => {
       const next = { ...current };
@@ -247,7 +316,9 @@ export function ScannerPage({
         ? items
         : items.filter((item) => list.find((finding) => finding.key === item.key)?.kind !== "archive");
       if (!allowed.length) return { results: [] as ScanAddResult[], skipped: items.length };
-      const response = await gateway.addFindings(sessionId!, allowed);
+      const target = await settledSessionId();
+      if (!target) return { results: [] as ScanAddResult[], skipped: 0 };
+      const response = await gateway.addFindings(target, allowed);
       acceptScanInstallView(queryClient, response.installs);
       return { results: response.results, skipped: items.length - allowed.length };
     },
@@ -280,7 +351,7 @@ export function ScannerPage({
   const undo = useMutation({
     mutationFn: async (keys: string[]) => {
       for (const key of keys) {
-        const outcome = outcomes[key];
+        const outcome = rowOutcomes[key];
         // An update names a work that was in the Library before, and stays.
         if (!outcome || outcome.kind === "refused" || outcome.kind === "updating") continue;
         const install = installs.data?.installs.find((item) => item.installationId === outcome.installationId);
@@ -308,8 +379,12 @@ export function ScannerPage({
   const ignore = useMutation({
     mutationFn: ({ key, ignored }: { key: string; ignored: boolean }) =>
       gateway.setFindingIgnored(findings.data!.rootId, key, ignored),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["scanner", "findings", sessionId] });
+    onSuccess: async (_, { key, ignored }) => {
+      queryClient.setQueryData<ScanFindingList>(scanFindingsKey(shownId), (current) => current && {
+        ...current,
+        findings: current.findings.map((finding) => finding.key === key ? { ...finding, ignored } : finding),
+      });
+      await queryClient.invalidateQueries({ queryKey: scanFindingsKey(shownId) });
     },
   });
 
@@ -332,26 +407,20 @@ export function ScannerPage({
       };
     }
     const single = added[0];
+    // An archive's own row and the sidebar follow its install.
+    if (single?.outcome === "installing") return null;
     if (single) {
       const title = titleOf(finding(single.key), picked(single.key));
       const id = single.installationId!;
-      return single.outcome === "installing"
-        ? {
-          tone: "progress",
-          title: t("scanner.notice.installing", { title }),
-          detail: t("scanner.notice.installingHelp"),
-          actions: [undoAction],
-          installationId: id,
-        }
-        : {
-          tone: "success",
-          title: t("scanner.notice.added", { title }),
-          detail: t("scanner.notice.addedHelp"),
-          actions: [
-            undoAction,
-            { label: t("scanner.notice.openLibrary"), onClick: () => onShowInLibrary(id), primary: true },
-          ],
-        };
+      return {
+        tone: "success",
+        title: t("scanner.notice.added", { title }),
+        detail: t("scanner.notice.addedHelp"),
+        actions: [
+          undoAction,
+          { label: t("scanner.notice.openLibrary"), onClick: () => onShowInLibrary(id), primary: true },
+        ],
+      };
     }
     const already = results.find((result) => result.outcome === "already_in_library");
     if (already?.installationId) {
@@ -376,9 +445,8 @@ export function ScannerPage({
     return null;
   };
 
-  const active = isActive(view?.session.status);
   const starting = startPreferred.isPending || startSelected.isPending;
-  const canScanDefault = !active && !starting && !rootPreference.isPending && Boolean(rootPreference.data?.canPrepare);
+  const canScanDefault = !scanning && !starting && !rootPreference.isPending && Boolean(rootPreference.data?.canPrepare);
   const [scannedOnOpen, setScannedOnOpen] = useState(false);
   useEffect(() => {
     if (!scanOnOpen || scannedOnOpen || !canScanDefault) return;
@@ -388,16 +456,16 @@ export function ScannerPage({
     // The scan starts once, when it first can.
   }, [scanOnOpen, scannedOnOpen, canScanDefault]);
   const requestError = startPreferred.error ?? startSelected.error ?? cancel.error ?? add.error ?? undo.error
-    ?? ignore.error ?? findings.error ?? latest.error;
-  const staying = new Set(Object.keys(outcomes));
+    ?? ignore.error ?? (keptUnreadable ? null : findings.error) ?? latest.error;
+  const staying = new Set(Object.keys(rowOutcomes));
   const groups = groupFindings(
     list,
     staying,
-    new Set(Object.keys(outcomes).filter((key) => outcomes[key]?.kind === "updating")),
+    new Set(Object.keys(rowOutcomes).filter((key) => rowOutcomes[key]?.kind === "updating")),
   );
   // Of two archives of one work, "Add all" takes the newer release only.
   const readyToAdd = groups.ready.filter((finding) => (
-    !outcomes[finding.key]
+    !rowOutcomes[finding.key]
       && !finding.inLibrary
       && !groups.ready.some((other) => (
         other.workCode !== null
@@ -406,13 +474,18 @@ export function ScannerPage({
       ))
   ));
   const busy = add.isPending || undo.isPending || ignore.isPending;
-  const rootPath = findings.data?.rootPath ?? view?.root.displayPath ?? "";
+  const rootPath = findings.data?.rootPath ?? shown?.root.displayPath ?? "";
+  const unseen = useMemo(() => new Set(shownList
+    ? unseenFindings(shownList.findings, seenBefore[shownList.rootId]).map((finding) => finding.key)
+    : []), [shownList, seenBefore]);
+  const isNew = (finding: ScanFinding) => unseen.has(finding.key) && !rowOutcomes[finding.key];
+  const newCount = list.filter(isNew).length;
   const archivesFound = list.some((finding) => finding.kind === "archive" && !finding.inLibrary && !finding.ignored);
   // The folder the last scan read is the one the main button scans: again.
   const scannedDefault = Boolean(view && rootPreference.data?.displayPath === view.root.displayPath);
 
   const row = (finding: ScanFinding) => {
-    const outcome = outcomes[finding.key];
+    const outcome = rowOutcomes[finding.key];
     const installationId = outcome && outcome.kind !== "refused" ? outcome.installationId : null;
     const install = installationId
       ? installs.data?.installs.find((item) => item.installationId === installationId)
@@ -426,15 +499,18 @@ export function ScannerPage({
         install={install}
         progress={installationId && progress.data?.installationId === installationId ? progress.data : null}
         busy={busy}
+        isNew={isNew(finding)}
         catalogGateway={catalogGateway}
         searchGateway={searchGateway}
         onAdd={(item) => add.mutate([item])}
-        onUpdate={gateway.updateFromFinding && sessionId && finding.inLibrary
+        onUpdate={gateway.updateFromFinding && shownId && finding.inLibrary
           ? async (keepOld) => {
             const inLibrary = finding.inLibrary!;
+            const target = await settledSessionId();
+            if (!target) return;
             acceptScanInstallView(
               queryClient,
-              await gateway.updateFromFinding!(sessionId, finding.key, keepOld),
+              await gateway.updateFromFinding!(target, finding.key, keepOld),
             );
             setOutcomes((current) => ({
               ...current,
@@ -463,7 +539,7 @@ export function ScannerPage({
           <h1>{t("scanner.heading")}</h1>
         </div>
         <div className="scanner-actions">
-          {active && view ? (
+          {scanning && view ? (
             <button
               className="app-button is-solid-danger"
               type="button"
@@ -507,7 +583,7 @@ export function ScannerPage({
 
         {!view && latest.isPending ? <ScannerLoading /> : null}
 
-        {!view && !latest.isPending ? (
+        {!latest.isPending && !shown && !scanning && !stopped ? (
           <section className="scanner-empty">
             <span className="scanner-empty-mark"><FolderSearch2 aria-hidden="true" /></span>
             <h2>{t("scanner.emptyTitle")}</h2>
@@ -519,7 +595,7 @@ export function ScannerPage({
           </section>
         ) : null}
 
-        {view && active ? (
+        {view && scanning ? (
           <ScanProgressCard
             path={view.root.displayPath}
             checkedFiles={view.session.counters.inspectedFiles}
@@ -528,7 +604,7 @@ export function ScannerPage({
           />
         ) : null}
 
-        {view && !active && !completed ? (
+        {view && stopped ? (
           <div className="app-callout is-warning" role="status">
             <AlertTriangle aria-hidden="true" />
             <span>
@@ -540,7 +616,7 @@ export function ScannerPage({
           </div>
         ) : null}
 
-        {view && completed ? (
+        {shown ? (
           <>
             <div className="scan-summary">
               <p>
@@ -548,12 +624,19 @@ export function ScannerPage({
                 <span>
                   <strong><code className="app-path">{displayPath(rootPath)}</code></strong>
                   {t("scanner.summary.done", {
-                    files: view.session.counters.inspectedFiles.toLocaleString(locale),
+                    files: shown.session.counters.inspectedFiles.toLocaleString(locale),
                     works: list.length.toLocaleString(locale),
                   })}
                   {issueCount > 0 ? ` · ${t("scanner.summary.issues", { count: issueCount.toLocaleString(locale) })}` : ""}
+                  {newCount > 0 ? ` · ${t("scanner.summary.new", { count: newCount.toLocaleString(locale) })}` : ""}
                 </span>
               </p>
+              {looking ? (
+                <p className="scan-looking" role="status">
+                  <LoaderCircle className="app-spin" aria-hidden="true" />
+                  <span>{t("scanner.looking")}</span>
+                </p>
+              ) : null}
               {archivesFound ? (
                 <p className="scan-install-folder">
                   <span>
@@ -616,7 +699,7 @@ export function ScannerPage({
           </>
         ) : null}
 
-        {view && !active && issues.data?.items.length ? (
+        {reported && issues.data?.items.length ? (
           <details className="scan-section is-folded">
             <summary>
               <h2>{t("scanner.section.issues")}</h2>
@@ -625,7 +708,7 @@ export function ScannerPage({
             <ul className="scan-issues">
               {issues.data.items.map((issue) => (
                 <li key={issue.id}>
-                  <code>{issue.relativePath ?? displayPath(view.root.displayPath)}</code>
+                  <code>{issue.relativePath ?? displayPath(reported.root.displayPath)}</code>
                   <span>{t(evidenceReasonMessageKey(issue.code))}</span>
                 </li>
               ))}
@@ -738,8 +821,35 @@ function sectionKey(section: FindingSection): MessageKey {
   }
 }
 
-function isActive(status: string | undefined): boolean {
-  return status === "queued" || status === "running";
+/**
+ * What the install list says of each finding, for rows the page holds no
+ * outcome for: the list outlives the page and every scan. An install belongs
+ * to the finding of its scanned folder and key, as keys repeat across folders
+ * but stay stable across scans of one, and the newest install of a finding is
+ * last. A finished install counts while the Library still holds its work, and
+ * a cancelled one leaves the row as before.
+ */
+function listedOutcomes(
+  findings: ScanFinding[],
+  installs: ScanInstall[],
+  rootId: string | undefined,
+): Record<string, RowOutcome> {
+  const listed: Record<string, RowOutcome> = {};
+  if (!rootId) return listed;
+  for (const finding of findings) {
+    const install = installs.filter((item) => item.rootId === rootId && item.key === finding.key).at(-1);
+    if (!install || install.status === "cancelled") continue;
+    const library = finding.inLibrary;
+    const finished = install.status === "installed" || install.status === "needs_review";
+    if (finished && library?.installationId !== install.installationId) continue;
+    const updating = Boolean(library && !library.sameFiles && library.installationId === install.installationId);
+    listed[finding.key] = {
+      kind: updating ? "updating" : "installing",
+      installationId: install.installationId,
+      workCode: (updating ? library?.workCode : null) ?? install.workCode,
+    };
+  }
+  return listed;
 }
 
 function mergeProgress(current: ScanSessionView | null | undefined, progress: ScanProgress): ScanSessionView | null {

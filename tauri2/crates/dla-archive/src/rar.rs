@@ -20,8 +20,8 @@ use crate::{
     source::resolve_source_files,
 };
 
-const MAX_LISTING_BYTES: usize = 64 * 1024 * 1024;
-const MAX_TOOL_ERROR_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_LISTING_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_TOOL_ERROR_BYTES: usize = 64 * 1024;
 
 #[derive(Default)]
 pub(crate) struct RarPackageManifestReader;
@@ -104,18 +104,18 @@ fn inspect_archive(primary: &std::path::Path) -> Result<PackageManifest, Package
     )))
 }
 
-struct CapturedCommandOutput {
-    status: ExitStatus,
-    stdout: CapturedStream,
-    stderr: CapturedStream,
+pub(crate) struct CapturedCommandOutput {
+    pub(crate) status: ExitStatus,
+    pub(crate) stdout: CapturedStream,
+    pub(crate) stderr: CapturedStream,
 }
 
-struct CapturedStream {
-    bytes: Vec<u8>,
-    truncated: bool,
+pub(crate) struct CapturedStream {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) truncated: bool,
 }
 
-fn capture_command_output(
+pub(crate) fn capture_command_output(
     command: &mut Command,
     stdout_limit: usize,
     stderr_limit: usize,
@@ -143,9 +143,11 @@ fn join_stream_reader(
     reader: thread::JoinHandle<io::Result<CapturedStream>>,
     label: &str,
 ) -> io::Result<CapturedStream> {
-    reader
-        .join()
-        .map_err(|_| io::Error::other(format!("RAR {label} reader terminated unexpectedly")))?
+    reader.join().map_err(|_| {
+        io::Error::other(format!(
+            "archive tool {label} reader terminated unexpectedly"
+        ))
+    })?
 }
 
 fn read_capped_stream(mut reader: impl Read, limit: usize) -> io::Result<CapturedStream> {
@@ -176,7 +178,7 @@ fn parse_listing(output: &str) -> Result<PackageManifest, PackageManifestError> 
         |record| !record.is_empty(),
         MAX_MANIFEST_ENTRIES,
     )?;
-    manifest_from_records(records)
+    manifest_from_records(records, ArchiveFormat::Rar)
 }
 
 fn parse_unrar_listing(output: &str) -> Result<PackageManifest, PackageManifestError> {
@@ -187,10 +189,10 @@ fn parse_unrar_listing(output: &str) -> Result<PackageManifest, PackageManifestE
         |record| record.contains_key("Path"),
         MAX_MANIFEST_ENTRIES,
     )?;
-    manifest_from_records(records)
+    manifest_from_records(records, ArchiveFormat::Rar)
 }
 
-fn collect_records<'a>(
+pub(crate) fn collect_records<'a>(
     blocks: impl IntoIterator<Item = &'a str>,
     parse: impl Fn(&str) -> BTreeMap<String, String>,
     include: impl Fn(&BTreeMap<String, String>) -> bool,
@@ -212,8 +214,9 @@ fn collect_records<'a>(
     Ok(records)
 }
 
-fn manifest_from_records(
+pub(crate) fn manifest_from_records(
     records: Vec<BTreeMap<String, String>>,
+    format: ArchiveFormat,
 ) -> Result<PackageManifest, PackageManifestError> {
     if records.len() > MAX_MANIFEST_ENTRIES {
         return Err(PackageManifestError::Inspection(format!(
@@ -237,6 +240,7 @@ fn manifest_from_records(
             .map(String::as_str)
             .unwrap_or_default();
         let is_directory = record.get("Type").is_some_and(|value| value == "Directory")
+            || record.get("Folder").is_some_and(|value| value == "+")
             || attributes
                 .chars()
                 .next()
@@ -309,7 +313,7 @@ fn manifest_from_records(
     }
     let common_root = common_root(&entries);
     Ok(PackageManifest {
-        format: ArchiveFormat::Rar,
+        format,
         entries,
         file_count,
         directory_count,
@@ -325,7 +329,7 @@ fn manifest_from_records(
     })
 }
 
-fn parse_record(block: &str) -> BTreeMap<String, String> {
+pub(crate) fn parse_record(block: &str) -> BTreeMap<String, String> {
     block
         .lines()
         .filter_map(|line| line.split_once(" = "))

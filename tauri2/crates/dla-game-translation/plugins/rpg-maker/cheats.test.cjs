@@ -38,12 +38,22 @@ function game() {
     });
     function Game_Actor() {}
     Game_Actor.prototype.gainHp = function (value) { this.hp += value; };
+    Game_Actor.prototype.setMp = function (mp) { this.mp = mp; };
+    Game_Actor.prototype.setTp = function (tp) { this.tp = tp; };
+    Game_Actor.prototype.maxTp = () => 100;
+    // As the engine does it: taken from the fields, past the setters.
+    Game_Actor.prototype.paySkillCost = function (skill) { this.mp -= skill.mpCost; this.tp -= skill.tpCost; };
+    function Game_Variables() {}
+    Game_Variables.prototype.value = function (id) { return this._data[id] || 0; };
+    Game_Variables.prototype.setValue = function (id, value) { this._data[id] = value; };
+    Game_Variables.prototype.onChange = function () { this.changed++; };
     function Game_Player() {}
     Game_Player.prototype.canEncounter = () => true;
+    // Scenes as MV has them: MZ's `isStarted` is not there.
     function Scene_Map() {}
-    Scene_Map.prototype.isStarted = () => true;
+    Scene_Map.prototype.isActive = () => true;
     function Scene_Battle() {}
-    Scene_Battle.prototype.isStarted = () => true;
+    Scene_Battle.prototype.isActive = () => true;
     const actors = [actor(1, 40, 40000), actor(3, 12, 12000)];
     const context = {
         require,
@@ -51,6 +61,7 @@ function game() {
         Utils: { RPGMAKER_NAME: "MZ" },
         Game_Actor,
         Game_Player,
+        Game_Variables,
         Scene_Map,
         Scene_Battle,
         SceneManager: { _scene: new Scene_Map(), updateScene() {} },
@@ -62,15 +73,8 @@ function game() {
             members: () => actors,
         },
         $gameActors: { actor: id => actors.find(each => each._id === id) },
-        $gameVariables: {
-            _data: [0, 0, 10, undefined, 1],
-            changed: 0,
-            value(id) { return this._data[id] || 0; },
-            setValue(id, value) { this._data[id] = value; },
-            onChange() { this.changed++; },
-        },
+        $gameVariables: Object.assign(new Game_Variables(), { _data: [0, 0, 10, undefined, 1], changed: 0 }),
         $gameSystem: {},
-        $gameMap: { running: false, isEventRunning() { return this.running; } },
         $gamePlayer: { isTransferring: () => false },
     };
     const write = on => fs.writeFileSync(path.join(folder, "dla-cheats", "cheats.json"), JSON.stringify({
@@ -81,6 +85,9 @@ function game() {
             { id: "no_damage", on: on.includes("no_damage"), effect: { type: "no_damage" } },
             { id: "no_encounters", on: on.includes("no_encounters"), effect: { type: "no_encounters" } },
             { id: "gallery", on: on.includes("gallery"), effect: { type: "variables", from: 1, to: 4, below: 1, value: 2 } },
+            { id: "full_mp", on: on.includes("full_mp"), effect: { type: "mp_full" } },
+            { id: "full_tp", on: on.includes("full_tp"), effect: { type: "tp_full" } },
+            { id: "guard", on: on.includes("guard"), effect: { type: "variable_floor", id: 2, value: 99 } },
             { id: "later", on: true, effect: { type: "not_known_yet" } },
         ],
     }) + " ".repeat(on.length));
@@ -157,19 +164,99 @@ test("the switches that change no save follow the file at once", () => {
     assert.equal(player.canEncounter(), true);
 });
 
-test("changes a save only on a map, between events", () => {
+test("keeps MP and TP full, on a map and in battle, while their cheats are on", () => {
+    const { context, actors, write, tick, Game_Actor } = game();
+    const hero = Object.assign(new Game_Actor(), { mp: 20, mmp: 50, tp: 5 });
+    actors.length = 0;
+    actors.push(hero);
+    write(["full_mp", "full_tp"]);
+    tick();
+    assert.deepEqual([hero.mp, hero.tp], [50, 100]);
+
+    hero.paySkillCost({ mpCost: 30, tpCost: 40 });
+    hero.setMp(3);
+    hero.setTp(0);
+    assert.deepEqual([hero.mp, hero.tp], [50, 100]);
+
+    // Taken past the setters (another plugin): full again at the next look.
+    context.SceneManager._scene = new context.Scene_Battle();
+    hero.mp = 1;
+    tick();
+    assert.equal(hero.mp, 50);
+
+    write(["full_tp"]);
+    tick();
+    hero.paySkillCost({ mpCost: 30, tpCost: 40 });
+    assert.deepEqual([hero.mp, hero.tp], [20, 100]);
+});
+
+test("a variable never goes under its floor, in battle too, and gets its own value back", () => {
+    const { context, write, tick } = game();
+    const variables = context.$gameVariables;
+    write(["guard"]);
+    tick();
+    assert.equal(variables.value(2), 99);
+
+    context.SceneManager._scene = new context.Scene_Battle();
+    variables.setValue(2, 98);
+    assert.equal(variables.value(2), 99);
+    variables.setValue(2, 120);
+    assert.equal(variables.value(2), 120);
+    variables.setValue(2, 3);
+    variables.setValue(1, 3);
+    assert.deepEqual(variables._data, [0, 3, 99, undefined, 1]);
+
+    // Off in the middle of a battle: the game counts down from there, and
+    // the save gets the value it had before the cheat back on the map.
+    write([]);
+    tick();
+    variables.setValue(2, 98);
+    assert.equal(variables.value(2), 98);
+    variables.setValue(2, 99);
+    context.SceneManager._scene = new context.Scene_Map();
+    tick();
+    assert.equal(variables.value(2), 10);
+    assert.equal(context.$gameSystem._dlaCheats, undefined);
+});
+
+test("a floor switched on in a battle remembers what the game wrote first", () => {
+    const { context, write, tick } = game();
+    const variables = context.$gameVariables;
+    context.SceneManager._scene = new context.Scene_Battle();
+    write(["guard"]);
+    tick();
+    assert.equal(variables.value(2), 10);
+
+    variables.setValue(2, 9);
+    variables.setValue(2, 98);
+    assert.equal(variables.value(2), 99);
+
+    write([]);
+    context.SceneManager._scene = new context.Scene_Map();
+    tick();
+    assert.equal(variables.value(2), 9);
+});
+
+test("changes a save only on a map, also while an event runs there", () => {
     const { context, write, tick } = game();
     write(["max_money"]);
-    context.$gameMap.running = true;
-    tick();
-    assert.equal(context.$gameParty.gold(), 19092);
-
-    context.$gameMap.running = false;
     context.SceneManager._scene = new context.Scene_Battle();
     tick();
     assert.equal(context.$gameParty.gold(), 19092);
 
+    const leaving = new context.Scene_Map();
+    leaving.isActive = () => false;
+    context.SceneManager._scene = leaving;
+    tick();
+    assert.equal(context.$gameParty.gold(), 19092);
+
     context.SceneManager._scene = new context.Scene_Map();
+    context.$gamePlayer.isTransferring = () => true;
+    tick();
+    assert.equal(context.$gameParty.gold(), 19092);
+
+    context.$gamePlayer.isTransferring = () => false;
+    context.$gameMap = { isEventRunning: () => true };
     tick();
     assert.equal(context.$gameParty.gold(), 99999999);
 });

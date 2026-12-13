@@ -301,6 +301,49 @@ p {
   overflow: hidden;
 }
 
+/* A page comes in with a short rise: the element a route puts beside the
+   sidebar, each time it is a new one. A moving element is what its fixed
+   children are placed against, so a page that opens with a window over it,
+   and the player that fills the screen, only fade in. */
+@keyframes app-page-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+@keyframes app-page-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+.app-body > :is(.app-sidebar + *, :first-child:not(.app-sidebar)) {
+  animation: app-page-rise 200ms cubic-bezier(0, 0, 0.2, 1) backwards;
+}
+
+.app-body > :is(.app-sidebar + *, :first-child:not(.app-sidebar)):is(.media-session-page, :has([aria-modal="true"])) {
+  animation-name: app-page-fade;
+}
+
+/* A card's picture grows into the cover of the page it opens: both carry
+   this name for the browser's view transition, which then is the page's
+   whole entrance. The two pictures differ in shape, so each fills the
+   moving frame instead of being stretched into it. */
+[data-cover-target] {
+  view-transition-name: work-cover;
+}
+
+::view-transition-old(work-cover),
+::view-transition-new(work-cover) {
+  height: 100%;
+  object-fit: cover;
+}
+
+:root[data-cover-transition] .app-body > :is(.app-sidebar + *, :first-child:not(.app-sidebar)) {
+  animation: none;
+}
+
 .app-sidebar {
   position: relative;
   display: flex;
@@ -358,6 +401,19 @@ p {
   text-overflow: ellipsis;
 }
 
+.app-nav-count {
+  min-width: 18px;
+  padding: 1px 5px;
+  clip-path: var(--app-chip-sm);
+  background: var(--color-primary);
+  color: var(--color-primary-content);
+  font-size: 0.65rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 750;
+  line-height: 1.4;
+  text-align: center;
+}
+
 .app-nav-item:hover {
   background: color-mix(in oklch, var(--color-base-content) 6%, transparent);
   color: var(--color-base-content);
@@ -387,6 +443,15 @@ p {
 
 .app-sidebar[data-collapsed="true"] .app-nav-label {
   display: none;
+}
+
+.app-sidebar[data-collapsed="true"] .app-nav-count {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 14px;
+  padding: 0 3px;
+  font-size: 0.55rem;
 }
 
 .app-sidebar-toggle {
@@ -440,6 +505,10 @@ p {
 @media (prefers-reduced-motion: reduce) {
   .app-sidebar {
     transition: none;
+  }
+
+  .app-body > :is(.app-sidebar + *, :first-child:not(.app-sidebar)) {
+    animation: none;
   }
 }
 
@@ -496,6 +565,42 @@ p {
 
 .app-sidebar[data-collapsed="true"] .sidebar-activity-text {
   display: none;
+}
+
+/* An entry folds away with the room it takes, so the links below glide up
+   instead of jumping. The clip reaches 5px past the entry on every side,
+   where its focus ring is drawn. */
+.sidebar-activity-reveal {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition:
+    grid-template-rows 200ms cubic-bezier(0, 0, 0.2, 1),
+    opacity 200ms cubic-bezier(0, 0, 0.2, 1),
+    visibility 0s linear 0s;
+}
+
+.sidebar-activity-reveal > div {
+  min-height: 0;
+  margin: -5px;
+  padding: 5px;
+  overflow: hidden;
+}
+
+.sidebar-activity-reveal.is-hidden {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition-delay: 0s, 0s, 200ms;
+  visibility: hidden;
+}
+
+.sidebar-activity-reveal + .sidebar-activity-reveal .sidebar-activity {
+  margin-top: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-activity-reveal {
+    transition: none;
+  }
 }
 
 /* A scroller whose bar stays out of sight; the wheel and touch still move it. */

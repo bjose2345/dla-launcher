@@ -125,6 +125,8 @@ pub enum MediaError {
     Waveform(String),
     #[error("media persistence failed: {0}")]
     Persistence(String),
+    #[error("a fix is being applied to or removed from this game")]
+    FixChanging,
     #[error(transparent)]
     Preference(#[from] WorkPreferenceError),
     #[error(transparent)]
@@ -191,6 +193,12 @@ pub trait MediaSessionStore: Send + Sync {
     ) -> Result<u64, MediaError>;
 }
 
+/// Whether a fix is being applied to or removed from an installation (ADR
+/// 0094). Its media do not open meanwhile, as its program does not start.
+pub trait ChangingFixes: Send + Sync {
+    fn fix_changing(&self, installation_id: &InstallationId) -> Result<bool, MediaError>;
+}
+
 pub trait AudioTrackStore: Send + Sync {
     fn replace_audio_tracks(
         &self,
@@ -211,6 +219,7 @@ pub struct MediaService {
     audio_tracks: Arc<dyn AudioTrackStore>,
     inventory: Arc<dyn MediaInventoryReader>,
     waveforms: Arc<dyn AudioWaveformReader>,
+    fixes: Option<Arc<dyn ChangingFixes>>,
     // The media protocol asks for an asset on every range request, thumbnail
     // and page, and playback saves its position every second; an open session
     // is read once and kept here, with the roots its items resolve to.
@@ -238,8 +247,14 @@ impl MediaService {
             audio_tracks,
             inventory,
             waveforms,
+            fixes: None,
             resolved: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn with_fixes(mut self, fixes: Arc<dyn ChangingFixes>) -> Self {
+        self.fixes = Some(fixes);
+        self
     }
 
     pub fn reconcile_after_restart(&self, interrupted_at: &str) -> Result<u64, MediaError> {
@@ -357,6 +372,7 @@ impl MediaService {
         {
             return Ok(session);
         }
+        self.refuse_changing_fix(&request.installation_id)?;
         let installation = self
             .installations
             .read(&request.installation_id)?
@@ -392,7 +408,23 @@ impl MediaService {
             error: None,
         };
         self.sessions.create_media_session(&session)?;
+        // A fix that began meanwhile saw no open session: it checks for one
+        // after writing its intent, so one of the two sees the other.
+        if let Err(error) = self.refuse_changing_fix(&session.installation_id) {
+            let mut closed = session;
+            closed.status = MediaSessionStatus::Closed;
+            closed.ended_at = Some(closed.opened_at.clone());
+            self.sessions.save_media_session(&closed)?;
+            return Err(error);
+        }
         Ok(session)
+    }
+
+    fn refuse_changing_fix(&self, installation_id: &InstallationId) -> Result<(), MediaError> {
+        match &self.fixes {
+            Some(fixes) if fixes.fix_changing(installation_id)? => Err(MediaError::FixChanging),
+            _ => Ok(()),
+        }
     }
 
     pub fn list_items(
@@ -1601,6 +1633,7 @@ mod tests {
                 preferred_action: Some(ManualLaunchSelection {
                     action: LaunchActionKind::PlayAudio,
                     target: LaunchTarget::RelativePath(first.clone()),
+                    chosen_by: Default::default(),
                 }),
                 content_items: vec![
                     ContentItemOverride {
@@ -1637,6 +1670,62 @@ mod tests {
             Arc::new(UnusedInventory),
             Arc::new(UnusedWaveforms),
         )
+    }
+
+    /// A fix that starts on its own: after `after` checks, every check
+    /// finds it applying or undoing, as one begun between two of them.
+    struct FixStartsAfter {
+        checks: AtomicUsize,
+        after: usize,
+    }
+
+    impl ChangingFixes for FixStartsAfter {
+        fn fix_changing(&self, _installation_id: &InstallationId) -> Result<bool, MediaError> {
+            Ok(self.checks.fetch_add(1, AtomicOrdering::SeqCst) >= self.after)
+        }
+    }
+
+    #[test]
+    fn a_work_is_not_opened_while_a_fix_changes_it_and_a_session_opened_meanwhile_is_closed() {
+        let installation = installation_fixture();
+        for after in [0, 1] {
+            let sessions = Arc::new(MemorySessionStore {
+                reads: AtomicUsize::new(0),
+                session: Mutex::new(None),
+                resume: None,
+            });
+            let service = MediaService::new(
+                Arc::new(MemoryInstallationStore {
+                    installation: installation.clone(),
+                }),
+                Arc::new(MemoryPreparationStore),
+                Arc::clone(&sessions) as Arc<dyn MediaSessionStore>,
+                Arc::new(MemoryAudioTrackStore),
+                Arc::new(UnusedInventory),
+                Arc::new(UnusedWaveforms),
+            )
+            .with_fixes(Arc::new(FixStartsAfter {
+                checks: AtomicUsize::new(0),
+                after,
+            }));
+
+            let opened = service.open(OpenMediaSessionRequest {
+                installation_id: installation.id.clone(),
+                session_id: MediaSessionId("media-audio".to_owned()),
+                opened_at: "2026-12-10T00:00:00Z".to_owned(),
+            });
+
+            assert!(matches!(opened, Err(MediaError::FixChanging)));
+            let saved = sessions.session.lock().expect("media session").clone();
+            match after {
+                0 => assert!(saved.is_none()),
+                _ => {
+                    let saved = saved.expect("session created in the gap");
+                    assert_eq!(saved.status, MediaSessionStatus::Closed);
+                    assert_eq!(saved.ended_at.as_deref(), Some("2026-12-10T00:00:00Z"));
+                }
+            }
+        }
     }
 
     #[test]
@@ -1807,6 +1896,7 @@ mod tests {
             installed_bytes: 245,
             prepared_at: "2026-08-13T00:00:00Z".to_owned(),
             version: None,
+            inner_unpack: None,
         };
         let inventory_item = |path: &str, media_type| MediaInventoryItem {
             relative_path: RelativePath::parse(path).expect("inventory path"),
@@ -1890,6 +1980,7 @@ mod tests {
             installed_bytes: 5,
             prepared_at: "2026-10-28T00:00:00Z".to_owned(),
             version: None,
+            inner_unpack: None,
         };
         let inventory_item = |path: &str, media_type| MediaInventoryItem {
             relative_path: RelativePath::parse(path).expect("inventory path"),
@@ -2016,6 +2107,7 @@ mod tests {
             installed_bytes: 1,
             prepared_at: "2026-10-01T00:00:00Z".to_owned(),
             version: None,
+            inner_unpack: None,
         }
     }
 

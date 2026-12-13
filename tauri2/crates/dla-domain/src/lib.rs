@@ -4,6 +4,7 @@ pub mod android_app;
 pub mod android_package;
 pub mod cheat;
 pub mod delivery;
+pub mod fix;
 pub mod game_engine;
 pub mod installation;
 pub mod launch;
@@ -14,6 +15,7 @@ pub mod own_work;
 pub mod package;
 pub mod save_backup;
 pub mod scanner;
+pub mod start_correction;
 pub mod translation;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

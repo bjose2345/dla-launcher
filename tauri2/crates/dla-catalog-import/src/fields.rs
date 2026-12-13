@@ -4,12 +4,17 @@ use dla_application::catalog_import::{CatalogImportError, CatalogPackageProfile}
 use serde_json::{Map, Value};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+/// Packages made before exporters wrote voice actor credits omit this field
+/// in every profile, so it is the one registry field no profile requires.
+pub const VOICE_ACTORS_FIELD: &str = "work.voiceActors";
+
 pub const COMPACT_FIELDS: &[&str] = &[
     "work.code",
     "work.title",
     "work.source",
     "work.site",
     "work.circle.name",
+    VOICE_ACTORS_FIELD,
     "work.releaseDate",
     "work.version",
     "work.categories",
@@ -24,6 +29,30 @@ pub const COMPACT_FIELDS: &[&str] = &[
     "rom.md5",
     "rom.sha1",
     "rom.sha256",
+];
+
+/// What the exporter puts in every package, whatever was selected.
+pub const MINIMUM_FIELDS: &[&str] = &[
+    "work.code",
+    "work.title",
+    "work.source",
+    "rom.name",
+    "rom.size",
+    "rom.crc",
+    "rom.md5",
+    "rom.sha1",
+    "rom.sha256",
+];
+
+/// The exporter adds each of these to a package that lists the name field it
+/// identifies, so its Compact packages carry all six beside the DAT fields.
+pub const PACKAGE_IDENTIFIER_FIELDS: &[&str] = &[
+    "work.circle.code",
+    "work.categoryCodes",
+    "work.tagCodes",
+    "work.fileFormatCodes",
+    "work.languageCodes",
+    "work.miscellanyCodes",
 ];
 
 pub const CONTENT_FIELDS: &[&str] = &[
@@ -88,7 +117,7 @@ pub fn fields_for_profile(profile: CatalogPackageProfile) -> Vec<&'static str> {
             .copied()
             .collect(),
         CatalogPackageProfile::Full | CatalogPackageProfile::LegacyEnriched => all_fields(),
-        CatalogPackageProfile::Custom => COMPACT_FIELDS.to_vec(),
+        CatalogPackageProfile::Custom => MINIMUM_FIELDS.to_vec(),
     }
 }
 
@@ -116,6 +145,18 @@ pub fn validate_fields(
 ) -> Result<(), CatalogImportError> {
     let known = all_fields().into_iter().collect::<HashSet<_>>();
     let included = fields.iter().map(String::as_str).collect::<HashSet<_>>();
+    let required = |registry: &[&'static str]| {
+        registry
+            .iter()
+            .copied()
+            .filter(|field| *field != VOICE_ACTORS_FIELD)
+            .collect::<HashSet<_>>()
+    };
+    let declared = included
+        .iter()
+        .copied()
+        .filter(|field| *field != VOICE_ACTORS_FIELD)
+        .collect::<HashSet<_>>();
     if included.len() != fields.len() {
         return Err(CatalogImportError::invalid(
             "manifest field identifiers must be unique",
@@ -126,12 +167,12 @@ pub fn validate_fields(
             "manifest contains unknown field identifier {unknown}"
         )));
     }
-    if let Some(missing) = COMPACT_FIELDS
+    if let Some(missing) = MINIMUM_FIELDS
         .iter()
         .find(|field| !included.contains(**field))
     {
         return Err(CatalogImportError::invalid(format!(
-            "manifest is missing required DAT field {missing}"
+            "manifest is missing required field {missing}"
         )));
     }
     let canonical = all_fields()
@@ -149,25 +190,37 @@ pub fn validate_fields(
     }
 
     match profile {
-        CatalogPackageProfile::Compact if included != COMPACT_FIELDS.iter().copied().collect() => {
+        CatalogPackageProfile::Compact
+            if declared != required(COMPACT_FIELDS)
+                && declared
+                    != required(
+                        &COMPACT_FIELDS
+                            .iter()
+                            .chain(PACKAGE_IDENTIFIER_FIELDS)
+                            .copied()
+                            .collect::<Vec<_>>(),
+                    ) =>
+        {
             return Err(CatalogImportError::invalid(
-                "Compact profile fields must exactly match the stable Compact registry",
+                "Compact profile fields must match the Compact registry, alone or with every package identifier field",
             ));
         }
         CatalogPackageProfile::LegacyComplete
-            if included
-                != COMPACT_FIELDS
-                    .iter()
-                    .chain(CONTENT_FIELDS)
-                    .copied()
-                    .collect() =>
+            if declared
+                != required(
+                    &COMPACT_FIELDS
+                        .iter()
+                        .chain(CONTENT_FIELDS)
+                        .copied()
+                        .collect::<Vec<_>>(),
+                ) =>
         {
             return Err(CatalogImportError::invalid(
                 "legacy Complete profile fields must exactly match Compact plus internal-file fields",
             ));
         }
         CatalogPackageProfile::Full | CatalogPackageProfile::LegacyEnriched
-            if included != all_fields().into_iter().collect() =>
+            if declared != required(&all_fields()) =>
         {
             return Err(CatalogImportError::invalid(
                 "Full profile fields must exactly match the stable Full registry",
@@ -396,6 +449,154 @@ mod tests {
         assert!(validate_fields(CatalogPackageProfile::LegacyComplete, &full).is_err());
         assert!(validate_fields(CatalogPackageProfile::LegacyEnriched, &full).is_ok());
         assert!(validate_fields(CatalogPackageProfile::LegacyEnriched, &compact).is_err());
+    }
+
+    #[test]
+    fn voice_actors_are_optional_in_every_profile_and_keep_their_registry_position() {
+        let without = |fields: Vec<&'static str>| {
+            fields
+                .into_iter()
+                .filter(|field| *field != VOICE_ACTORS_FIELD)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let with =
+            |fields: Vec<&'static str>| fields.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        let complete = || {
+            COMPACT_FIELDS
+                .iter()
+                .chain(CONTENT_FIELDS)
+                .copied()
+                .collect::<Vec<_>>()
+        };
+
+        for (profile, fields) in [
+            (CatalogPackageProfile::Compact, COMPACT_FIELDS.to_vec()),
+            (CatalogPackageProfile::Custom, COMPACT_FIELDS.to_vec()),
+            (CatalogPackageProfile::Full, all_fields()),
+            (CatalogPackageProfile::LegacyEnriched, all_fields()),
+            (CatalogPackageProfile::LegacyComplete, complete()),
+        ] {
+            assert!(validate_fields(profile, &with(fields.clone())).is_ok());
+            assert!(validate_fields(profile, &without(fields)).is_ok());
+        }
+
+        let position = COMPACT_FIELDS
+            .iter()
+            .position(|field| *field == VOICE_ACTORS_FIELD)
+            .expect("registry position");
+        assert_eq!(COMPACT_FIELDS[position - 1], "work.circle.name");
+        assert_eq!(COMPACT_FIELDS[position + 1], "work.releaseDate");
+
+        let mut misplaced = without(COMPACT_FIELDS.to_vec());
+        misplaced.push(VOICE_ACTORS_FIELD.to_owned());
+        let error = validate_fields(CatalogPackageProfile::Compact, &misplaced)
+            .expect_err("field out of registry order");
+        assert!(error.to_string().contains("canonical field-registry order"));
+
+        let mut unknown = with(COMPACT_FIELDS.to_vec());
+        unknown.push("work.voiceActor".to_owned());
+        let error = validate_fields(CatalogPackageProfile::Custom, &unknown)
+            .expect_err("unknown field identifier");
+        assert!(error.to_string().contains("unknown field identifier"));
+
+        let mut extra = with(COMPACT_FIELDS.to_vec());
+        extra.push("work.titleEnglish".to_owned());
+        assert!(validate_fields(CatalogPackageProfile::Compact, &extra).is_err());
+        assert!(validate_fields(CatalogPackageProfile::Custom, &extra).is_ok());
+    }
+
+    #[test]
+    fn compact_takes_the_package_identifier_fields_only_as_a_whole() {
+        let canonical = |selected: Vec<&'static str>| {
+            all_fields()
+                .into_iter()
+                .filter(|field| selected.contains(field))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let exported = COMPACT_FIELDS
+            .iter()
+            .chain(PACKAGE_IDENTIFIER_FIELDS)
+            .copied()
+            .collect::<Vec<_>>();
+        assert_eq!(exported.len(), 26);
+        assert!(
+            validate_fields(CatalogPackageProfile::Compact, &canonical(exported.clone())).is_ok()
+        );
+
+        let before_voice_actors = exported
+            .iter()
+            .copied()
+            .filter(|field| *field != VOICE_ACTORS_FIELD)
+            .collect::<Vec<_>>();
+        assert_eq!(before_voice_actors.len(), 25);
+        assert!(
+            validate_fields(
+                CatalogPackageProfile::Compact,
+                &canonical(before_voice_actors)
+            )
+            .is_ok()
+        );
+
+        let partial = exported
+            .iter()
+            .copied()
+            .filter(|field| *field != "work.tagCodes")
+            .collect::<Vec<_>>();
+        assert!(validate_fields(CatalogPackageProfile::Compact, &canonical(partial)).is_err());
+
+        let mut enriched = exported;
+        enriched.push("work.titleEnglish");
+        assert!(validate_fields(CatalogPackageProfile::Compact, &canonical(enriched)).is_err());
+    }
+
+    #[test]
+    fn custom_requires_only_the_minimum_fields_and_closed_dependencies() {
+        let canonical = |selected: Vec<&'static str>| {
+            all_fields()
+                .into_iter()
+                .filter(|field| selected.contains(field))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            validate_fields(
+                CatalogPackageProfile::Custom,
+                &canonical(MINIMUM_FIELDS.to_vec())
+            )
+            .is_ok()
+        );
+
+        let mut credits = MINIMUM_FIELDS.to_vec();
+        credits.push(VOICE_ACTORS_FIELD);
+        let credits = canonical(credits);
+        assert_eq!(credits[3], VOICE_ACTORS_FIELD);
+        assert!(validate_fields(CatalogPackageProfile::Custom, &credits).is_ok());
+        assert!(validate_fields(CatalogPackageProfile::Compact, &credits).is_err());
+
+        let mut identified = MINIMUM_FIELDS.to_vec();
+        identified.extend(["work.categories", "work.categoryCodes"]);
+        assert!(validate_fields(CatalogPackageProfile::Custom, &canonical(identified)).is_ok());
+
+        let mut orphaned = MINIMUM_FIELDS.to_vec();
+        orphaned.push("work.categoryCodes");
+        let error = validate_fields(CatalogPackageProfile::Custom, &canonical(orphaned))
+            .expect_err("identifier without its name field");
+        assert!(error.to_string().contains("requires work.categories"));
+
+        let without_hash = MINIMUM_FIELDS
+            .iter()
+            .copied()
+            .filter(|field| *field != "rom.sha256")
+            .collect::<Vec<_>>();
+        let error = validate_fields(CatalogPackageProfile::Custom, &canonical(without_hash))
+            .expect_err("minimum field left out");
+        assert!(
+            error
+                .to_string()
+                .contains("missing required field rom.sha256")
+        );
     }
 
     #[test]

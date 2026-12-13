@@ -1,14 +1,6 @@
-import {
-  AppWindow,
-  BookOpen,
-  Film,
-  Headphones,
-  Images,
-  Library,
-} from "lucide-react";
-
 import { WorkCardImage } from "../catalog/WorkCardImage";
 import type { CatalogWork } from "../catalog";
+import { COVER_PATTERN_COLUMNS, COVER_PATTERN_ROWS, coverPattern, coverPatternPath } from "./coverPattern";
 import type { LibraryContentKind } from "./libraryHome";
 
 export function LibraryArtwork({
@@ -43,22 +35,22 @@ export function LibraryArtwork({
     );
   }
 
-  const Icon = kind === "audio"
-    ? Headphones
-    : kind === "images"
-      ? Images
-      : kind === "video"
-        ? Film
-        : kind === "documents"
-          ? BookOpen
-          : kind === "apps"
-            ? AppWindow
-            : Library;
-
   return (
     <span className="library-artwork library-artwork-fallback" data-library-kind={kind}>
-      <Icon aria-hidden="true" />
-      <strong>{title.slice(0, 2).toLocaleUpperCase()}</strong>
+      <svg
+        viewBox={`0 0 ${COVER_PATTERN_COLUMNS} ${COVER_PATTERN_ROWS}`}
+        preserveAspectRatio="xMidYMid slice"
+        aria-hidden="true"
+      >
+        {coverPattern(title).map((cell) => (cell.strength > 0 ? (
+          <path
+            className={cell.tone === "a" ? "library-artwork-tone-a" : "library-artwork-tone-b"}
+            d={coverPatternPath(cell)}
+            opacity={cell.strength}
+            key={`${cell.column}-${cell.row}`}
+          />
+        ) : null))}
+      </svg>
     </span>
   );
 }

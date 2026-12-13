@@ -7,8 +7,10 @@ authors.workspace = true
 
 [dependencies]
 dla-application.workspace = true
+dla-detection.workspace = true
 dla-domain.workspace = true
 hex.workspace = true
+log = "=0.4.34"
 serde_json.workspace = true
 sha2.workspace = true
 time.workspace = true
@@ -19,20 +21,21 @@ zip.workspace = true
 libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-log = "=0.4.34"
 x11rb = "=0.13.2"
 
 [target.'cfg(windows)'.dependencies]
-log = "=0.4.34"
 windows-sys = { version = "=0.61.2", features = [
   "Win32_Foundation",
   "Win32_Globalization",
   "Win32_Graphics_Gdi",
+  "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Registry",
   "Win32_System_Threading",
   "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]
+encoding_rs.workspace = true
 tempfile = "=3.27.0"

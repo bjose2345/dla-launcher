@@ -1,0 +1,33 @@
+The nested swapchain presents with mailbox where the host offers it, FIFO otherwise. Mesa turns FIFO
+into wp_fifo_v1 barriers on hosts that have them (mutter 50 on Ubuntu 26.04), and mutter applies a
+commit that waits on a barrier only when it repaints for another reason: the paint thread blocks,
+the game gets no frame callbacks, and screenshots and window requests wait until the pointer moves.
+Mailbox never waits; the present-wait thread still marks each vblank. Applied by
+scripts/build-gamescope.sh after 0006. Ours only; upstream presents with FIFO.
+
+--- a/src/rendervulkan.cpp
++++ b/src/rendervulkan.cpp
+@@ -3351,7 +3351,13 @@
+ 		.pViewFormats = formats,
+ 	};
+ 
+-	vk_log.infof("Creating Gamescope nested swapchain with format %u and colorspace %u", eVkFormat, pOutput->surfaceFormats[surfaceFormat].colorSpace);
++	// FIFO becomes wp_fifo_v1 barriers where the host offers them, and mutter applies a commit that
++	// waits on one only when it repaints for another reason: everything stops until the pointer
++	// moves. Mailbox never waits, and the present-wait thread still marks each vblank.
++	const bool bMailbox = std::find( pOutput->presentModes.begin(), pOutput->presentModes.end(), VK_PRESENT_MODE_MAILBOX_KHR ) != pOutput->presentModes.end();
++	const VkPresentModeKHR ePresentMode = bMailbox ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_FIFO_KHR;
++
++	vk_log.infof("Creating Gamescope nested swapchain with format %u, colorspace %u and present mode %u", eVkFormat, pOutput->surfaceFormats[surfaceFormat].colorSpace, ePresentMode);
+ 
+ 	VkSwapchainCreateInfoKHR createInfo = {
+ 		.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+@@ -3370,7 +3376,7 @@
+ 		.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
+ 		.preTransform = pOutput->surfaceCaps.currentTransform,
+ 		.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+-		.presentMode = VK_PRESENT_MODE_FIFO_KHR,
++		.presentMode = ePresentMode,
+ 		.clipped = VK_TRUE,
+ 	};
+ 

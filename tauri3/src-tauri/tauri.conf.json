@@ -43,6 +43,7 @@
       "appimage"
     ],
     "publisher": "DLA Project",
+    "category": "Game",
     "icon": [
       "../../tauri2/src-tauri/icons/32x32.png",
       "../../tauri2/src-tauri/icons/128x128.png",
@@ -52,11 +53,16 @@
     ],
     "externalBin": [
       "../../tauri2/src-tauri/binaries/dla-cloudflared",
-      "../../tauri2/src-tauri/binaries/dla-7zip"
+      "../../tauri2/src-tauri/binaries/dla-7zip",
+      "../../tauri2/src-tauri/binaries/dla-gamescope",
+      "../../tauri2/src-tauri/binaries/dla-gamescopereaper",
+      "../../tauri2/src-tauri/binaries/dla-gamebar"
     ],
     "resources": {
       "../../tauri2/src-tauri/binaries/7zip/linux/License.txt": "licenses/7-Zip.txt",
       "../../tauri2/src-tauri/binaries/cloudflared/LICENSE": "licenses/cloudflared.txt",
+      "../../tauri2/src-tauri/binaries/gamescope/LICENSE": "licenses/gamescope.txt",
+      "../../tauri2/src-tauri/binaries/gamescope/THIRD-PARTY-LICENSES.txt": "licenses/gamescope-third-party.txt",
       "../../tauri2/crates/dla-translator/data/JMnedict-NOTICE.txt": "licenses/JMnedict.txt"
     },
     "linux": {
@@ -71,28 +77,46 @@
           "libcairo2",
           "libcups2t64",
           "libdbus-1-3",
+          "libdecor-0-0",
           "libdrm2",
+          "libegl1",
           "libexpat1",
+          "libffi8",
           "libgbm1",
           "libglib2.0-0t64",
+          "libinput10",
+          "libluajit-5.1-2",
           "libnspr4",
           "libnss3",
           "libpango-1.0-0",
+          "libsdl2-2.0-0",
+          "libseat1",
+          "libsystemd0",
           "libudev1",
           "libvulkan1",
+          "libwayland-client0",
           "libx11-6",
           "libxcb1",
           "libxcomposite1",
+          "libxcursor1",
           "libxdamage1",
           "libxext6",
           "libxfixes3",
+          "libxi6",
           "libxkbcommon0",
-          "libxrandr2"
+          "libxmu6",
+          "libxrandr2",
+          "libxrender1",
+          "libxres1",
+          "libxtst6",
+          "libxxf86vm1",
+          "xkb-data",
+          "xwayland"
         ],
         "recommends": [
-          "gamescope",
           "libdecor-0-plugin-1-cairo",
-          "mangoapp"
+          "mangoapp",
+          "fonts-noto-cjk | fonts-ipafont-gothic"
         ]
       }
     }

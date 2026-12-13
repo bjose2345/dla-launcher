@@ -807,9 +807,16 @@
 
 .settings-included li {
   display: grid;
-  gap: 2px;
+  align-items: center;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) auto;
   padding: 10px 13px;
   background: var(--app-panel);
+}
+
+.settings-included li > div {
+  display: grid;
+  gap: 2px;
 }
 
 .settings-included strong {
@@ -819,6 +826,18 @@
 .settings-included span {
   color: var(--app-muted);
   font-size: 0.74rem;
+  overflow-wrap: anywhere;
+}
+
+.settings-license {
+  width: min(680px, 100%);
+}
+
+.settings-license-text {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.76rem;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 

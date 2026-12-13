@@ -34,6 +34,18 @@ module DLA_Translate
   COLON = [0xff1a].pack("U")
   # A line's leading codes, then the spaces that indent it.
   INDENT = Regexp.new("\\A((?:\\\\(?:[A-Za-z]+|[{}])(?:\\[[^\\]]*\\])?)*)([ " + [0x3000].pack("U") + "]*)")
+  # A speaker's name alone on a message's first line, as a game without a
+  # name box writes it: lenticular brackets, colour codes around them.
+  NAME_OPEN = [0x3010].pack("U")
+  NAME_CLOSE = [0x3011].pack("U")
+  NAME_CODES = "(?:\\\\[A-Za-z]+\\[\\d+\\])*"
+  NAME_START = Regexp.new("\\A" + NAME_CODES + NAME_OPEN)
+  NAME_LINE = Regexp.new("\\A" + NAME_CODES + NAME_OPEN + "[^" + NAME_CLOSE + "]*" + NAME_CLOSE + NAME_CODES +
+    "[ " + [0x3000].pack("U") + "]*\\z")
+  # That name at the head of the English: the model writes either kind of
+  # bracket and does not always keep the line break after it.
+  NAME_HEAD = Regexp.new("\\A(" + NAME_CODES + "[" + NAME_OPEN + "\\[](?:\\\\[A-Za-z]+\\[\\d+\\]|[^" + NAME_CLOSE +
+    "\\]\\n])*[" + NAME_CLOSE + "\\]]" + NAME_CODES + ")[ \\n" + [0x3000].pack("U") + "]*")
   # Database messages VX Ace puts right after a name ("Eric" + message1).
   SUFFIXES = [:message1, :message2, :message3, :message4]
   ICON_WIDTH = 24
@@ -403,9 +415,38 @@ module DLA_Translate
     def expect(list, index, code)
       lines = []
       lines << list[index + lines.size].parameters[0] while list[index + lines.size] && list[index + lines.size].code == code
-      $game_message.dla_expect(english(lines.join("\n")), lines.size)
+      japanese = lines.join("\n")
+      $game_message.dla_expect(english(japanese), lines.size, code == 401 ? japanese : nil)
     rescue StandardError => error
       log("message: #{error.message}")
+    end
+
+    # A message's English as the lines its window shows. A name alone on
+    # the Japanese's first line keeps that line, where the game's window
+    # has the name's place, and heads every page the speech needs.
+    def message_lines(japanese, english, width)
+      first = japanese.to_s.split("\n", 2)
+      head = nil
+      if first.size == 2 && first[0] =~ NAME_LINE && (match = NAME_HEAD.match(english))
+        head, speech = match[1], match.post_match
+      elsif first.size == 2 && first[0] =~ NAME_START && english.include?("\n")
+        head, speech = english.split("\n", 2)
+      end
+      return balanced(english, width).split("\n") if head.nil? || speech.strip.empty?
+      lines = []
+      balanced(speech, width).split("\n").each_slice(message_rows - 1) { |page| lines << head; lines.concat(page) }
+      lines
+    rescue StandardError => error
+      log("message lines: #{error.message}")
+      english.split("\n")
+    end
+
+    def message_rows
+      window = SceneManager.scene.instance_variable_get(:@message_window)
+      rows = window.visible_line_number if window.respond_to?(:visible_line_number)
+      rows.to_i > 1 ? rows : 4
+    rescue StandardError
+      4
     end
 
     # English is longer than the Japanese it replaces: wrapped to `width`
@@ -604,9 +645,10 @@ module DLA_Translate
           @dla_lines = 0
           @dla_translated = false
         end
-        def dla_expect(english, lines)
+        def dla_expect(english, lines, japanese = nil)
           @dla_english = english
           @dla_lines = lines
+          @dla_japanese = japanese
         end
         alias_method :dla_translate_add, :add
         def add(text)
@@ -614,8 +656,8 @@ module DLA_Translate
             @dla_lines -= 1
             if @dla_english
               unless @dla_translated
-                english = DLA_Translate.balanced(@dla_english, DLA_Translate.message_room)
-                english.split("\n").each { |line| dla_translate_add(line) }
+                lines = DLA_Translate.message_lines(@dla_japanese, @dla_english, DLA_Translate.message_room)
+                lines.each { |line| dla_translate_add(line) }
               end
               @dla_translated = true
               return
@@ -651,6 +693,18 @@ module DLA_Translate
         def setup_choices(params)
           choices = params[0].map { |choice| DLA_Translate.english(choice) || choice }
           dla_translate_setup_choices([choices] + params[1..-1])
+        end
+      end
+    RUBY
+    ["choice help", <<-'RUBY'],
+      if defined?(WdTk::ChoiceEX::Help) && Game_Interpreter.method_defined?(:get_help_texts)
+        class Game_Interpreter
+          alias_method :dla_translate_get_help_texts, :get_help_texts
+          def get_help_texts(choice, index)
+            dla_translate_get_help_texts(choice, index)
+            lines = $game_message.choice_help[choice]
+            lines.map! { |line| DLA_Translate.shown(line) || line } if lines
+          end
         end
       end
     RUBY

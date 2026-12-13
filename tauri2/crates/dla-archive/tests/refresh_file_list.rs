@@ -1,5 +1,7 @@
 //! Refresh the file list on a work the launcher unpacked: its install's
-//! start file keeps it ready, however its other files look to a new scan.
+//! start file keeps it ready, however its other files look to a new scan,
+//! whether the scan matched it to a catalog work or the user gave it its
+//! identity.
 
 use std::{fs, sync::Arc};
 
@@ -14,7 +16,7 @@ use dla_domain::{
     installation::{
         CatalogIdentity, InferenceConfidence, Installation, InstallationDetection, InstallationId,
         InstallationOverrides, InstallationPlatform, InstallationStatus, LaunchActionKind,
-        RelativePath,
+        ManualCatalogIdentity, RelativePath,
     },
     package::{
         ArchiveRetentionPolicy, PackageLaunchCandidate, PackageSourceSet, PackageSourceSetKind,
@@ -31,6 +33,39 @@ fn path(value: &str) -> RelativePath {
 
 #[test]
 fn a_game_the_launcher_unpacked_stays_ready_while_its_start_file_is_there() {
+    stays_ready_while_its_start_file_is_there(
+        Some(CatalogIdentity {
+            work_code: "RJ000001".to_owned(),
+            confidence: ScanMatchConfidence::Exact,
+            reason_codes: vec!["code_in_filename".to_owned()],
+        }),
+        InstallationOverrides::default(),
+    );
+}
+
+#[test]
+fn a_game_unpacked_for_an_identity_the_user_chose_stays_ready_while_its_start_file_is_there() {
+    for identity in [
+        ManualCatalogIdentity::Unidentified,
+        ManualCatalogIdentity::CatalogWork {
+            work_code: "RJ000001".to_owned(),
+        },
+    ] {
+        stays_ready_while_its_start_file_is_there(
+            None,
+            InstallationOverrides {
+                catalog_identity: Some(identity),
+                reviewed_at: Some("2026-10-30T00:00:30Z".to_owned()),
+                ..InstallationOverrides::default()
+            },
+        );
+    }
+}
+
+fn stays_ready_while_its_start_file_is_there(
+    detected: Option<CatalogIdentity>,
+    overrides: InstallationOverrides,
+) {
     let directory = tempdir().expect("temporary directory");
     let work = directory.path().join("RJ000001");
     // A game with enough pictures and music that a scan alone would ask
@@ -61,17 +96,13 @@ fn a_game_the_launcher_unpacked_stays_ready_while_its_start_file_is_there() {
             status: InstallationStatus::Ready,
             detection: InstallationDetection {
                 source_scan_session_id: None,
-                catalog_identity: Some(CatalogIdentity {
-                    work_code: "RJ000001".to_owned(),
-                    confidence: ScanMatchConfidence::Exact,
-                    reason_codes: vec!["code_in_filename".to_owned()],
-                }),
+                catalog_identity: detected,
                 suggested_status: InstallationStatus::Ready,
                 content_items: vec![],
                 launch_candidates: vec![],
                 package_inspection: None,
             },
-            overrides: InstallationOverrides::default(),
+            overrides,
             discovered_at: "2026-10-30T00:00:00Z".to_owned(),
             updated_at: "2026-10-30T00:00:00Z".to_owned(),
         })
@@ -106,9 +137,11 @@ fn a_game_the_launcher_unpacked_stays_ready_while_its_start_file_is_there() {
             installed_bytes: 28,
             prepared_at: "2026-10-30T00:00:00Z".to_owned(),
             version: None,
+            inner_unpack: None,
         })
         .expect("prepared package");
     let service = LibraryMaintenanceService::new(
+        store.clone(),
         store.clone(),
         store.clone(),
         store.clone(),

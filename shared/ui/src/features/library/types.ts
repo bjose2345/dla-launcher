@@ -67,7 +67,7 @@ export interface PackageLaunchCandidate {
   expectedSha256?: string | null;
 }
 
-export type ArchiveFormat = "zip" | "rar";
+export type ArchiveFormat = "zip" | "rar" | "lzh";
 export type PackageSourceSetKind = "single_archive" | "multipart_rar" | "multipart_rar_sfx";
 export type ArchiveRetentionPolicy = "keep" | "delete_after_verified_install";
 export type PackageDestinationConflictPolicy = "refuse" | "keep_both" | "replace_existing";
@@ -139,6 +139,7 @@ export type PackagePreparationStage =
   | "validating"
   | "extracting"
   | "verifying"
+  | "unpacking_setup"
   | "activating"
   | "cleaning_sources"
   | "completed"
@@ -175,6 +176,13 @@ export interface PreparedPackageInstallation {
   preparedAt: string;
   /** The release unpacked; absent for a work unpacked before this was kept. */
   version?: GameVersion | null;
+  /** The installer the package held and the files it was unpacked into. */
+  innerUnpack?: InnerUnpack | null;
+}
+
+export interface InnerUnpack {
+  family: "lha_sfx";
+  setup: { relativePath: string; sizeBytes: number; sha256: string };
 }
 
 export interface SelectedInstallationDestination {
@@ -260,6 +268,11 @@ export type LaunchActivityStatus =
   | "failed"
   | "stopped"
   | "interrupted";
+
+/** A request to close the launcher, with what it started and is still running: often nothing. */
+export interface LauncherCloseRequest {
+  installationIds: string[];
+}
 
 export interface LaunchActivity {
   id: string;
@@ -529,7 +542,31 @@ export interface NativeVideoState {
 export interface ManualLaunchSelection {
   action: LaunchActionKind;
   target: LaunchTarget;
+  /** Set by the launcher; what a request sends is not read. */
+  chosenBy?: "launcher" | "player";
 }
+
+/** A program of a work unpacked from an archive that Edit details offers. */
+export interface StartProgramOption {
+  path: string;
+  label: string;
+  /** What Play starts without the player's choice. */
+  recommended: boolean;
+}
+
+export interface StartProgramChoice {
+  /** Empty for a work that was not unpacked from an archive. */
+  programs: StartProgramOption[];
+  current: string | null;
+  chosenByPlayer: boolean;
+}
+
+/** What the notice of a game that closed right after it started offers. */
+export type QuickExitOffer =
+  | { kind: "handed_over" }
+  | { kind: "try_again" }
+  | { kind: "next"; program: string }
+  | { kind: "choose_program" };
 
 export interface ContentItemOverride {
   relativePath: string;
@@ -573,7 +610,7 @@ export interface InstallationReviewRequest {
   contentItems: ContentItemOverride[];
 }
 
-/** gamescope on Linux where it is installed, Magpie on Windows. */
+/** gamescope on Linux where it starts, Magpie on Windows. */
 export type Enlarger = "gamescope" | "magpie";
 
 export interface LaunchOptions {
@@ -595,12 +632,24 @@ export interface LaunchOptions {
   refreshRate: number | null;
   /** How the enlarged picture is drawn; null is sharp pixels. */
   pictureFilter: PictureFilter | null;
+  /**
+   * The looks drawn through effect files can be shown on this computer. Where they
+   * cannot, a look chosen elsewhere is kept and the work is shown with its filter alone.
+   */
+  pictureLooks: boolean;
   /** Show frame rate and load over the enlarged game. */
   performanceOverlay: boolean;
   /** The overlay needs MangoHud's mangoapp installed. */
   performanceOverlayAvailable: boolean;
   /** Milliseconds without movement before the enlarged game's cursor hides; null is ten seconds. */
   cursorHideDelay: number | null;
+  /**
+   * Show the hover bar over the enlarged game in place of the desktop's title bar; with it
+   * the bar, not MangoHud, draws the frame rate.
+   */
+  hoverBar: boolean;
+  /** The gamescope the Linux packages bring is here with its hover bar. */
+  hoverBarAvailable: boolean;
 }
 
 export interface LaunchOptionsRequest {
@@ -612,6 +661,7 @@ export interface LaunchOptionsRequest {
   pictureFilter: PictureFilter | null;
   performanceOverlay: boolean;
   cursorHideDelay: number | null;
+  hoverBar: boolean;
 }
 
 /**
@@ -622,12 +672,19 @@ export interface LaunchOptionsRequest {
 export type WindowScale = "fit" | "fill" | "stretch" | "integer" | `${number}x${number}`;
 
 export type PictureUpscaler = "fsr" | "nis";
-export type PictureSharpness = "soft" | "medium" | "strong";
+/** A look whose lines the player can make softer or stronger. */
+export type PictureLookWithStrength = "tv" | "scanlines" | "lines";
+export type PictureStrength = "soft" | "medium" | "strong";
 /**
- * The enlarged picture with its pixels evened out, smoothed, or sharpened by one of
- * gamescope's upscalers.
+ * The enlarged picture with its pixels evened out, smoothed, sharpened by one of
+ * gamescope's upscalers, or given a look that the launcher's own gamescope draws:
+ * an old TV screen, scanlines, rounded pixel art, or drawn art with clearer lines.
  */
-export type PictureFilter = "even" | "smooth" | `${PictureUpscaler}-${PictureSharpness}`;
+export type PictureFilter =
+  | "even"
+  | "smooth"
+  | "rounded"
+  | `${PictureUpscaler | PictureLookWithStrength}-${PictureStrength}`;
 
 /** Which of a work's media an external player is for. */
 export type MediaPlayerKind = "audio" | "video";
@@ -679,6 +736,15 @@ export interface LibraryGateway {
   readMissingRuntime?(installationId: string): Promise<MissingRuntime | null>;
   /** Fetches the runtime from its maker and installs it; answers with what is still missing. */
   installMissingRuntime?(installationId: string): Promise<MissingRuntime | null>;
+  /** Whether the game runs only on Windows, so this system cannot start it; false where the launcher cannot tell. */
+  readWindowsOnly?(installationId: string): Promise<boolean>;
+  /** The fix from the DLA archive the installed version is offered or has, where the launcher can apply fixes. */
+  readGameFix?(installationId: string): Promise<GameFixView>;
+  /** Starts applying the offered letter; a newer letter replaces the fix applied. Answers at once, then progress follows. */
+  applyGameFix?(installationId: string, letter: string): Promise<GameFixProgress>;
+  /** Starts removing the fix applied, or finishes one that was cut short. */
+  undoGameFix?(installationId: string): Promise<GameFixProgress>;
+  subscribeGameFixProgress?(listener: (progress: GameFixProgress) => void): Promise<() => void>;
   /** The folders of versions an update replaced, newest first. */
   listOldVersions?(installationId: string): Promise<OldVersion[]>;
   deleteOldVersion?(installationId: string, folder: string): Promise<OldVersion[]>;
@@ -706,9 +772,27 @@ export interface LibraryGateway {
   fixFileNames?(installationId: string): Promise<FileNameReport>;
   launchInstallation(installationId: string): Promise<LaunchActivity>;
   stopLaunch(activityId: string): Promise<LaunchActivity>;
+  /** What to offer after a start that closed right away, where the launcher starts games. */
+  readQuickExitOffer?(activityId: string): Promise<QuickExitOffer>;
+  /** Starts the program the offer named; Play keeps it once it has run a while. */
+  tryNextProgram?(installationId: string): Promise<LaunchActivity>;
+  /** Puts back what Play started before it kept a program tried; false when there was nothing to undo. */
+  undoRememberedStart?(installationId: string): Promise<boolean>;
+  /** The programs a work unpacked from an archive can start with. */
+  readStartPrograms?(installationId: string): Promise<StartProgramChoice>;
   listRecentLaunches(limit: number): Promise<LaunchActivity[]>;
   /** Reports a launch each time its stored state changes. */
   subscribeLaunchActivity?(listener: (activity: LaunchActivity) => void): Promise<() => void>;
+  /**
+   * Reports that the player asked to close the launcher. The launcher stays
+   * open until `closeLauncherAndGames` is called, as long as the request is
+   * taken up with `acknowledgeCloseRequest`.
+   */
+  subscribeCloseRequest?(listener: (request: LauncherCloseRequest) => void): Promise<() => void>;
+  /** Tells the launcher the screen has the close request: without that, the launcher closes by itself. */
+  acknowledgeCloseRequest?(): Promise<void>;
+  /** Stops what the launcher started, then closes the launcher. */
+  closeLauncherAndGames?(): Promise<void>;
   listInstallationLaunchHistory(
     installationId: string,
     limit: number,
@@ -801,6 +885,7 @@ export function packagePreparationIsIndeterminate(stage: PackagePreparationStage
   return stage === "queued"
     || stage === "validating"
     || stage === "extracting"
+    || stage === "unpacking_setup"
     || stage === "activating"
     || stage === "cleaning_sources";
 }
@@ -810,6 +895,7 @@ export function packagePreparationCanCancel(stage: PackagePreparationStage | und
     || stage === "validating"
     || stage === "extracting"
     || stage === "verifying"
+    || stage === "unpacking_setup"
     || stage === "activating";
 }
 
@@ -818,11 +904,12 @@ const packagePreparationStageOrder: Record<PackagePreparationStage, number> = {
   validating: 1,
   extracting: 2,
   verifying: 3,
-  activating: 4,
-  cleaning_sources: 5,
-  completed: 6,
-  cancelled: 6,
-  failed: 6,
+  unpacking_setup: 4,
+  activating: 5,
+  cleaning_sources: 6,
+  completed: 7,
+  cancelled: 7,
+  failed: 7,
 };
 
 export function mergePackagePreparationProgress(
@@ -892,6 +979,8 @@ export interface GameCheat {
   on: boolean;
   /** The cheat changes values a save keeps; turning it off puts them back. */
   changesSave: boolean;
+  /** Works on what every game of the engine has, not on something of this work. */
+  standard: boolean;
 }
 
 export type GameRuntime = "rpg_maker_xp" | "rpg_maker_vx" | "rpg_maker_vx_ace";
@@ -908,6 +997,63 @@ export interface GameVersion {
   day: string;
   version?: string;
 }
+
+/** A fix for one version of a work: one capital letter; the highest of the version's day is offered. */
+export interface FixOffer {
+  /** The day the installed version came out. */
+  day: string;
+  letter: string;
+}
+
+/**
+ * What the Library shows of fixes for one installation. A signed-out or non-Elite player sees what a work
+ * without fixes shows.
+ */
+export interface GameFixView {
+  installationId: string;
+  /** The letter to apply: none for the installed version, the fix applied or a newer letter of its day. */
+  offer: FixOffer | null;
+  /** The fix applied to this installation. */
+  applied: FixOffer | null;
+  /** An apply or undo was cut short; undoing finishes it. */
+  unfinished: boolean;
+  /** False when the archive's list could not be read: show nothing, and read again later. */
+  checked: boolean;
+  /** The apply or undo of this installation that runs now. */
+  working: FixAction | null;
+}
+
+export type FixAction = "apply" | "undo";
+
+export type FixStage = "checking" | "downloading" | "applying" | "undoing" | "done" | "failed";
+
+/** Why an apply or undo stopped. Every failure leaves the game as it was, except `unfinished`. */
+export type FixFailure =
+  | "busy"
+  | "not_offered"
+  | "download_failed"
+  | "declined"
+  | "in_use"
+  | "translation_or_cheats_on"
+  | "unfinished"
+  | "originals_missing"
+  | "failed";
+
+export interface GameFixProgress {
+  operationId: string;
+  installationId: string;
+  action: FixAction;
+  stage: FixStage;
+  code: FixFailure | null;
+  /** Undo only: files the player changed after the fix that undo set back to the originals. */
+  setBack: number;
+  /** Undo only: files the fix added that the player changed, left in the game folder. */
+  left: number;
+  /** Once done or failed: what the launcher took out of the game around the change and could not put back; it is off now. */
+  turnedOff: FixTurnedOff[];
+}
+
+export type FixTurnedOff = "translation" | "cheats";
 
 /** The folder of the version a game had before an update, kept until the user deletes it. */
 export interface OldVersion {
@@ -956,14 +1102,14 @@ export interface GameSaves {
 
 export interface GameCheats {
   installationId: string;
-  /** The launcher has cheats for the game as it is installed. */
+  /** The launcher has a cheat script for the game as it is installed. */
   available: boolean;
   on: boolean;
-  /** The game versions the cheats were tried on. */
+  /** The game versions the cheats were tried on; none without a sheet. */
   tested: GameVersion[];
   /** The version installed, when the launcher knows it. */
   installed: GameVersion | null;
-  /** The revision of the work's cheat sheet; 0 without one. */
+  /** The revision of the work's cheat sheet; 0 when the cheats are the standard ones, offered without a sheet. */
   revision: number;
   /** When the launcher last looked for newer sheets, since it started. */
   sheetsCheckedAt: string | null;

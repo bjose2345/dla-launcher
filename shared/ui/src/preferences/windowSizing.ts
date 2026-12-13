@@ -15,6 +15,12 @@ export interface WindowGateway {
   readWindowMetrics(): Promise<WindowMetrics>;
   resizeWindow(size: WindowSize): Promise<WindowMetrics>;
   maximizeWindow(): Promise<WindowMetrics>;
+  /**
+   * Calls back when the launcher window gains focus, as the window system
+   * reports it; page focus moves inside the window too. Absent where the
+   * runtime does not report it.
+   */
+  subscribeWindowFocus?(listener: () => void): Promise<() => void>;
 }
 
 export interface WindowPreset extends WindowSize {

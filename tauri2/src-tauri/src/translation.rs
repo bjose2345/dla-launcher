@@ -17,8 +17,7 @@ use dla_application::{
     },
     launch::LaunchService,
     translation::{
-        BatchStyle, SourceText, TranslationError, TranslationPacks, TranslationService,
-        TranslatorBatch, Urgency,
+        BatchStyle, SourceText, TranslationError, TranslationService, TranslatorBatch, Urgency,
     },
 };
 use dla_domain::{
@@ -112,10 +111,6 @@ impl TranslationController {
 
     pub fn games(&self) -> &GameTranslationService {
         &self.games
-    }
-
-    pub fn shared_games(&self) -> Arc<GameTranslationService> {
-        Arc::clone(&self.games)
     }
 
     pub fn settings(&self) -> TranslationSettingsView {
@@ -257,15 +252,15 @@ impl TranslationController {
     }
 }
 
-/// Where the DLA archive's translations come from: the archive, through the
-/// account signed in for Install. `DLA_TRANSLATION_PACKS` names a folder
-/// standing for `/overlays/dlsite` instead, while testing.
+/// Where the DLA archive's translations and fixes come from: the archive,
+/// through the account signed in for Install. `DLA_TRANSLATION_PACKS` names a
+/// folder standing for `/overlays/dlsite` instead, while testing.
 pub fn pack_source(
     #[cfg(desktop)] source: Option<(
         Arc<dla_delivery::OverlayClient>,
         Option<Arc<crate::delivery::Forward>>,
     )>,
-) -> Option<Arc<dyn TranslationPacks>> {
+) -> Option<Arc<ArchivePacks>> {
     if let Some(folder) =
         std::env::var_os("DLA_TRANSLATION_PACKS").filter(|value| !value.is_empty())
     {
@@ -478,9 +473,11 @@ pub async fn turn_on_game_translation(
     state: tauri::State<'_, AppState>,
     installation_id: String,
 ) -> Result<GameTranslationView, String> {
+    let hold = state.file_jobs.hold_command(&installation_id)?;
     let translation = Arc::clone(&state.translation);
     let cheats = Arc::clone(&state.cheats);
     blocking(move || {
+        let _hold = hold;
         let installation_id = InstallationId(installation_id);
         let view = translation
             .games()
@@ -512,8 +509,10 @@ pub async fn show_game_translation(
     installation_id: String,
     shown: bool,
 ) -> Result<GameTranslationView, String> {
+    let hold = state.file_jobs.hold_command(&installation_id)?;
     let translation = Arc::clone(&state.translation);
     blocking(move || {
+        let _hold = hold;
         translation
             .games()
             .show(&InstallationId(installation_id), shown)
@@ -526,9 +525,11 @@ pub async fn remove_game_translation(
     state: tauri::State<'_, AppState>,
     installation_id: String,
 ) -> Result<(), String> {
+    let hold = state.file_jobs.hold_command(&installation_id)?;
     let translation = Arc::clone(&state.translation);
     let cheats = Arc::clone(&state.cheats);
     blocking(move || {
+        let _hold = hold;
         let installation_id = InstallationId(installation_id);
         translation.games().remove(&installation_id)?;
         refresh_cheats(&cheats, &installation_id);
@@ -542,8 +543,10 @@ pub async fn prepare_game_translation(
     state: tauri::State<'_, AppState>,
     installation_id: String,
 ) -> Result<GameTranslationView, String> {
+    let hold = state.file_jobs.hold_command(&installation_id)?;
     let translation = Arc::clone(&state.translation);
     blocking(move || {
+        let _hold = hold;
         translation
             .games()
             .request_preparation(&InstallationId(installation_id))
@@ -556,8 +559,10 @@ pub async fn translate_game_again(
     state: tauri::State<'_, AppState>,
     installation_id: String,
 ) -> Result<GameTranslationView, String> {
+    let hold = state.file_jobs.hold_command(&installation_id)?;
     let translation = Arc::clone(&state.translation);
     blocking(move || {
+        let _hold = hold;
         translation
             .games()
             .translate_again(&InstallationId(installation_id))
@@ -617,8 +622,10 @@ pub async fn download_translation_pack(
     state: tauri::State<'_, AppState>,
     installation_id: String,
 ) -> Result<GameTranslationView, String> {
+    let hold = state.file_jobs.hold_command(&installation_id)?;
     let translation = Arc::clone(&state.translation);
     blocking(move || {
+        let _hold = hold;
         let installation_id = InstallationId(installation_id);
         let result = translation.games().download_pack(&installation_id);
         match &result {

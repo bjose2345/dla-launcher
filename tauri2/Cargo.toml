@@ -12,6 +12,7 @@ members = [
   "crates/dla-detection",
   "crates/dla-domain",
   "crates/dla-game-translation",
+  "crates/dla-gamebar",
   "crates/dla-launch",
   "crates/dla-media",
   "crates/dla-scanner",

@@ -14,7 +14,10 @@ use tar::Archive;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use zstd::stream::read::Decoder;
 
-use crate::fields::{CONTENT_FIELDS, ENRICHMENT_FIELDS, omitted_fields, validate_fields};
+use crate::fields::{
+    COMPACT_FIELDS, CONTENT_FIELDS, ENRICHMENT_FIELDS, VOICE_ACTORS_FIELD, omitted_fields,
+    validate_fields,
+};
 
 pub(crate) const MAXIMUM_MANIFEST_BYTES: u64 = 1024 * 1024;
 const IMPORT_HEADROOM_BYTES: u64 = 128 * 1024 * 1024;
@@ -338,6 +341,23 @@ fn omission_warnings(manifest: &CatalogPackageManifest, omitted_fields: &[String
         .map(String::as_str)
         .collect::<HashSet<_>>();
     let mut warnings = Vec::new();
+    let basics = COMPACT_FIELDS
+        .iter()
+        .copied()
+        .filter(|field| *field != VOICE_ACTORS_FIELD && omitted.contains(field))
+        .collect::<Vec<_>>();
+    if !basics.is_empty() {
+        warnings.push(format!(
+            "Basic work details were not included and will show as empty: {}.",
+            basics.join(", ")
+        ));
+    }
+    if omitted.contains("work.releaseDate") {
+        warnings.push(
+            "Release dates were not included; these works will be missing from the Release timeline."
+                .to_owned(),
+        );
+    }
     if omitted.contains("work.images.main") {
         warnings.push("Cover and gallery images were not included; image surfaces will show an unavailable state.".to_owned());
     }

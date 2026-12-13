@@ -22,6 +22,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "rea
 import { ProgressBar } from "../../app/ProgressBar";
 import { Switch } from "../../app/Switch";
 import { useModalDialog } from "../../app/useModalDialog";
+import { requestFailedText } from "../../app/requestFailed";
 import { displayPath } from "../../displayPath";
 import { formatByteSize } from "../../formatByteSize";
 import { launchActionMessageKey, mediaTypeMessageKey } from "../../i18n/domainLabels";
@@ -54,6 +55,7 @@ import {
   installationLaunchSelections,
   installationReviewRequest,
   launchSelectionKey,
+  programSelection,
   type ContentReviewValue,
   type InstallationReviewDraft,
 } from "./review";
@@ -63,21 +65,28 @@ import type {
   InstallationHealthReport,
   LaunchCandidate,
   LibraryGateway,
+  ManualLaunchSelection,
   MediaPlayerKind,
   MediaType,
   OwnWorkDetails,
   PictureFilter,
-  PictureSharpness,
-  PictureUpscaler,
+  PictureStrength,
   PreparedPackageInstallation,
   VisualCppRuntime,
   WindowScale,
 } from "./types";
-import { packagePreparationPercent, usePackagePreparationProgress } from "./usePackagePreparationProgress";
+import {
+  packagePreparationPercent,
+  unpackingSetupText,
+  usePackagePreparationProgress,
+} from "./usePackagePreparationProgress";
 
 import { GameCheatsTab, gameCheatsQuery, versionLabel } from "./GameCheatsTab";
+import { PictureCards, pictureChoice, pictureFilterOf, pictureParts, pictureStrengthLabel } from "./PictureCards";
 import { GameSavesTab, gameSavesQuery } from "./GameSavesTab";
 import { launchActivityIsActive, manageTabs, type ManageTab } from "./types";
+import { WindowsOnlyNotice, windowsOnlyKey } from "./WindowsOnlyNotice";
+import { gameFixKey } from "./GameFixNotice";
 import { pluralText } from "../../i18n/pluralText";
 
 export type { ManageTab };
@@ -147,6 +156,7 @@ function isApp(installation: Installation): boolean {
 export function LibraryManageDrawer({
   installationId,
   initialTab = "general",
+  initialField,
   gateway,
   catalogGateway,
   searchGateway,
@@ -160,6 +170,8 @@ export function LibraryManageDrawer({
 }: {
   installationId: string;
   initialTab?: ManageTab;
+  /** The field that gets the focus when the drawer opens on General. */
+  initialField?: "start";
   gateway: LibraryGateway;
   catalogGateway: Pick<CatalogDetailGateway, "readWorks"> & Partial<Pick<CatalogDetailGateway, "read">>;
   searchGateway?: Pick<SearchGateway, "search">;
@@ -364,12 +376,14 @@ export function LibraryManageDrawer({
           ) : null}
           {launch.error ? (
             <div className="app-callout" role="alert">
-              <AlertTriangle aria-hidden="true" />{t("common.requestFailed", { error: String(launch.error) })}
+              <AlertTriangle aria-hidden="true" />{requestFailedText(t, launch.error)}
             </div>
           ) : null}
           {current && shownTab === "general" ? (
             <GeneralTab
               installation={current}
+              gateway={gateway}
+              focusStart={initialField === "start"}
               work={work.data}
               own={own.data ?? undefined}
               launchOptions={gateway.readLaunchOptions ? (
@@ -393,9 +407,9 @@ export function LibraryManageDrawer({
               ) : null}
               catalogGateway={catalogGateway}
               searchGateway={searchGateway}
-              onSave={(change) => {
+              onSave={(change, offered) => {
                 setOwnSave(null);
-                autosave.save(change);
+                autosave.save(change, offered);
               }}
               onOpenWork={onOpenWork}
             />
@@ -445,6 +459,7 @@ export function LibraryManageDrawer({
                   if (launched.data) stop.mutate(launched.data.id);
                 }}
                 stopping={stop.isPending}
+                playNotice={<WindowsOnlyNotice installationId={installationId} gateway={gateway} />}
               />
             )
           ) : null}
@@ -462,7 +477,10 @@ function useReviewAutosave(installationId: string, gateway: LibraryGateway) {
   const [error, setError] = useState<unknown>(null);
   const key = ["library", "installation", installationId] as const;
 
-  const save = (change: (draft: InstallationReviewDraft) => InstallationReviewDraft) => {
+  const save = (
+    change: (draft: InstallationReviewDraft) => InstallationReviewDraft,
+    offered: ManualLaunchSelection[] = [],
+  ) => {
     chain.current = chain.current.then(async () => {
       const current = queryClient.getQueryData<Installation>(key);
       if (!current) return;
@@ -471,13 +489,15 @@ function useReviewAutosave(installationId: string, gateway: LibraryGateway) {
       setState("saving");
       setError(null);
       try {
-        const saved = await gateway.saveReview(installationReviewRequest(current, draft));
+        const saved = await gateway.saveReview(installationReviewRequest(current, draft, offered));
         queryClient.setQueryData(key, saved);
         setState("saved");
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ["library", "shelves"] }),
           queryClient.invalidateQueries({ queryKey: ["library", "installations"] }),
           queryClient.invalidateQueries({ queryKey: ["library", "work-action"] }),
+          queryClient.invalidateQueries({ queryKey: windowsOnlyKey(installationId) }),
+          queryClient.invalidateQueries({ queryKey: startProgramsKey(installationId) }),
         ]);
       } catch (failure) {
         setError(failure);
@@ -491,8 +511,14 @@ function useReviewAutosave(installationId: string, gateway: LibraryGateway) {
 
 type Save = ReturnType<typeof useReviewAutosave>["save"];
 
+export function startProgramsKey(installationId: string) {
+  return ["library", "start-programs", installationId] as const;
+}
+
 function GeneralTab({
   installation,
+  gateway,
+  focusStart = false,
   work,
   own,
   ownEditor,
@@ -503,6 +529,9 @@ function GeneralTab({
   onOpenWork,
 }: {
   installation: Installation;
+  gateway: Pick<LibraryGateway, "readStartPrograms">;
+  /** Puts the focus on the program the work starts with. */
+  focusStart?: boolean;
   work: CatalogWork | undefined;
   own: OwnWorkDetails | undefined;
   /** Shown for a work outside the catalog, after its catalog section. */
@@ -531,8 +560,25 @@ function GeneralTab({
     onSave((draft) => ({ ...draft, customTitle: name }));
   };
   const draft = buildInstallationReviewDraft(installation);
-  const selections = installation.detection.packageInspection ? [] : installationLaunchSelections(installation);
+  const archive = Boolean(installation.detection.packageInspection);
+  const selections = archive ? [] : installationLaunchSelections(installation);
   const recommended = recommendedKey(installation.detection.launchCandidates);
+  const startPrograms = useQuery({
+    queryKey: startProgramsKey(installation.id),
+    queryFn: () => gateway.readStartPrograms!(installation.id),
+    enabled: archive && Boolean(gateway.readStartPrograms),
+  });
+  const programs = archive ? startPrograms.data?.programs ?? [] : [];
+  // Play's own pick has no key: picking it leaves the start to Play.
+  const programKey = (path: string) => launchSelectionKey(programSelection(path));
+  const chosenProgram = startPrograms.data?.chosenByPlayer
+    ? programs.find((program) => !program.recommended && program.path === startPrograms.data?.current)
+    : undefined;
+  const startField = useRef<HTMLSelectElement>(null);
+  const offersStart = archive ? programs.length > 1 : selections.length > 1;
+  useEffect(() => {
+    if (focusStart && offersStart) startField.current?.focus();
+  }, [focusStart, offersStart]);
 
   return (
     <div className="library-manage-stack">
@@ -643,11 +689,38 @@ function GeneralTab({
 
       {ownEditor}
 
-      {selections.length > 1 ? (
+      {archive && programs.length > 1 ? (
         <section className="library-manage-field">
           <label htmlFor={startId}><h3>{t("library.manage.startsWith")}</h3></label>
           <select
             id={startId}
+            ref={startField}
+            className="library-manage-input"
+            value={chosenProgram ? programKey(chosenProgram.path) : ""}
+            onChange={(event) => {
+              const key = event.target.value;
+              const picked = programs.find((program) => !program.recommended && programKey(program.path) === key);
+              onSave(
+                (next) => ({ ...next, preferredSelectionKey: picked ? key : "" }),
+                picked ? [programSelection(picked.path)] : [],
+              );
+            }}
+          >
+            {programs.map((program) => (
+              <option value={program.recommended ? "" : programKey(program.path)} key={program.path}>
+                {program.recommended ? t("library.manage.recommendedOption", { label: program.label }) : program.label}
+              </option>
+            ))}
+          </select>
+        </section>
+      ) : null}
+
+      {!archive && selections.length > 1 ? (
+        <section className="library-manage-field">
+          <label htmlFor={startId}><h3>{t("library.manage.startsWith")}</h3></label>
+          <select
+            id={startId}
+            ref={startField}
             className="library-manage-input"
             value={draft.preferredSelectionKey}
             onChange={(event) => {
@@ -703,6 +776,7 @@ function JapaneseLocaleSection({ installationId, gateway }: { installationId: st
       pictureFilter: options.data?.pictureFilter ?? null,
       performanceOverlay: options.data?.performanceOverlay ?? false,
       cursorHideDelay: options.data?.cursorHideDelay ?? null,
+      hoverBar: options.data?.hoverBar ?? true,
     }),
     onSuccess: (saved) => queryClient.setQueryData(key, saved),
   });
@@ -755,24 +829,11 @@ const fullScreenScales = {
   integer: "library.manage.windowScaleInteger",
 } as const satisfies Partial<Record<WindowScale, string>>;
 
-const pictureKinds = {
-  even: "library.manage.pictureFilterEven",
-  smooth: "library.manage.pictureFilterSmooth",
-  fsr: "library.manage.pictureFilterFsr",
-  nis: "library.manage.pictureFilterNis",
-} as const satisfies Record<"even" | "smooth" | PictureUpscaler, string>;
-
-const sharpnessLevels = {
+const strengthLevels = {
   soft: "library.manage.sharpnessSoft",
   medium: "library.manage.sharpnessMedium",
   strong: "library.manage.sharpnessStrong",
-} as const satisfies Record<PictureSharpness, string>;
-
-function pictureParts(filter: PictureFilter | null): { kind: "" | keyof typeof pictureKinds; sharpness: PictureSharpness } {
-  if (filter === null || filter === "even" || filter === "smooth") return { kind: filter ?? "", sharpness: "medium" };
-  const [upscaler, sharpness] = filter.split("-") as [PictureUpscaler, PictureSharpness];
-  return { kind: upscaler, sharpness };
-}
+} as const satisfies Record<PictureStrength, string>;
 
 const refreshRates = {
   60: "library.manage.refreshRate60",
@@ -792,13 +853,15 @@ type DisplayChange = {
   pictureFilter?: PictureFilter | null;
   performanceOverlay?: boolean;
   cursorHideDelay?: number | null;
+  hoverBar?: boolean;
 };
 
 /**
- * Linux only, experimental: an app that opens small shown at a chosen size or
- * full screen through gamescope, paced at a chosen refresh rate and drawn
- * sharp, smoothed or sharpened, with the cursor hidden sooner and MangoHud's
- * overlay over it when asked.
+ * Experimental: an app that opens small shown at a chosen size or full screen
+ * through gamescope or Magpie, paced at a chosen refresh rate and drawn sharp,
+ * smoothed, sharpened or with one of the looks, with the cursor hidden sooner,
+ * the hover bar in place of the title bar where the bundled gamescope runs, and
+ * the frame rate over it when asked: drawn by the bar, else by MangoHud.
  */
 function DisplayTab({ installationId, gateway }: { installationId: string; gateway: LibraryGateway }) {
   const { t } = usePresentation();
@@ -806,7 +869,7 @@ function DisplayTab({ installationId, gateway }: { installationId: string; gatew
   const resolutionId = useId();
   const rateId = useId();
   const pictureId = useId();
-  const sharpnessId = useId();
+  const strengthId = useId();
   const cursorId = useId();
   const key = ["library", "launch-options", installationId] as const;
   const options = useQuery({ queryKey: key, queryFn: () => gateway.readLaunchOptions!(installationId) });
@@ -820,6 +883,7 @@ function DisplayTab({ installationId, gateway }: { installationId: string; gatew
       pictureFilter: change.pictureFilter !== undefined ? change.pictureFilter : options.data?.pictureFilter ?? null,
       performanceOverlay: change.performanceOverlay ?? options.data?.performanceOverlay ?? false,
       cursorHideDelay: change.cursorHideDelay !== undefined ? change.cursorHideDelay : options.data?.cursorHideDelay ?? null,
+      hoverBar: change.hoverBar ?? options.data?.hoverBar ?? true,
     }),
     onSuccess: (saved) => queryClient.setQueryData(key, saved),
   });
@@ -828,11 +892,14 @@ function DisplayTab({ installationId, gateway }: { installationId: string; gatew
   const scale = pending?.windowScale !== undefined ? pending.windowScale : options.data.windowScale;
   const rate = (pending?.refreshRate !== undefined ? pending.refreshRate : options.data.refreshRate) ?? DEFAULT_REFRESH_RATE;
   const picture = pictureParts(pending?.pictureFilter !== undefined ? pending.pictureFilter : options.data.pictureFilter);
-  // Whole steps always keep hard pixels, so there is nothing to choose.
-  const pictureFixed = scale === null || scale === "integer";
+  const choice = pictureChoice(picture.kind, scale, options.data.pictureLooks);
+  const strengthLabel = choice.enabled.includes(choice.shown) ? pictureStrengthLabel(choice.shown) : null;
   const cursorDelay = pending?.cursorHideDelay !== undefined ? pending.cursorHideDelay : options.data.cursorHideDelay;
   const overlay = pending?.performanceOverlay ?? options.data.performanceOverlay;
-  const overlayAvailable = options.data.performanceOverlayAvailable;
+  const hoverBarAvailable = options.data.hoverBarAvailable;
+  const hoverBar = pending?.hoverBar ?? options.data.hoverBar;
+  const barDrawsRate = hoverBarAvailable && hoverBar;
+  const overlayAvailable = barDrawsRate || options.data.performanceOverlayAvailable;
   const enlarger = options.data.enlarger;
   // Magpie cannot cover the screen with the edges cut off.
   const fullScreen = (Object.keys(fullScreenScales) as (keyof typeof fullScreenScales)[])
@@ -883,46 +950,36 @@ function DisplayTab({ installationId, gateway }: { installationId: string; gatew
           </section>
           ) : null}
           <section className="library-manage-field">
-            <label htmlFor={pictureId}><h3>{t("library.manage.pictureFilter")}</h3></label>
-            <select
-              id={pictureId}
-              className="library-manage-input"
-              value={pictureFixed ? "" : picture.kind}
-              disabled={save.isPending || pictureFixed}
-              onChange={(event) => {
-                const kind = event.target.value as typeof picture.kind;
-                save.mutate({
-                  pictureFilter: kind === ""
-                    ? null
-                    : kind === "fsr" || kind === "nis" ? `${kind}-${picture.sharpness}` : kind,
-                });
-              }}
-            >
-              <option value="">{t("library.manage.pictureFilterSharp")}</option>
-              {(Object.keys(pictureKinds) as (keyof typeof pictureKinds)[]).map((value) => (
-                <option value={value} key={value}>{t(pictureKinds[value])}</option>
-              ))}
-            </select>
+            <h3 id={pictureId}>{t("library.manage.pictureFilter")}</h3>
+            <PictureCards
+              labelledBy={pictureId}
+              choice={choice}
+              busy={save.isPending}
+              onChoose={(kind) => save.mutate({ pictureFilter: pictureFilterOf(kind, picture.strength) })}
+            />
+            {strengthLabel ? (
+              <>
+                <label htmlFor={strengthId}><h3>{t(strengthLabel)}</h3></label>
+                <select
+                  id={strengthId}
+                  className="library-manage-input"
+                  value={picture.strength ?? "medium"}
+                  disabled={save.isPending}
+                  onChange={(event) => save.mutate({
+                    pictureFilter: pictureFilterOf(choice.shown, event.target.value as PictureStrength),
+                  })}
+                >
+                  {(Object.keys(strengthLevels) as PictureStrength[]).map((value) => (
+                    <option value={value} key={value}>{t(strengthLevels[value])}</option>
+                  ))}
+                </select>
+              </>
+            ) : null}
             <p className="library-manage-help">{t("library.manage.pictureFilterHelp")}</p>
+            {options.data.pictureLooks ? (
+              <p className="library-manage-help">{t("library.manage.pictureLooksHelp")}</p>
+            ) : null}
           </section>
-          {!pictureFixed && (picture.kind === "fsr" || picture.kind === "nis") ? (
-            <section className="library-manage-field">
-              <label htmlFor={sharpnessId}><h3>{t("library.manage.sharpness")}</h3></label>
-              <select
-                id={sharpnessId}
-                className="library-manage-input"
-                value={picture.sharpness}
-                disabled={save.isPending}
-                onChange={(event) => save.mutate({
-                  pictureFilter: `${picture.kind as PictureUpscaler}-${event.target.value as PictureSharpness}`,
-                })}
-              >
-                {(Object.keys(sharpnessLevels) as PictureSharpness[]).map((value) => (
-                  <option value={value} key={value}>{t(sharpnessLevels[value])}</option>
-                ))}
-              </select>
-            </section>
-          ) : null}
           <section className="library-manage-field">
             <label htmlFor={cursorId}><h3>{t("library.manage.cursorHide")}</h3></label>
             <select
@@ -941,14 +998,32 @@ function DisplayTab({ installationId, gateway }: { installationId: string; gatew
             </select>
             <p className="library-manage-help">{t("library.manage.cursorHideHelp")}</p>
           </section>
+          {enlarger === "gamescope" && hoverBarAvailable ? (
+          <section className="library-manage-field">
+            <h3>{t("library.manage.hoverBar")}</h3>
+            <Switch
+              checked={hoverBar && scale !== null}
+              disabled={save.isPending || scale === null}
+              label={t("library.manage.hoverBarSwitch")}
+              help={t("library.manage.hoverBarHelp")}
+              onChange={(next) => save.mutate({ hoverBar: next })}
+            />
+          </section>
+          ) : null}
           {enlarger === "gamescope" ? (
           <section className="library-manage-field">
             <h3>{t("library.manage.performanceOverlay")}</h3>
             <Switch
               checked={overlay && overlayAvailable && scale !== null}
               disabled={save.isPending || scale === null || !overlayAvailable}
-              label={t("library.manage.performanceOverlaySwitch")}
-              help={t(overlayAvailable ? "library.manage.performanceOverlayHelp" : "library.manage.performanceOverlayNeedsMangoapp")}
+              label={t(barDrawsRate ? "library.manage.performanceOverlaySwitchBar" : "library.manage.performanceOverlaySwitch")}
+              help={t(
+                barDrawsRate
+                  ? "library.manage.performanceOverlayHelpBar"
+                  : overlayAvailable
+                    ? "library.manage.performanceOverlayHelp"
+                    : "library.manage.performanceOverlayNeedsMangoapp",
+              )}
               onChange={(next) => save.mutate({ performanceOverlay: next })}
             />
           </section>
@@ -990,6 +1065,7 @@ function ExternalPlayerSection({
       pictureFilter: options.data?.pictureFilter ?? null,
       performanceOverlay: options.data?.performanceOverlay ?? false,
       cursorHideDelay: options.data?.cursorHideDelay ?? null,
+      hoverBar: options.data?.hoverBar ?? true,
     }),
     onSuccess: (saved) => queryClient.setQueryData(key, saved),
   });
@@ -1061,6 +1137,8 @@ function InstalledFilesTab({
     queryClient.invalidateQueries({ queryKey: ["library", "shelves"] }),
     queryClient.invalidateQueries({ queryKey: ["library", "installation-healths"] }),
     queryClient.invalidateQueries({ queryKey: ["library", "installation", installation.id] }),
+    queryClient.invalidateQueries({ queryKey: windowsOnlyKey(installation.id) }),
+    queryClient.invalidateQueries({ queryKey: gameFixKey(installation.id) }),
   ]);
   const acceptReport = async (report: InstallationHealthReport) => {
     queryClient.setQueryData(healthKey, report);
@@ -1134,9 +1212,8 @@ function InstalledFilesTab({
   const running = scanInstalls.data?.installs.find((item) => (
     item.installationId === installation.id && scanInstallIsActive(item.status)
   ));
-  const percent = running && progress.data?.installationId === installation.id
-    ? packagePreparationPercent(progress.data)
-    : null;
+  const installProgress = running && progress.data?.installationId === installation.id ? progress.data : null;
+  const percent = installProgress ? packagePreparationPercent(installProgress) : null;
   const takenFolder = scanInstalls.data?.installs.find((item) => (
     item.installationId === installation.id && item.status === "failed"
   ))?.conflict ?? null;
@@ -1176,7 +1253,7 @@ function InstalledFilesTab({
     <div className="library-manage-stack">
       {error ? (
         <div className="app-callout" role="alert">
-          <AlertTriangle aria-hidden="true" />{t("common.requestFailed", { error: String(error) })}
+          <AlertTriangle aria-hidden="true" />{requestFailedText(t, error)}
         </div>
       ) : null}
 
@@ -1188,7 +1265,8 @@ function InstalledFilesTab({
           {running ? (
             <span className="library-manage-progress">
               <span><LoaderCircle className="app-spin" aria-hidden="true" />
-                {percent === null ? t("library.manage.installing") : t("library.manage.installingPercent", { percent })}
+                {unpackingSetupText(t, installProgress, percent)
+                  ?? (percent === null ? t("library.manage.installing") : t("library.manage.installingPercent", { percent }))}
               </span>
               <ProgressBar percent={percent} size="slim" />
             </span>

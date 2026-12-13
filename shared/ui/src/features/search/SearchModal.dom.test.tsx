@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { CatalogFacetFiltersProvider } from "../catalog";
+import { CatalogFacetFiltersProvider, type CatalogWork } from "../catalog";
 import { PresentationProvider } from "../../preferences/PresentationProvider";
 import { SearchModal } from "./SearchModal";
 import type { SearchGateway, SearchIndexStatus, SearchRebuildProgress } from "./types";
@@ -70,7 +70,53 @@ describe("SearchModal index lifecycle", () => {
   });
 });
 
-function renderSearch(gateway: SearchGateway) {
+describe("SearchModal results", () => {
+  it("closes inside the transition a result's cover grows in", async () => {
+    const browser = document as unknown as { startViewTransition?: unknown };
+    let update: (() => Promise<void>) | undefined;
+    browser.startViewTransition = (callback: () => Promise<void>) => {
+      update = callback;
+      return { finished: Promise.resolve() };
+    };
+    try {
+      const gateway = searchGateway({ status: indexStatus("ready"), progress: null });
+      vi.mocked(gateway.search).mockResolvedValue({
+        items: [{ work: work("RJ01000001"), score: 1 }],
+        total: 1,
+        limit: 24,
+        offset: 0,
+        queryKind: "text",
+      });
+      vi.mocked(gateway.shortcuts).mockResolvedValue([]);
+      const onClose = vi.fn();
+      const onOpenWork = vi.fn();
+      renderSearch(gateway, { onClose, onOpenWork });
+
+      fireEvent.change(await screen.findByRole("searchbox"), { target: { value: "title" } });
+      const card = await screen.findByRole("button", { name: "Open details for Title RJ01000001" });
+      const cover = card.querySelector<HTMLElement>(".work-card-image")!;
+      fireEvent.click(card);
+
+      // The old page is captured with the search open and the card's cover named.
+      expect(onClose).not.toHaveBeenCalled();
+      expect(onOpenWork).not.toHaveBeenCalled();
+      expect(cover.style.getPropertyValue("view-transition-name")).toBe("work-cover");
+
+      await update!();
+      expect(onClose).toHaveBeenCalledOnce();
+      expect(onOpenWork).toHaveBeenCalledWith("RJ01000001");
+    } finally {
+      delete browser.startViewTransition;
+      delete document.documentElement.dataset.coverTransition;
+    }
+  });
+});
+
+
+function renderSearch(
+  gateway: SearchGateway,
+  { onClose = () => undefined, onOpenWork = () => undefined }: { onClose?: () => void; onOpenWork?: (code: string) => void } = {},
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -81,8 +127,8 @@ function renderSearch(gateway: SearchGateway) {
           <SearchModal
             open
             gateway={gateway}
-            onClose={() => undefined}
-            onOpenWork={() => undefined}
+            onClose={onClose}
+            onOpenWork={onOpenWork}
           />
         </CatalogFacetFiltersProvider>
       </PresentationProvider>
@@ -124,4 +170,15 @@ function searchGateway({
     search: vi.fn(),
     shortcuts: vi.fn(),
   };
+}
+
+function work(code: string): CatalogWork {
+  return {
+    code,
+    title: `Title ${code}`,
+    titleEnglish: "",
+    circles: [{ name: "Circle", nameEnglish: "" }],
+    mainImageUrls: ["https://img.example/cover.jpg"],
+    thumbnailUrls: [],
+  } as unknown as CatalogWork;
 }

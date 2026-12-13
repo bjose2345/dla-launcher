@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, LoaderCircle, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
@@ -23,7 +23,7 @@ export function Notice({
   actions = [],
   onClose,
 }: {
-  tone?: "success" | "progress" | "problem";
+  tone?: "success" | "problem";
   title: ReactNode;
   detail?: ReactNode;
   actions?: NoticeAction[];
@@ -40,7 +40,7 @@ export function Notice({
     return () => window.clearTimeout(timer);
   }, [held, title]);
 
-  const Icon = tone === "problem" ? AlertTriangle : tone === "progress" ? LoaderCircle : CheckCircle2;
+  const Icon = tone === "problem" ? AlertTriangle : CheckCircle2;
   return createPortal(
     <div
       className={`app-notice is-${tone}`}

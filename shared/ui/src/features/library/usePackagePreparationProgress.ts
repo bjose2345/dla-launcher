@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useGatewaySubscription } from "../../app/useGatewaySubscription";
 import { operationIsTerminal } from "../../app/operationStage";
+import type { MessageKey } from "../../i18n/catalogs";
 import {
   mergePackagePreparationProgress,
   type LibraryGateway,
@@ -43,6 +44,21 @@ export function usePackagePreparationProgress(gateway: PackagePreparationProgres
   );
 
   return progress;
+}
+
+/**
+ * The line for a work being installed while the installer its package held is
+ * unpacked; `null` in every other stage, which reads as installing.
+ */
+export function unpackingSetupText(
+  t: (key: MessageKey, values?: Record<string, string | number>) => string,
+  progress: PackagePreparationProgress | null | undefined,
+  percent: number | null,
+): string | null {
+  if (progress?.stage !== "unpacking_setup") return null;
+  return percent === null
+    ? t("scanner.status.unpackingSetup")
+    : t("scanner.status.unpackingSetupPercent", { percent });
 }
 
 export function packagePreparationPercent(progress: PackagePreparationProgress): number | null {

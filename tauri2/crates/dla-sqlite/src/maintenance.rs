@@ -5,7 +5,10 @@ use dla_domain::{
 };
 use rusqlite::{OptionalExtension, Row, params, params_from_iter, types::Type};
 
-use crate::SqliteLibraryStore;
+use crate::{
+    SqliteLibraryStore,
+    applied_fix::{FIX_CHANGING, IN_PLAY},
+};
 
 impl LibraryMaintenanceStore for SqliteLibraryStore {
     fn read_installation_health(
@@ -148,13 +151,21 @@ impl LibraryMaintenanceStore for SqliteLibraryStore {
     ) -> Result<bool, LibraryMaintenanceError> {
         self.with_connection(|connection| {
             connection.query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM library_launch_activity
-                    WHERE installation_id = ?1 AND status IN ('starting', 'running', 'stopping')
-                 ) OR EXISTS(
-                    SELECT 1 FROM library_media_session
-                    WHERE installation_id = ?1 AND status IN ('active', 'paused')
-                 )",
+                &format!("SELECT {IN_PLAY} OR {FIX_CHANGING}"),
+                params![installation_id.0],
+                |row| row.get(0),
+            )
+        })
+        .map_err(LibraryMaintenanceError::persistence)
+    }
+
+    fn installation_fix_changing(
+        &self,
+        installation_id: &InstallationId,
+    ) -> Result<bool, LibraryMaintenanceError> {
+        self.with_connection(|connection| {
+            connection.query_row(
+                &format!("SELECT {FIX_CHANGING}"),
                 params![installation_id.0],
                 |row| row.get(0),
             )

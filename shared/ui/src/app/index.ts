@@ -8,6 +8,7 @@ export { installRenderingCapabilities, renderingCapabilities } from "./rendering
 export { installVideoCapabilities, videoCapabilities } from "./videoCapabilities";
 export type { RenderingCapabilities } from "./renderingCapabilities";
 export { copyText, installClipboardWriter } from "./clipboard";
+export { markCoverSource, withCoverTransition } from "./coverTransition";
 export {
   installReadOnlyDeepLinkNavigation,
   parseReadOnlyDeepLink,

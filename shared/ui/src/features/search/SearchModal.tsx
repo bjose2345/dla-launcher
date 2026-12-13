@@ -22,6 +22,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { markCoverSource, withCoverTransition } from "../../app/coverTransition";
 import { errorMessage } from "../../app/errorMessage";
 import { operationIsTerminal } from "../../app/operationStage";
 import { ProgressBar } from "../../app/ProgressBar";
@@ -185,10 +186,14 @@ export function SearchModal({
 
   if (!open) return null;
 
+  // The search closes inside the transition, so the card the cover grows
+  // from is still on screen when the old page is captured.
   const openResult = (item: SearchResultItem) => {
     setRecent(recordRecentSearch(debouncedText));
-    onClose();
-    void onOpenWork(item.work.code);
+    withCoverTransition(async () => {
+      onClose();
+      await onOpenWork(item.work.code);
+    });
   };
   const handleInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (items.length === 0) return;
@@ -202,8 +207,13 @@ export function SearchModal({
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      const selected = items[selectedIndex >= 0 ? selectedIndex : 0];
-      if (selected) openResult(selected);
+      const at = selectedIndex >= 0 ? selectedIndex : 0;
+      const selected = items[at];
+      if (!selected) return;
+      markCoverSource(
+        modalRef.current?.querySelectorAll(".search-result-item")[at]?.querySelector<HTMLElement>(".work-card-image") ?? null,
+      );
+      openResult(selected);
     }
   };
   const cycleShortcut = (shortcut: SearchShortcut) => {

@@ -26,7 +26,8 @@ use dla_application::{
 };
 use dla_catalog_import::{
     COMPACT_FIELDS, CONTENT_FIELDS, CatalogImportAdapter, CatalogPackageAccessRegistry,
-    ENRICHMENT_FIELDS, all_fields, import_package_payloads, inspect_package,
+    ENRICHMENT_FIELDS, MINIMUM_FIELDS, PACKAGE_IDENTIFIER_FIELDS, VOICE_ACTORS_FIELD, all_fields,
+    import_package_payloads, inspect_package,
 };
 use dla_sqlite::{
     ReloadableCatalogStore, SqliteCatalogImportWriter, SqliteCatalogStore, SqliteLibraryStore,
@@ -149,6 +150,7 @@ struct ImportHarness {
     catalog: Arc<ReloadableCatalogStore>,
     library: Arc<SqliteLibraryStore>,
     index: Arc<RecordingIndex>,
+    access: Arc<CatalogPackageAccessRegistry>,
     access_handle: String,
 }
 
@@ -853,6 +855,564 @@ fn import_rejects_a_manifest_that_changed_after_inspection() {
     );
 }
 
+struct VoiceWork {
+    name: &'static str,
+    credits: &'static [&'static str],
+    categories: Option<&'static str>,
+}
+
+const VOICE_WORKS: &[VoiceWork] = &[
+    VoiceWork {
+        name: "RJ00000005",
+        credits: &["声優一", "声優二"],
+        categories: Some("Voice / ASMR"),
+    },
+    VoiceWork {
+        name: "RJ00000002",
+        credits: &["一 &amp; 音", "声, &lt;二&gt;", "&#x30A2;&#12452;\"'"],
+        categories: Some("Voice / ASMR"),
+    },
+    VoiceWork {
+        name: "RJ00000003",
+        credits: &[],
+        categories: Some("Game"),
+    },
+    VoiceWork {
+        name: "RJ00000004",
+        credits: &["声優二", "Solo, Voice"],
+        categories: None,
+    },
+];
+const VOICE_WORK_CODES: &[&str] = &["RJ00000005", "RJ00000002", "RJ00000003", "RJ00000004"];
+
+fn expected_voice_credits() -> Vec<(String, i64, String)> {
+    [
+        ("RJ00000002", 0, "一 & 音"),
+        ("RJ00000002", 1, "声, <二>"),
+        ("RJ00000002", 2, "アイ\"'"),
+        ("RJ00000004", 0, "声優二"),
+        ("RJ00000004", 1, "Solo, Voice"),
+        ("RJ00000005", 0, "声優一"),
+        ("RJ00000005", 1, "声優二"),
+    ]
+    .into_iter()
+    .map(|(work_code, position, name)| (work_code.to_owned(), position, name.to_owned()))
+    .collect()
+}
+
+fn voice_counts(works: u64, unique_works: u64, with_files: bool) -> CatalogPackageCounts {
+    CatalogPackageCounts {
+        work_entries: works,
+        unique_works,
+        roms: works,
+        files: if with_files { works } else { 0 },
+        relations: 0,
+    }
+}
+
+fn field_names(fields: &[&str]) -> Vec<String> {
+    fields.iter().map(|field| (*field).to_owned()).collect()
+}
+
+fn registry_order(selected: &[&[&str]]) -> Vec<String> {
+    let selected = selected.concat();
+    all_fields()
+        .into_iter()
+        .filter(|field| selected.contains(field))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn fields_before_voice_actors(fields: &[&str]) -> Vec<String> {
+    fields
+        .iter()
+        .filter(|field| **field != VOICE_ACTORS_FIELD)
+        .map(|field| (*field).to_owned())
+        .collect()
+}
+
+fn voice_dat(works: &[VoiceWork], with_basics: bool, with_files: bool) -> Vec<u8> {
+    let mut xml = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<datafile>\n");
+    for (index, work) in works.iter().enumerate() {
+        let hash = |length: usize| format!("{:0length$x}", index + 1);
+        xml.push_str(&format!(
+            "\t<work name=\"{}\">\n\t\t<title>Work {}</title>\n",
+            work.name,
+            index + 1
+        ));
+        if with_basics {
+            xml.push_str("\t\t<site>Maniax</site>\n\t\t<circle>Circle One</circle>\n");
+        }
+        for credit in work.credits {
+            xml.push_str(&format!("\t\t<voice_actor>{credit}</voice_actor>\n"));
+        }
+        if with_basics {
+            xml.push_str("\t\t<release_date>2026-11-20</release_date>\n");
+            if let Some(categories) = work.categories {
+                xml.push_str(&format!("\t\t<categories>{categories}</categories>\n"));
+            }
+            xml.push_str(
+                "\t\t<tags>Healing</tags>\n\t\t<filetypes>WAV</filetypes>\n\t\t<languages>Japanese</languages>\n\t\t<drm>None</drm>\n",
+            );
+        }
+        let hashes = format!(
+            "crc=\"{}\" md5=\"{}\" sha1=\"{}\" sha256=\"{}\"",
+            hash(8),
+            hash(32),
+            hash(40),
+            hash(64)
+        );
+        if with_files {
+            xml.push_str(&format!(
+                "\t\t<rom name=\"{}.zip\" size=\"10\" {hashes}>\n\t\t\t<file name=\"track.wav\" size=\"5\" {hashes} />\n\t\t</rom>\n",
+                work.name
+            ));
+        } else {
+            xml.push_str(&format!(
+                "\t\t<rom name=\"{}.zip\" size=\"10\" {hashes} />\n",
+                work.name
+            ));
+        }
+        xml.push_str("\t</work>\n");
+    }
+    xml.push_str("</datafile>\n");
+    xml.into_bytes()
+}
+
+fn build_dat_package(
+    path: &Path,
+    profile: CatalogPackageProfile,
+    fields: Vec<String>,
+    dat: Vec<u8>,
+    work_codes: &[&str],
+    expected: CatalogPackageCounts,
+) {
+    let mut payloads = vec![Payload {
+        path: "catalog.dat".to_owned(),
+        kind: CatalogPayloadKind::Dat,
+        media_type: "application/xml".to_owned(),
+        records: expected.work_entries,
+        bytes: dat,
+    }];
+    let enrichment_fields = fields
+        .iter()
+        .filter(|field| {
+            ENRICHMENT_FIELDS.contains(&field.as_str()) && field.as_str() != "work.relations"
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if !enrichment_fields.is_empty() {
+        let mut bytes = Vec::new();
+        for work_code in work_codes {
+            let record = enrichment_fields
+                .iter()
+                .map(|field| (field.clone(), enrichment_value(field, work_code)))
+                .collect::<Map<_, _>>();
+            bytes.extend(
+                serde_json::to_vec(&json!({ "workCode": work_code, "fields": record }))
+                    .expect("enrichment record"),
+            );
+            bytes.push(b'\n');
+        }
+        payloads.push(Payload {
+            path: "enrichment/000001.ndjson".to_owned(),
+            kind: CatalogPayloadKind::Enrichment,
+            media_type: "application/x-ndjson".to_owned(),
+            records: work_codes.len() as u64,
+            bytes,
+        });
+    }
+    if fields.iter().any(|field| field == "work.relations") {
+        payloads.push(Payload {
+            path: "relations/000001.ndjson".to_owned(),
+            kind: CatalogPayloadKind::Relations,
+            media_type: "application/x-ndjson".to_owned(),
+            records: 0,
+            bytes: Vec::new(),
+        });
+    }
+    let definition = FixtureProfile {
+        profile,
+        snapshot_id: "voice-actors".to_owned(),
+        field_set: String::new(),
+        enrichment_fields: Value::Null,
+        relations: false,
+        expected,
+    };
+    let mut manifest =
+        serde_json::to_value(manifest_for(&definition, fields, &payloads)).expect("manifest JSON");
+    match profile {
+        CatalogPackageProfile::LegacyEnriched => manifest["profile"] = json!("enriched"),
+        CatalogPackageProfile::LegacyComplete => manifest["profile"] = json!("complete"),
+        _ => {}
+    }
+    write_package_entries(
+        path,
+        &serde_json::to_vec_pretty(&manifest).expect("manifest"),
+        &payloads,
+    );
+}
+
+fn stored_voice_credits(database: &Path) -> Vec<(String, i64, String)> {
+    let connection = rusqlite::Connection::open(database).expect("open catalog");
+    connection
+        .prepare(
+            "SELECT credit.work_code, credit.position, actor.name
+             FROM catalog_work_voice_actor credit
+             JOIN catalog_voice_actor actor USING (voice_actor_id)
+             ORDER BY credit.work_code, credit.position",
+        )
+        .expect("credit query")
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .expect("credit rows")
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .expect("credits")
+}
+
+fn stored_count(database: &Path, sql: &str) -> i64 {
+    rusqlite::Connection::open(database)
+        .expect("open catalog")
+        .query_row(sql, [], |row| row.get(0))
+        .expect("count")
+}
+
+fn voice_actor_field_is_stored(database: &Path) -> bool {
+    stored_count(
+        database,
+        "SELECT count(*) FROM catalog_field_presence WHERE field_id = 'work.voiceActors'",
+    ) == 1
+}
+
+#[test]
+fn voice_actor_credits_import_in_document_order_for_every_profile() {
+    for (profile, fields, with_files) in [
+        (
+            CatalogPackageProfile::Compact,
+            field_names(COMPACT_FIELDS),
+            false,
+        ),
+        (
+            CatalogPackageProfile::Custom,
+            field_names(COMPACT_FIELDS),
+            false,
+        ),
+        (
+            CatalogPackageProfile::Full,
+            field_names(&all_fields()),
+            true,
+        ),
+        (
+            CatalogPackageProfile::LegacyEnriched,
+            field_names(&all_fields()),
+            true,
+        ),
+    ] {
+        let directory = tempdir().expect("temporary directory");
+        let package = directory.path().join("voice.dla");
+        build_dat_package(
+            &package,
+            profile,
+            fields,
+            voice_dat(VOICE_WORKS, true, with_files),
+            VOICE_WORK_CODES,
+            voice_counts(4, 4, with_files),
+        );
+        let inspected = inspect_package(&package, directory.path()).expect("inspect package");
+        assert_eq!(inspected.blocking_issues, Vec::<String>::new());
+        assert_eq!(inspected.manifest.profile, profile);
+        assert!(
+            !inspected
+                .omitted_fields
+                .iter()
+                .any(|field| field == VOICE_ACTORS_FIELD)
+        );
+
+        let database = directory.path().join("catalog.sqlite");
+        import_database(&package, &inspected.manifest, &database);
+        assert_eq!(stored_voice_credits(&database), expected_voice_credits());
+        assert_eq!(
+            stored_count(&database, "SELECT count(*) FROM catalog_voice_actor"),
+            6
+        );
+        assert!(voice_actor_field_is_stored(&database));
+    }
+}
+
+#[test]
+fn custom_package_with_only_credits_selected_imports_without_the_other_work_details() {
+    let directory = tempdir().expect("temporary directory");
+    let package = directory.path().join("custom.dla");
+    let fields = registry_order(&[MINIMUM_FIELDS, &[VOICE_ACTORS_FIELD]]);
+    assert_eq!(fields.len(), 10);
+    build_dat_package(
+        &package,
+        CatalogPackageProfile::Custom,
+        fields,
+        voice_dat(VOICE_WORKS, false, false),
+        VOICE_WORK_CODES,
+        voice_counts(4, 4, false),
+    );
+    let inspected = inspect_package(&package, directory.path()).expect("inspect package");
+    assert_eq!(inspected.blocking_issues, Vec::<String>::new());
+    assert_eq!(inspected.manifest.payloads.len(), 1);
+    assert!(inspected.warnings.iter().any(|warning| {
+        warning.starts_with("Basic work details were not included")
+            && warning.contains("work.categories")
+            && !warning.contains(VOICE_ACTORS_FIELD)
+    }));
+    assert!(
+        inspected
+            .warnings
+            .iter()
+            .any(|warning| warning.starts_with("Release dates were not included"))
+    );
+
+    let database = directory.path().join("catalog.sqlite");
+    import_database(&package, &inspected.manifest, &database);
+    assert_eq!(stored_voice_credits(&database), expected_voice_credits());
+
+    let store = SqliteCatalogStore::open_existing(&database).expect("open catalog");
+    let work = store.read("RJ00000004").expect("read work").expect("work");
+    assert!(work.work.categories.is_empty());
+    assert!(work.work.circles.is_empty());
+    assert_eq!(work.work.release_date, "");
+    assert_eq!(work.roms.len(), 1);
+    assert_eq!(
+        stored_count(
+            &database,
+            "SELECT count(*) FROM catalog_work_voice_actor WHERE work_code = 'RJ00000003'"
+        ),
+        0
+    );
+}
+
+#[test]
+fn compact_package_with_the_identifier_fields_imports_as_the_exporter_writes_it() {
+    let directory = tempdir().expect("temporary directory");
+    let package = directory.path().join("compact.dla");
+    let fields = registry_order(&[COMPACT_FIELDS, PACKAGE_IDENTIFIER_FIELDS]);
+    assert_eq!(fields.len(), 26);
+    build_dat_package(
+        &package,
+        CatalogPackageProfile::Compact,
+        fields,
+        voice_dat(VOICE_WORKS, true, false),
+        VOICE_WORK_CODES,
+        voice_counts(4, 4, false),
+    );
+    let inspected = inspect_package(&package, directory.path()).expect("inspect package");
+    assert_eq!(inspected.blocking_issues, Vec::<String>::new());
+    assert_eq!(inspected.manifest.profile, CatalogPackageProfile::Compact);
+    assert_eq!(
+        inspected
+            .manifest
+            .payloads
+            .iter()
+            .map(|payload| payload.kind)
+            .collect::<Vec<_>>(),
+        [CatalogPayloadKind::Dat, CatalogPayloadKind::Enrichment]
+    );
+    assert!(
+        !inspected
+            .warnings
+            .iter()
+            .any(|warning| warning.starts_with("Basic work details"))
+    );
+
+    let database = directory.path().join("catalog.sqlite");
+    import_database(&package, &inspected.manifest, &database);
+    assert_eq!(stored_voice_credits(&database), expected_voice_credits());
+    assert_eq!(
+        stored_count(
+            &database,
+            "SELECT count(*) FROM catalog_work_enrichment
+             WHERE json_extract(raw_fields, '$.\"work.circle.code\"') = 'RG00001'
+               AND json_extract(raw_fields, '$.\"work.categoryCodes\"[0]') = 'SOU'"
+        ),
+        4
+    );
+}
+
+#[test]
+fn packages_without_the_voice_actor_field_import_and_store_no_credits() {
+    for (profile, fields, dat, work_codes, expected) in [
+        (
+            CatalogPackageProfile::Compact,
+            fields_before_voice_actors(COMPACT_FIELDS),
+            COMPACT_PARITY.to_vec(),
+            &["RJ000001", "RJ000002"][..],
+            voice_counts(2, 2, false),
+        ),
+        (
+            CatalogPackageProfile::Compact,
+            registry_order(&[
+                &fields_before_voice_actors(COMPACT_FIELDS)
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                PACKAGE_IDENTIFIER_FIELDS,
+            ]),
+            COMPACT_PARITY.to_vec(),
+            &["RJ000001", "RJ000002"][..],
+            voice_counts(2, 2, false),
+        ),
+        (
+            CatalogPackageProfile::LegacyEnriched,
+            fields_before_voice_actors(&all_fields()),
+            FULL_PARITY.to_vec(),
+            &["RJ000001", "RJ000002"][..],
+            voice_counts(2, 2, true),
+        ),
+        (
+            CatalogPackageProfile::Custom,
+            fields_before_voice_actors(COMPACT_FIELDS),
+            voice_dat(VOICE_WORKS, true, false),
+            VOICE_WORK_CODES,
+            voice_counts(4, 4, false),
+        ),
+    ] {
+        let directory = tempdir().expect("temporary directory");
+        let package = directory.path().join("older.dla");
+        build_dat_package(&package, profile, fields, dat, work_codes, expected);
+        let inspected = inspect_package(&package, directory.path()).expect("inspect package");
+        assert_eq!(inspected.blocking_issues, Vec::<String>::new());
+        assert!(
+            inspected
+                .omitted_fields
+                .iter()
+                .any(|field| field == VOICE_ACTORS_FIELD)
+        );
+
+        let database = directory.path().join("catalog.sqlite");
+        import_database(&package, &inspected.manifest, &database);
+        assert!(stored_voice_credits(&database).is_empty());
+        assert_eq!(
+            stored_count(&database, "SELECT count(*) FROM catalog_voice_actor"),
+            0
+        );
+        assert!(!voice_actor_field_is_stored(&database));
+    }
+}
+
+#[test]
+fn importing_the_same_package_twice_stores_each_credit_once() {
+    let harness = import_harness();
+    let package = harness._directory.path().join("voice.dla");
+    build_dat_package(
+        &package,
+        CatalogPackageProfile::Compact,
+        field_names(COMPACT_FIELDS),
+        voice_dat(VOICE_WORKS, true, false),
+        VOICE_WORK_CODES,
+        voice_counts(4, 4, false),
+    );
+    for operation_id in ["voice-first", "voice-second"] {
+        let access_handle = harness
+            .access
+            .approve(&package)
+            .expect("approve package")
+            .access_handle;
+        let outcome = harness
+            .adapter
+            .execute(
+                ExecuteCatalogImportRequest {
+                    operation_id: operation_id.to_owned(),
+                    access_handle,
+                },
+                &CatalogImportCancellationToken::default(),
+                &ProgressRecorder::default(),
+            )
+            .expect("execute import");
+        assert!(
+            outcome
+                .generation
+                .fields
+                .iter()
+                .any(|field| field == VOICE_ACTORS_FIELD)
+        );
+        let database = harness
+            ._directory
+            .path()
+            .join("catalog/generations")
+            .join(&outcome.generation.id)
+            .join("catalog.sqlite");
+        assert_eq!(stored_voice_credits(&database), expected_voice_credits());
+    }
+}
+
+#[test]
+fn a_work_listed_twice_keeps_one_set_of_credits() {
+    let directory = tempdir().expect("temporary directory");
+    let package = directory.path().join("versions.dla");
+    build_dat_package(
+        &package,
+        CatalogPackageProfile::Compact,
+        field_names(COMPACT_FIELDS),
+        voice_dat(
+            &[
+                VoiceWork {
+                    name: "RJ00000005",
+                    credits: &["声優一", "声優二"],
+                    categories: Some("Voice / ASMR"),
+                },
+                VoiceWork {
+                    name: "RJ00000005-2026-12-01",
+                    credits: &["声優一", "声優二"],
+                    categories: Some("Voice / ASMR"),
+                },
+            ],
+            true,
+            false,
+        ),
+        &["RJ00000005"],
+        voice_counts(2, 1, false),
+    );
+    let inspected = inspect_package(&package, directory.path()).expect("inspect package");
+    assert_eq!(inspected.blocking_issues, Vec::<String>::new());
+    let database = directory.path().join("catalog.sqlite");
+    import_database(&package, &inspected.manifest, &database);
+    assert_eq!(
+        stored_voice_credits(&database),
+        [
+            ("RJ00000005".to_owned(), 0, "声優一".to_owned()),
+            ("RJ00000005".to_owned(), 1, "声優二".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn voice_actor_credits_of_one_work_are_bounded() {
+    let directory = tempdir().expect("temporary directory");
+    let package = directory.path().join("oversized.dla");
+    let name = "声".repeat(150_000);
+    let mut xml =
+        String::from("<datafile>\n\t<work name=\"RJ00000005\">\n\t\t<title>Work</title>\n");
+    for _ in 0..3 {
+        xml.push_str(&format!("\t\t<voice_actor>{name}</voice_actor>\n"));
+    }
+    xml.push_str("\t\t<rom name=\"RJ00000005.zip\" size=\"10\" />\n\t</work>\n</datafile>\n");
+    build_dat_package(
+        &package,
+        CatalogPackageProfile::Compact,
+        field_names(COMPACT_FIELDS),
+        xml.into_bytes(),
+        &["RJ00000005"],
+        voice_counts(1, 1, false),
+    );
+    let inspected = inspect_package(&package, directory.path()).expect("inspect package");
+    let database = directory.path().join("catalog.sqlite");
+    let mut writer = SqliteCatalogImportWriter::create(&database).expect("catalog writer");
+    let error = import_package_payloads(
+        &package,
+        &inspected.manifest,
+        &mut writer,
+        &CatalogImportCancellationToken::default(),
+        |_, _, _| Ok(()),
+    )
+    .expect_err("oversized credits");
+    assert!(error.to_string().contains("voice actor credits over"));
+}
+
 fn import_harness() -> ImportHarness {
     let directory = tempdir().expect("temporary directory");
     let embedded_definition = FixtureProfile {
@@ -931,7 +1491,7 @@ fn import_harness() -> ImportHarness {
         .access_handle;
     let adapter = CatalogImportAdapter::new(
         directory.path().to_path_buf(),
-        access,
+        access.clone(),
         catalog.clone(),
         library.clone(),
         search,
@@ -943,6 +1503,7 @@ fn import_harness() -> ImportHarness {
         catalog,
         library,
         index,
+        access,
         access_handle,
     }
 }
@@ -1096,6 +1657,8 @@ fn canonical_fields(fields: Vec<String>) -> Vec<String> {
 fn enrichment_value(field: &str, work_code: &str) -> Value {
     match field {
         "work.titleEnglish" => json!(format!("English {work_code}")),
+        "work.circle.code" => json!("RG00001"),
+        "work.categoryCodes" => json!(["SOU"]),
         "work.addedDate" => json!("2026-08-05T00:00:00Z"),
         "work.updatedDate" => json!("2026-08-05T00:00:00Z"),
         "work.images.main" => json!([format!("https://example.invalid/{work_code}_main.webp")]),
@@ -1151,11 +1714,15 @@ fn manifest_for(
 }
 
 fn write_package(path: &Path, manifest: &CatalogPackageManifest, payloads: &[Payload]) {
+    let manifest_bytes = serde_json::to_vec_pretty(manifest).expect("manifest");
+    write_package_entries(path, &manifest_bytes, payloads);
+}
+
+fn write_package_entries(path: &Path, manifest_bytes: &[u8], payloads: &[Payload]) {
     let output = File::create(path).expect("create package");
     let encoder = zstd::stream::write::Encoder::new(output, 3).expect("zstd encoder");
     let mut archive = Builder::new(encoder);
-    let manifest_bytes = serde_json::to_vec_pretty(manifest).expect("manifest");
-    append_entry(&mut archive, "manifest.json", &manifest_bytes);
+    append_entry(&mut archive, "manifest.json", manifest_bytes);
     for payload in payloads {
         append_entry(&mut archive, &payload.path, &payload.bytes);
     }

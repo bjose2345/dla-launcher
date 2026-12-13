@@ -10,10 +10,10 @@ use dla_domain::{installation::InstallationId, package::OldVersion};
 use thiserror::Error;
 
 use crate::{
-    cheats::CheatService,
-    game_translation::GameTranslationService,
+    game_translation::TranslationChoices,
     maintenance::{LibraryMaintenanceError, LibraryMaintenanceFilesystem},
     save_backups::SaveBackupService,
+    translation_and_cheats::{LauncherChange, TakenOut, TranslationAndCheats},
 };
 
 #[derive(Debug, Error)]
@@ -61,29 +61,18 @@ pub struct Carried {
     /// The launcher can find this game's saves. When it cannot, the folder
     /// of the version before is the only place they are, and is kept.
     pub finds_saves: bool,
-    /// Translation was on, and whether it was shown.
-    pub translation: Option<bool>,
-    /// Cheats were on, with these switched on.
-    pub cheats: Option<Vec<String>>,
+    /// The translation and cheats that were on.
+    pub changes: TakenOut,
 }
 
 pub struct GameUpdateCarryOver {
     saves: Arc<SaveBackupService>,
-    translation: Arc<GameTranslationService>,
-    cheats: Arc<CheatService>,
+    changes: Arc<TranslationAndCheats>,
 }
 
 impl GameUpdateCarryOver {
-    pub fn new(
-        saves: Arc<SaveBackupService>,
-        translation: Arc<GameTranslationService>,
-        cheats: Arc<CheatService>,
-    ) -> Self {
-        Self {
-            saves,
-            translation,
-            cheats,
-        }
+    pub fn new(saves: Arc<SaveBackupService>, changes: Arc<TranslationAndCheats>) -> Self {
+        Self { saves, changes }
     }
 
     /// Backs up the saves and takes the launcher's changes out of the
@@ -97,48 +86,37 @@ impl GameUpdateCarryOver {
     ) -> Result<Carried, GameUpdateError> {
         let saves_error =
             |error: crate::save_backups::SaveBackupError| GameUpdateError::Saves(error.to_string());
-        let mut carried = Carried {
-            finds_saves: self
-                .saves
-                .finds_saves(installation_id)
-                .map_err(saves_error)?,
-            saves: self
-                .saves
-                .before_update(installation_id, now)
-                .map_err(saves_error)?
-                .map(|backup| backup.id),
-            ..Carried::default()
-        };
-        let cheats = self
-            .cheats
-            .read(installation_id)
-            .map_err(|error| GameUpdateError::Cheats(error.to_string()))?;
-        if cheats.on {
-            carried.cheats = Some(
-                cheats
-                    .cheats
-                    .iter()
-                    .filter(|cheat| cheat.on)
-                    .map(|cheat| cheat.id.clone())
-                    .collect(),
-            );
-            self.cheats
-                .turn_off(installation_id)
-                .map_err(|error| GameUpdateError::Cheats(error.to_string()))?;
+        let finds_saves = self
+            .saves
+            .finds_saves(installation_id)
+            .map_err(saves_error)?;
+        let saves = self
+            .saves
+            .before_update(installation_id, now)
+            .map_err(saves_error)?
+            .map(|backup| backup.id);
+        let mut changes =
+            self.changes
+                .take_out(installation_id, now)
+                .map_err(|error| match error.change {
+                    LauncherChange::Translation => GameUpdateError::Translation(error.error),
+                    LauncherChange::Cheats => GameUpdateError::Cheats(error.error),
+                })?;
+        // The new release starts translating afresh, shown as it was: a
+        // pause and a pack were for the release before.
+        if let Some(choices) = &mut changes.translation {
+            *choices = TranslationChoices {
+                shown: choices.shown,
+                paused: false,
+                pack: None,
+                turned_on_at: now.to_owned(),
+            };
         }
-        let translation = self
-            .translation
-            .read(installation_id)
-            .map_err(|error| GameUpdateError::Translation(error.to_string()))?;
-        if translation.on {
-            carried.translation = Some(translation.shown);
-            if let Err(error) = self.translation.remove(installation_id) {
-                // The cheats go back in, so the game is as it was.
-                let _ = self.put_in(installation_id, &carried, false, now);
-                return Err(GameUpdateError::Translation(error.to_string()));
-            }
-        }
-        Ok(carried)
+        Ok(Carried {
+            saves,
+            finds_saves,
+            changes,
+        })
     }
 
     /// Puts what was taken out into the folder the installation is played
@@ -159,35 +137,12 @@ impl GameUpdateCarryOver {
         {
             problems.push(format!("the saves were not copied in: {error}"));
         }
-        if let Some(shown) = carried.translation {
-            let turned_on = self
-                .translation
-                .turn_on(installation_id, now.to_owned())
-                .and_then(|view| match shown {
-                    true => Ok(view),
-                    false => self.translation.show(installation_id, false),
-                });
-            if let Err(error) = turned_on {
-                problems.push(format!("translation was not turned on again: {error}"));
-            }
-        }
-        if let Some(on) = &carried.cheats {
-            match self.cheats.turn_on(installation_id, now.to_owned()) {
-                Ok(_) => {
-                    for cheat in on {
-                        // A cheat the sheet no longer has is left out.
-                        let _ = self.cheats.set(installation_id, cheat, true);
-                    }
-                }
-                Err(error) => problems.push(format!("cheats were not turned on again: {error}")),
-            }
-        }
-        // The two share a game's plugin list or scripts: each record
-        // follows what the other wrote last.
-        if carried.translation.is_some() && carried.cheats.is_some() {
-            let _ = self.translation.refresh_files(installation_id);
-            let _ = self.cheats.refresh(installation_id);
-        }
+        problems.extend(
+            self.changes
+                .put_back(installation_id, &carried.changes, now)
+                .iter()
+                .map(ToString::to_string),
+        );
         problems
     }
 }

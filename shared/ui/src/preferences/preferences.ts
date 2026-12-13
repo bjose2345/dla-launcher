@@ -60,6 +60,10 @@ export interface PresentationPreferences {
   showPlayTime: boolean;
   includeUnreviewed: boolean;
   sidebarCollapsed: boolean;
+  /** Ask before the launcher closes. Off, it closes at once and takes a running game with it. */
+  confirmClose: boolean;
+  /** Let the launcher look in the default works folder by itself. It only finds; adding takes a click. */
+  lookForNewWorks: boolean;
 }
 
 export const defaultPresentationPreferences: PresentationPreferences = {
@@ -68,6 +72,8 @@ export const defaultPresentationPreferences: PresentationPreferences = {
   showPlayTime: true,
   includeUnreviewed: true,
   sidebarCollapsed: false,
+  confirmClose: true,
+  lookForNewWorks: true,
 };
 
 export function readPresentationPreferences(): PresentationPreferences {
@@ -84,6 +90,12 @@ export function readPresentationPreferences(): PresentationPreferences {
     sidebarCollapsed: typeof stored.sidebarCollapsed === "boolean"
       ? stored.sidebarCollapsed
       : defaultPresentationPreferences.sidebarCollapsed,
+    confirmClose: typeof stored.confirmClose === "boolean"
+      ? stored.confirmClose
+      : defaultPresentationPreferences.confirmClose,
+    lookForNewWorks: typeof stored.lookForNewWorks === "boolean"
+      ? stored.lookForNewWorks
+      : defaultPresentationPreferences.lookForNewWorks,
   };
 }
 

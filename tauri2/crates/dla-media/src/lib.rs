@@ -364,6 +364,7 @@ mod tests {
             installed_bytes: 25,
             prepared_at: "2026-08-13T00:00:00Z".to_owned(),
             version: None,
+            inner_unpack: None,
         };
         let media_store = Arc::new(MemoryMediaStore::default());
         let service = MediaService::new(

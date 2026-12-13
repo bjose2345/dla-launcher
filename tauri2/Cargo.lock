@@ -1088,12 +1088,17 @@ name = "dla-archive"
 version = "0.1.0"
 dependencies = [
  "dla-application",
+ "dla-catalog",
+ "dla-detection",
  "dla-domain",
+ "dla-launch",
+ "dla-scanner",
  "dla-sqlite",
  "encoding_rs",
  "fs2",
  "hex",
  "libc",
+ "log",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -1124,6 +1129,7 @@ dependencies = [
  "fs2",
  "hex",
  "quick-xml 0.41.0",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -1183,6 +1189,7 @@ name = "dla-detection"
 version = "0.1.0"
 dependencies = [
  "dla-domain",
+ "encoding_rs",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1202,6 +1209,7 @@ name = "dla-game-translation"
 version = "0.1.0"
 dependencies = [
  "dla-application",
+ "dla-archive",
  "dla-detection",
  "dla-domain",
  "dla-sqlite",
@@ -1222,11 +1230,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "dla-gamebar"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "x11rb",
+]
+
+[[package]]
 name = "dla-launch"
 version = "0.1.0"
 dependencies = [
  "dla-application",
+ "dla-detection",
  "dla-domain",
+ "encoding_rs",
  "hex",
  "libc",
  "log",
@@ -7060,6 +7078,7 @@ dependencies = [
  "gethostname",
  "rustix",
  "x11rb-protocol",
+ "xcursor",
 ]
 
 [[package]]
@@ -7077,6 +7096,12 @@ dependencies = [
  "libc",
  "rustix",
 ]
+
+[[package]]
+name = "xcursor"
+version = "0.3.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "163b33ed8786455e2fa5d72f554057ce3f3182425434f756cd39c99839d88e23"
 
 [[package]]
 name = "yoke"

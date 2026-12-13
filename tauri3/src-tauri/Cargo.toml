@@ -15,7 +15,7 @@ name = "dla_launcher_tauri"
 path = "../../tauri2/src-tauri/src/lib.rs"
 
 [[bin]]
-name = "dla-launcher-chromium"
+name = "dla-launcher"
 path = "src/main.rs"
 
 [features]

@@ -8,10 +8,13 @@ mod cover_protocol;
 mod delivery;
 #[cfg(desktop)]
 mod delivery_access;
+mod file_jobs;
+mod fixes;
 mod game_update;
 mod launch;
 #[cfg(desktop)]
 mod library_add;
+mod license_texts;
 mod media_protocol;
 mod native_video;
 mod operation;
@@ -39,6 +42,7 @@ use dla_application::{
         CatalogImportService, CatalogPackageProfile,
     },
     delivery::InstallFolderStore,
+    fixes::{FixAsides, GameFixService},
     game_translation::{GameFolder, GameTranslationService, GameTranslationStore},
     identity::CatalogIdentityReader,
     installation::InstallationStore,
@@ -59,12 +63,15 @@ use dla_application::{
     },
     own_work::{OwnWorkArtworkStore, OwnWorkDetailsStore, OwnWorkService},
     package_inspection::PackageManifestReader,
-    package_preparation::{PackageInstaller, PackagePreparationService, PackagePreparationStore},
+    package_preparation::{
+        PackageInstaller, PackagePreparationService, PackagePreparationStore, UnpackedFileStore,
+    },
     personalization::{
         ContextualRecommendationProvider, LocalPersonalizationService, WorkPreferenceService,
         WorkPreferenceStore,
     },
     recommendation::{CatalogRecommendationReader, CatalogRecommendationService},
+    scan_changes::ScanChangeService,
     scan_execution::ScanExecutionService,
     scan_findings::{IgnoredScanFindingStore, ScanFindingService},
     scanner::{
@@ -72,18 +79,24 @@ use dla_application::{
         ScanRootLocationProvider, ScanRootPreferenceRepository, ScanRootPreferenceService,
     },
     search::{CatalogIndexSource, CatalogSearchIndex, CatalogSearchReader, CatalogSearchService},
+    start_corrections::StartCorrectionShelf,
+    start_program::StartFiles,
     translation::{TranslationService, TranslationStore},
 };
 use dla_archive::{
-    DesktopInstalledFileNames, DesktopLibraryMaintenance, DesktopPackageInstaller,
+    DesktopFixFiles, DesktopInstalledFileNames, DesktopLibraryMaintenance, DesktopPackageInstaller,
     DesktopPackageManifestReader,
 };
 use dla_catalog_import::{
-    CatalogImportAdapter, CatalogPackageAccessRegistry, all_fields, resolve_catalog_path,
+    CatalogImportAdapter, CatalogPackageAccessRegistry, VOICE_ACTORS_FIELD, all_fields,
+    resolve_catalog_path,
 };
 use dla_cover_cache::DesktopCatalogArtworkCache;
 use dla_game_translation::DesktopGameFolder;
-use dla_launch::{DesktopLaunchExecutor, LocaleRemulator, Magpie, SystemLaunchClock};
+use dla_launch::{
+    DesktopFixMarks, DesktopLaunchExecutor, DesktopStartFiles, LocaleRemulator, Magpie,
+    SystemLaunchClock,
+};
 use dla_media::{
     DesktopAudioWaveformReader, DesktopMediaInventory, OwnWorkArtworkFiles, THUMBNAIL_CACHE_LIMIT,
     ThumbnailCache,
@@ -235,6 +248,11 @@ pub fn run() {
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
 
+                if let Ok(data_directory) = app.path().data_dir() {
+                    read_only_navigation::remove_legacy_link_handlers(
+                        &data_directory.join("applications"),
+                    );
+                }
                 if let Err(error) = app.deep_link().register_all() {
                     log::warn!(target: "dla::navigation", "event=deep_link_registration_failed error={error}");
                 }
@@ -279,7 +297,11 @@ pub fn run() {
                         .map(|work| work.roms.len() as u64)
                         .sum(),
                     database_bytes: database_size(&embedded_path),
-                    fields: all_fields().into_iter().map(str::to_owned).collect(),
+                    fields: all_fields()
+                        .into_iter()
+                        .filter(|field| *field != VOICE_ACTORS_FIELD)
+                        .map(str::to_owned)
+                        .collect(),
                     failure_detail: String::new(),
                 },
                 catalog_path: "catalog.sqlite".to_owned(),
@@ -346,6 +368,10 @@ pub fn run() {
             let scan_access = Arc::new(ScanAccessRegistry::new());
             let desktop_filesystem = Arc::new(DesktopFilesystem::new(Arc::clone(&scan_access)));
             let filesystem_scanner: Arc<dyn FilesystemScanner> = desktop_filesystem.clone();
+            let scan_changes = Arc::new(ScanChangeService::new(
+                Arc::clone(&filesystem_scanner),
+                library.clone(),
+            ));
             #[cfg(desktop)]
             let known_digests = Arc::new(delivery::KnownDigests::default());
             #[cfg(desktop)]
@@ -371,6 +397,7 @@ pub fn run() {
             scanner_service.interrupt_active_sessions()?;
             let scanner = Arc::new(ScanController::new(
                 scanner_service,
+                scan_changes,
                 scan_access,
                 scan_root_preferences,
             ));
@@ -409,6 +436,7 @@ pub fn run() {
                 Arc::clone(&installation_store),
             ));
             let package_preparation_store: Arc<dyn PackagePreparationStore> = library.clone();
+            let unpacked_files: Arc<dyn UnpackedFileStore> = library.clone();
             let package_installer: Arc<dyn PackageInstaller> =
                 Arc::new(DesktopPackageInstaller::new());
             let maintenance_store: Arc<dyn LibraryMaintenanceStore> = library.clone();
@@ -418,17 +446,40 @@ pub fn run() {
             let installed_file_names: Arc<dyn InstalledFileNames> =
                 Arc::new(DesktopInstalledFileNames::new());
             let installed_paths: Arc<dyn InstalledPathStore> = library.clone();
+            let fix_files = Arc::new(DesktopFixFiles::new());
+            // A loopback stand-in for trying a correction before it is
+            // published.
+            let published_starts = std::env::var("DLA_LAUNCHER_START_CORRECTIONS")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| dla_launch::PUBLISHED_START_CORRECTIONS.to_owned());
+            let start_corrections = Arc::new(StartCorrectionShelf::new(
+                dla_launch::BUILT_IN_START_CORRECTIONS,
+                Arc::new(dla_launch::StartCorrectionFile::new(
+                    cache_directory.join("start-programs/starts.json"),
+                )),
+                Arc::new(dla_launch::PublishedStartCorrections::at(
+                    &published_starts,
+                )),
+            )?);
+            #[cfg(desktop)]
+            launch::watch_published_start_corrections(Arc::clone(&start_corrections));
+            let start_files: Arc<dyn StartFiles> =
+                Arc::new(DesktopStartFiles::new(start_corrections));
             let maintenance = Arc::new(
                 LibraryMaintenanceService::new(
                     Arc::clone(&installation_store),
                     Arc::clone(&package_preparation_store),
+                    Arc::clone(&unpacked_files),
                     maintenance_store,
                     Arc::clone(&maintenance_filesystem),
-                    package_manifest_reader,
+                    Arc::clone(&package_manifest_reader),
                     Arc::clone(&package_installer),
                 )
                 .with_launcher_changes(launcher_file_changes)
-                .with_file_names(installed_file_names, installed_paths),
+                .with_file_names(installed_file_names, installed_paths)
+                .with_fixes(Arc::new(FixAsides::new(library.clone(), fix_files.clone())))
+                .with_start_files(Arc::clone(&start_files)),
             );
             let locale_remulator =
                 LocaleRemulator::new(data_directory.join("tools").join("locale-remulator"));
@@ -437,10 +488,12 @@ pub fn run() {
                 DesktopLaunchExecutor::new()
                     .with_locale_remulator(locale_remulator.clone())
                     .with_magpie(magpie.clone())
-                    .with_runtime_downloads(data_directory.join("tools").join("rtp")),
+                    .with_runtime_downloads(data_directory.join("tools").join("rtp"))
+                    .with_picture_effects(data_directory.join("tools").join("gamescope")),
             );
             let save_backup_store: Arc<dyn dla_application::save_backups::SaveBackupStore> =
                 library.clone();
+            let save_backups_under_way = launch::SaveBackupsUnderWay::default();
             let saves = Arc::new(dla_application::save_backups::SaveBackupService::new(
                 Arc::clone(&installation_store),
                 Arc::clone(&package_preparation_store),
@@ -455,6 +508,7 @@ pub fn run() {
                     Arc::new(launch::TauriLaunchActivityEvents::new(
                         app.handle().clone(),
                         Arc::clone(&saves),
+                        save_backups_under_way.clone(),
                     )),
                 ));
             let launch_clock: Arc<dyn LaunchClock> = Arc::new(SystemLaunchClock);
@@ -467,7 +521,10 @@ pub fn run() {
                     launch_activity_store,
                     launch_clock,
                 )
-                .with_launch_options(Arc::clone(&launch_options)),
+                .with_launch_options(Arc::clone(&launch_options))
+                .with_fixes(library.clone())
+                .with_start_files(Arc::clone(&start_files))
+                .with_catalog(Arc::clone(&catalog_reader)),
             );
             launch.reconcile_after_restart()?;
             #[cfg(desktop)]
@@ -533,19 +590,14 @@ pub fn run() {
                 game_folder,
                 Arc::clone(&translation_service),
             );
-            if let Some(packs) = translation::pack_source(
+            let overlay_packs = translation::pack_source(
                 #[cfg(desktop)]
                 overlay_source,
-            ) {
-                game_translations = game_translations.with_packs(packs);
+            );
+            if let Some(packs) = &overlay_packs {
+                game_translations = game_translations.with_packs(packs.clone());
             }
-            let translation = Arc::new(translation::TranslationController::new(
-                translation_service,
-                Arc::new(game_translations),
-                TranslatorSettingsFile::new(data_directory.join("preferences/translation.json")),
-                Arc::clone(&launch),
-                app.handle().clone(),
-            ));
+            let game_translations = Arc::new(game_translations);
             let cheat_store: Arc<dyn dla_application::cheats::CheatStore> = library.clone();
             // A loopback stand-in for trying a sheet before it is published.
             let published_sheets = std::env::var("DLA_LAUNCHER_CHEAT_SHEETS")
@@ -571,6 +623,67 @@ pub fn run() {
             ));
             #[cfg(desktop)]
             cheats::watch_published_sheets(Arc::clone(&cheat_sheets));
+            let translation_and_cheats = Arc::new(
+                dla_application::translation_and_cheats::TranslationAndCheats::new(
+                    Arc::clone(&game_translations),
+                    Arc::clone(&cheats),
+                ),
+            );
+            let fix_launcher_changes: Arc<dyn LauncherFileChanges> = library.clone();
+            let mut fixes = GameFixService::new(
+                Arc::clone(&installation_store),
+                Arc::clone(&package_preparation_store),
+                library.clone(),
+                fix_files,
+                Arc::new(DesktopFixMarks::new()),
+            )
+            .with_catalog(Arc::clone(&catalog_reader))
+            .with_start_files(Arc::clone(&start_files))
+            .with_launcher_changes(fix_launcher_changes)
+            .with_changes_around(Arc::clone(&translation_and_cheats)
+                as Arc<dyn dla_application::fixes::LauncherChangesAroundFix>);
+            if let Some(packs) = overlay_packs {
+                fixes = fixes.with_published(Arc::new(fixes::LoggedPublishedFixes::new(packs)));
+            }
+            // Before any start, and before translations are prepared: a fix
+            // cut short is finished from its record while nothing else
+            // touches the game folder.
+            match fixes.recover() {
+                Ok(recovery) => {
+                    log::info!(
+                        target: "dla::fixes",
+                        "event=game_fix_recovery rolled_back={} completed={} orphan_asides={}",
+                        recovery.rolled_back,
+                        recovery.completed,
+                        recovery.orphan_asides
+                    );
+                    for (installation_id, error) in recovery.unfinished {
+                        log::warn!(
+                            target: "dla::fixes",
+                            "event=game_fix_recovery_unfinished installation_id={} error={error}",
+                            installation_id.0
+                        );
+                    }
+                }
+                Err(error) => log::warn!(
+                    target: "dla::fixes",
+                    "event=game_fix_recovery_failed error={error}"
+                ),
+            }
+            let fix_service = Arc::new(fixes);
+            let file_jobs = Arc::new(file_jobs::FileJobs::default());
+            let fixes = Arc::new(fixes::GameFixController::new(
+                Arc::clone(&fix_service),
+                Arc::clone(&file_jobs),
+                app.handle().clone(),
+            ));
+            let translation = Arc::new(translation::TranslationController::new(
+                translation_service,
+                Arc::clone(&game_translations),
+                TranslatorSettingsFile::new(data_directory.join("preferences/translation.json")),
+                Arc::clone(&launch),
+                app.handle().clone(),
+            ));
             let media_sessions: Arc<dyn MediaSessionStore> = library.clone();
             let audio_tracks: Arc<dyn AudioTrackStore> = library.clone();
             let media_inventory: Arc<dyn MediaInventoryReader> =
@@ -600,14 +713,17 @@ pub fn run() {
             let audio_waveforms: Arc<dyn AudioWaveformReader> = Arc::new(
                 DesktopAudioWaveformReader::new(cache_directory.join("media/waveforms")),
             );
-            let media = Arc::new(MediaService::new(
-                Arc::clone(&installation_store),
-                Arc::clone(&package_preparation_store),
-                Arc::clone(&media_sessions),
-                audio_tracks,
-                media_inventory,
-                audio_waveforms,
-            ));
+            let media = Arc::new(
+                MediaService::new(
+                    Arc::clone(&installation_store),
+                    Arc::clone(&package_preparation_store),
+                    Arc::clone(&media_sessions),
+                    audio_tracks,
+                    media_inventory,
+                    audio_waveforms,
+                )
+                .with_fixes(library.clone()),
+            );
             media.reconcile_after_restart(&current_timestamp())?;
             let personalized_voice = Arc::new(PersonalizedVoiceQueueService::new(
                 Arc::clone(&media),
@@ -620,6 +736,8 @@ pub fn run() {
                 Arc::new(PackagePreparationService::new(
                     Arc::clone(&installation_store),
                     Arc::clone(&package_preparation_store),
+                    unpacked_files,
+                    package_manifest_reader,
                     package_installer,
                 )),
                 app.handle().clone(),
@@ -633,13 +751,14 @@ pub fn run() {
             let game_updates = Arc::new(game_update::GameUpdates {
                 carry: Arc::new(dla_application::game_update::GameUpdateCarryOver::new(
                     Arc::clone(&saves),
-                    translation.shared_games(),
-                    Arc::clone(&cheats),
+                    translation_and_cheats,
                 )),
                 old_versions: Arc::clone(&old_versions),
                 prepared: Arc::clone(&package_preparation_store),
                 records: Arc::clone(&installation_store),
                 maintenance: Arc::clone(&maintenance),
+                fixes: fix_service,
+                jobs: Arc::clone(&file_jobs),
             });
             #[cfg(desktop)]
             let delivery = {
@@ -806,7 +925,11 @@ pub fn run() {
                 translation,
                 cheats,
                 cheat_sheets,
+                fixes,
+                file_jobs,
                 saves,
+                save_backups_under_way,
+                close_question: launch::CloseQuestion::default(),
                 old_versions,
                 media,
                 personalized_voice,
@@ -848,6 +971,7 @@ pub fn run() {
             commands::read_cover_cache_summary,
             commands::configure_cover_cache,
             commands::read_system_report,
+            license_texts::read_license_texts,
             commands::read_search_index_status,
             commands::rebuild_search_index,
             commands::cancel_search_index_rebuild,
@@ -861,6 +985,7 @@ pub fn run() {
             commands::reset_scan_root_preference,
             commands::prepare_preferred_scan_root,
             commands::start_library_scan,
+            commands::start_automatic_library_scan,
             commands::cancel_library_scan,
             commands::read_latest_library_scan,
             commands::browse_library_scan_issues,
@@ -930,8 +1055,18 @@ pub fn run() {
             commands::delete_old_version,
             commands::read_missing_runtime,
             commands::install_missing_runtime,
+            commands::read_windows_only,
+            fixes::read_game_fix,
+            fixes::apply_game_fix,
+            fixes::undo_game_fix,
             commands::launch_library_installation,
+            commands::try_next_library_program,
+            commands::read_quick_exit_offer,
+            commands::undo_remembered_start,
+            commands::read_start_programs,
             commands::stop_library_launch,
+            commands::close_launcher_and_games,
+            commands::acknowledge_close_request,
             commands::list_recent_launches,
             commands::list_installation_launch_history,
             commands::reset_library_play_time,
@@ -1012,9 +1147,14 @@ pub fn run() {
                 }
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
-                    let result = state.native_video.close_all(window.app_handle());
-                    window.app_handle().exit(0);
-                    result
+                    if !launch::ask_before_closing(
+                        window.app_handle(),
+                        &state.launch,
+                        &state.close_question,
+                    ) {
+                        launch::close_now(window.app_handle());
+                    }
+                    Ok(())
                 }
                 tauri::WindowEvent::Destroyed => {
                     state.native_video.close_all(window.app_handle())

@@ -32,6 +32,9 @@ export const tauriScannerGateway: ScannerGateway = {
   start(accessHandle: string): Promise<ScanSessionView> {
     return invoke("start_library_scan", { accessHandle });
   },
+  startAutomaticScan(): Promise<ScanSessionView | null> {
+    return invoke("start_automatic_library_scan");
+  },
   cancel(sessionId: string): Promise<boolean> {
     return invoke("cancel_library_scan", { sessionId });
   },

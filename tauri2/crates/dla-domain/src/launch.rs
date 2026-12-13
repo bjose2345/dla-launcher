@@ -135,8 +135,9 @@ mod window_scale_tests {
 }
 
 /// How an enlarged game's picture is drawn when the player wants something
-/// other than hard pixels: evened out, smoothed, or sharpened by one of
-/// gamescope's two upscalers.
+/// other than hard pixels: evened out, smoothed, sharpened by one of
+/// gamescope's two upscalers, or given one of the looks that the launcher's
+/// own build of gamescope draws through an effect file (ADR 0086).
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(into = "String", try_from = "String")]
 pub enum PictureFilter {
@@ -144,18 +145,28 @@ pub enum PictureFilter {
     /// which costs a weak graphics card most of its frames at full screen.
     EvenPixels,
     Smooth,
-    Fsr(Sharpness),
-    Nis(Sharpness),
+    Fsr(Strength),
+    Nis(Strength),
+    /// A tube screen: a bright line for every row of the game, colour stripes
+    /// and a slight bend.
+    OldTv(Strength),
+    Scanlines(Strength),
+    /// The stair steps of pixel art drawn as slopes.
+    RoundedPixels,
+    /// Drawn art with its outlines made thinner and clearer.
+    ClearLines(Strength),
 }
 
+/// How much of a filter the player wants: the sharpening of an upscaler, or
+/// the lines of a look.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Sharpness {
+pub enum Strength {
     Soft,
     Medium,
     Strong,
 }
 
-impl Sharpness {
+impl Strength {
     fn parse(value: &str) -> Option<Self> {
         match value {
             "soft" => Some(Self::Soft),
@@ -175,17 +186,24 @@ impl Sharpness {
 }
 
 impl PictureFilter {
+    /// A text this launcher does not know reads as no filter, which is sharp
+    /// pixels: a library a newer launcher wrote stays usable. A new filter
+    /// therefore gets a text no older launcher reads as another filter.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "even" => return Some(Self::EvenPixels),
             "smooth" => return Some(Self::Smooth),
+            "rounded" => return Some(Self::RoundedPixels),
             _ => {}
         }
-        let (upscaler, sharpness) = value.split_once('-')?;
-        let sharpness = Sharpness::parse(sharpness)?;
-        match upscaler {
-            "fsr" => Some(Self::Fsr(sharpness)),
-            "nis" => Some(Self::Nis(sharpness)),
+        let (kind, strength) = value.split_once('-')?;
+        let strength = Strength::parse(strength)?;
+        match kind {
+            "fsr" => Some(Self::Fsr(strength)),
+            "nis" => Some(Self::Nis(strength)),
+            "tv" => Some(Self::OldTv(strength)),
+            "scanlines" => Some(Self::Scanlines(strength)),
+            "lines" => Some(Self::ClearLines(strength)),
             _ => None,
         }
     }
@@ -193,12 +211,17 @@ impl PictureFilter {
 
 impl fmt::Display for PictureFilter {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EvenPixels => formatter.write_str("even"),
-            Self::Smooth => formatter.write_str("smooth"),
-            Self::Fsr(sharpness) => write!(formatter, "fsr-{}", sharpness.as_str()),
-            Self::Nis(sharpness) => write!(formatter, "nis-{}", sharpness.as_str()),
-        }
+        let (kind, strength) = match self {
+            Self::EvenPixels => return formatter.write_str("even"),
+            Self::Smooth => return formatter.write_str("smooth"),
+            Self::RoundedPixels => return formatter.write_str("rounded"),
+            Self::Fsr(strength) => ("fsr", strength),
+            Self::Nis(strength) => ("nis", strength),
+            Self::OldTv(strength) => ("tv", strength),
+            Self::Scanlines(strength) => ("scanlines", strength),
+            Self::ClearLines(strength) => ("lines", strength),
+        };
+        write!(formatter, "{kind}-{}", strength.as_str())
     }
 }
 
@@ -218,16 +241,23 @@ impl TryFrom<String> for PictureFilter {
 
 #[cfg(test)]
 mod picture_filter_tests {
-    use super::{PictureFilter, Sharpness};
+    use super::{PictureFilter, Strength};
 
     #[test]
     fn reads_and_writes_every_filter() {
         for (text, filter) in [
             ("even", PictureFilter::EvenPixels),
             ("smooth", PictureFilter::Smooth),
-            ("fsr-soft", PictureFilter::Fsr(Sharpness::Soft)),
-            ("fsr-medium", PictureFilter::Fsr(Sharpness::Medium)),
-            ("nis-strong", PictureFilter::Nis(Sharpness::Strong)),
+            ("fsr-soft", PictureFilter::Fsr(Strength::Soft)),
+            ("fsr-medium", PictureFilter::Fsr(Strength::Medium)),
+            ("nis-strong", PictureFilter::Nis(Strength::Strong)),
+            ("tv-soft", PictureFilter::OldTv(Strength::Soft)),
+            (
+                "scanlines-medium",
+                PictureFilter::Scanlines(Strength::Medium),
+            ),
+            ("rounded", PictureFilter::RoundedPixels),
+            ("lines-strong", PictureFilter::ClearLines(Strength::Strong)),
         ] {
             assert_eq!(PictureFilter::parse(text), Some(filter));
             assert_eq!(filter.to_string(), text);
@@ -236,9 +266,51 @@ mod picture_filter_tests {
                 format!("\"{text}\"")
             );
         }
-        for text in ["", "sharp", "fsr", "fsr-", "fsr-max", "bicubic-soft"] {
+        for text in [
+            "",
+            "sharp",
+            "fsr",
+            "fsr-",
+            "fsr-max",
+            "bicubic-soft",
+            "tv",
+            "rounded-soft",
+            "lines-",
+        ] {
             assert_eq!(PictureFilter::parse(text), None, "{text:?}");
         }
+    }
+
+    // What the launchers before the looks did with a stored text, which is
+    // how they read a library that a launcher with the looks wrote.
+    fn parsed_before_the_looks(value: &str) -> Option<&'static str> {
+        match value {
+            "even" => return Some("even"),
+            "smooth" => return Some("smooth"),
+            _ => {}
+        }
+        let (upscaler, sharpness) = value.split_once('-')?;
+        Strength::parse(sharpness)?;
+        match upscaler {
+            "fsr" => Some("fsr"),
+            "nis" => Some("nis"),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn an_older_launcher_reads_every_look_as_sharp_pixels() {
+        for strength in [Strength::Soft, Strength::Medium, Strength::Strong] {
+            for look in [
+                PictureFilter::OldTv(strength),
+                PictureFilter::Scanlines(strength),
+                PictureFilter::RoundedPixels,
+                PictureFilter::ClearLines(strength),
+            ] {
+                assert_eq!(parsed_before_the_looks(&look.to_string()), None, "{look}");
+            }
+        }
+        assert_eq!(parsed_before_the_looks("fsr-soft"), Some("fsr"));
     }
 }
 

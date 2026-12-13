@@ -76,6 +76,49 @@
         actorGainHp.call(this, value < 0 && isOn("no_damage") ? 0 : value);
     };
 
+    // MP and TP kept full: their setters, and a skill's cost, which the
+    // engine takes without them.
+    const fill = actor => {
+        if (isOn("mp_full") && actor.mp < actor.mmp) {
+            actor.setMp(actor.mmp);
+        }
+        if (isOn("tp_full") && actor.tp < actor.maxTp()) {
+            actor.setTp(actor.maxTp());
+        }
+    };
+    const actorSetMp = Game_Actor.prototype.setMp;
+    Game_Actor.prototype.setMp = function(mp) {
+        actorSetMp.call(this, isOn("mp_full") ? this.mmp : mp);
+    };
+    const actorSetTp = Game_Actor.prototype.setTp;
+    Game_Actor.prototype.setTp = function(tp) {
+        actorSetTp.call(this, isOn("tp_full") ? this.maxTp() : tp);
+    };
+    const actorPaySkillCost = Game_Actor.prototype.paySkillCost;
+    Game_Actor.prototype.paySkillCost = function(skill) {
+        actorPaySkillCost.call(this, skill);
+        fill(this);
+    };
+
+    // A variable under a floor that is on is raised to it, in battle too.
+    // The save remembers the value the game gave it the first time.
+    const setVariable = Game_Variables.prototype.setValue;
+    Game_Variables.prototype.setValue = function(variableId, value) {
+        if (typeof value === "number" && $gameSystem) {
+            for (const cheat of cheats) {
+                const effect = cheat.effect;
+                if (cheat.on && effect.type === "variable_floor" && effect.id === variableId && value < effect.value) {
+                    const memories = ($gameSystem[MEMORY] = $gameSystem[MEMORY] || {});
+                    const memory = (memories[cheat.id] = memories[cheat.id] || {});
+                    memory.value = effect.value;
+                    memory.values = memory.values || [[variableId, value]];
+                    value = effect.value;
+                }
+            }
+        }
+        setVariable.call(this, variableId, value);
+    };
+
     const canEncounter = Game_Player.prototype.canEncounter;
     Game_Player.prototype.canEncounter = function() {
         return !isOn("no_encounters") && canEncounter.call(this);
@@ -164,10 +207,24 @@
                 $gameVariables.onChange();
             },
         },
+        // Keeps the variable `id` from going under `value`: raised here
+        // through the variables' own setter, which remembers it.
+        variable_floor: {
+            apply(effect) {
+                const now = $gameVariables.value(effect.id);
+                if (typeof now === "number" && now < effect.value) {
+                    $gameVariables.setValue(effect.id, now);
+                }
+            },
+            undo(memory) {
+                EFFECTS.variables.undo(memory);
+            },
+        },
     };
 
     const reconcile = () => {
-        const memories = $gameSystem[MEMORY] || {};
+        // In the save from the start: the variables' setter writes to it too.
+        const memories = ($gameSystem[MEMORY] = $gameSystem[MEMORY] || {});
         for (const cheat of cheats) {
             const effect = EFFECTS[cheat.effect.type];
             if (!effect) {
@@ -177,7 +234,6 @@
                 const first = !memories[cheat.id];
                 memories[cheat.id] = memories[cheat.id] || {};
                 effect.apply(cheat.effect, memories[cheat.id]);
-                $gameSystem[MEMORY] = memories;
                 if (first) {
                     log(`applied ${cheat.id}`);
                 }
@@ -203,14 +259,19 @@
             return;
         }
         readState();
-        // A save changes only on a map, between events.
-        const onMap = this._scene instanceof Scene_Map && this._scene.isStarted();
-        if (onMap && $gameSystem && !$gameMap.isEventRunning() && !$gamePlayer.isTransferring()) {
+        // A save changes only on a map, also while an event runs there:
+        // some games are inside an event nearly all the time. Asked with
+        // `isActive`, which MV scenes have too.
+        const onMap = this._scene instanceof Scene_Map && this._scene.isActive();
+        if (onMap && $gameSystem && !$gamePlayer.isTransferring()) {
             try {
                 reconcile();
             } catch (error) {
                 log(`could not apply the cheats: ${error && error.message}`);
             }
+        }
+        if ((onMap || this._scene instanceof Scene_Battle) && $gameParty) {
+            $gameParty.members().forEach(fill);
         }
     };
 

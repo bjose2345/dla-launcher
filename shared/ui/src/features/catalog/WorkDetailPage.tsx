@@ -3,6 +3,7 @@ import { AlertTriangle, Check, Copy, Heart, LoaderCircle, Smartphone } from "luc
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
 import { errorMessage } from "../../app/errorMessage";
+import { heldText } from "../../app/requestFailed";
 import { useCopyFeedback } from "../../app/useCopyFeedback";
 import { ImageGalleryModal } from "./ImageGalleryModal";
 import { GalleryLayoutToggle, useGalleryLayout, WorkGallery } from "./WorkGallery";
@@ -40,6 +41,7 @@ import { lastPlayedDay } from "../library/libraryHome";
 import { isMediaLaunchAction, mediaActionMessageKey } from "../library/mediaSession";
 import { useMediaPlayback } from "../library/MediaPlaybackProvider";
 import { MissingRuntimeNotice } from "../library/MissingRuntimeNotice";
+import { WindowsOnlyChip, WindowsOnlyNotice } from "../library/WindowsOnlyNotice";
 import type { LaunchActivity, LibraryGateway, WorkPreference } from "../library/types";
 import { launchActivityIsActive } from "../library/types";
 import { launchPollInterval } from "../library/ActiveLaunchPill";
@@ -281,6 +283,7 @@ function WorkDetail({
                 {work.latestUpdate && <small> · {t("detail.updated")} {work.latestUpdate.date}</small>}
               </p>
               <WorkCodeCopy code={work.code} />
+              <WorkWindowsOnlyChip workCode={work.code} gateway={libraryGateway} />
 
               <AgeMetadataRow age={work.ageRating} label={t("facet.age")} onSelect={() => openFacet("ages", work.ageRating)} />
               <MetadataRow
@@ -504,6 +507,20 @@ export function WorkPlayedRows({
   );
 }
 
+/** "Windows only" beside the work code, for the game Play starts, found by its code or its Library entry. */
+export function WorkWindowsOnlyChip({
+  workCode,
+  installationId: libraryEntry,
+  gateway,
+}: {
+  workCode?: string;
+  installationId?: string;
+  gateway: LibraryGateway;
+}) {
+  const action = useWorkLibraryAction(gateway, workCode, libraryEntry).data ?? null;
+  return <WindowsOnlyChip installationId={launchedInstallation(action)} gateway={gateway} />;
+}
+
 /** The way from a work's page outside the Library to where the work is managed: the last row of its data table. */
 export function WorkLibraryRow({
   workCode,
@@ -623,11 +640,11 @@ export function WorkLocalActionButton({
     || stopping
     || activeActivity?.status === "starting"
     || action?.kind === "installed";
-  const title = operationError
+  const title = heldText(t, operationError) ?? (operationError
     ? t("detail.launchFailed", {
       error: errorMessage(operationError),
     })
-    : undefined;
+    : undefined);
   const activate = () => {
     if (activeActivity?.status === "running") {
       if (!stopLaunch.isPending) stopLaunch.mutate(activeActivity.id);
@@ -651,11 +668,9 @@ export function WorkLocalActionButton({
       : launch.isPending || activeActivity?.status === "starting"
         ? "detail.launching"
         : messageKey;
-  const launchError = operationError
-    ? t("detail.launchFailed", { error: errorMessage(operationError) })
-    : latestActivity?.status === "failed"
-      ? t("detail.launchFailed", { error: latestActivity.error ?? t("detail.launchUnknownError") })
-      : "";
+  const launchError = title ?? (latestActivity?.status === "failed"
+    ? t("detail.launchFailed", { error: latestActivity.error ?? t("detail.launchUnknownError") })
+    : "");
 
   return (
     <>
@@ -681,6 +696,7 @@ export function WorkLocalActionButton({
       {launchError && (
         <p className="work-launch-feedback is-error" role="alert">{launchError}</p>
       )}
+      {installationId ? <WindowsOnlyNotice installationId={installationId} gateway={gateway} /> : null}
       {installationId ? <MissingRuntimeNotice installationId={installationId} gateway={gateway} /> : null}
       {installationId && workCode ? (
         <GameUpdateNotice

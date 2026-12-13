@@ -1,11 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CloudDownload, FolderOpen, LogIn, LogOut } from "lucide-react";
-import { useState } from "react";
+import { useState, type MouseEvent } from "react";
 
+import { markCoverSource } from "../../app/coverTransition";
 import { displayPath } from "../../displayPath";
 import { usePresentation } from "../../preferences/PresentationProvider";
 import type { CatalogDetailGateway } from "../catalog/types";
 import { catalogKeys } from "../catalog/catalogQueryKeys";
+import { WorkCardImage } from "../catalog/WorkCardImage";
 import { DeliveryJobControls } from "./DeliveryJobControls";
 import { DeliverySignIn } from "./DeliverySignIn";
 import { problemText } from "./deliveryText";
@@ -34,12 +36,18 @@ export function DownloadsPage({
   const [failure, setFailure] = useState<DeliveryFailure | null>(null);
   const jobs = [...(view?.jobs ?? [])].reverse();
   const codes = [...new Set(jobs.map((job) => job.workCode))];
-  const titles = useQuery({
+  const works = useQuery({
     queryKey: catalogKeys.works(codes),
     queryFn: () => catalogGateway.readWorks(codes),
     enabled: codes.length > 0,
   });
-  const title = (code: string) => titles.data?.find((work) => work.code === code)?.title ?? code;
+  // The row's cover grows into the cover of the page it opens.
+  const openWork = (event: MouseEvent<HTMLElement>, code: string) => {
+    markCoverSource(
+      event.currentTarget.closest(".downloads-item")?.querySelector<HTMLElement>(".work-card-image") ?? null,
+    );
+    onOpenWork(code);
+  };
 
   const run = async (action: () => Promise<DeliveryView | null>) => {
     setFailure(null);
@@ -88,24 +96,51 @@ export function DownloadsPage({
         {view && !view.available && <p className="downloads-empty">{t("delivery.unavailableBuild")}</p>}
         {view?.available && jobs.length === 0 && <p className="downloads-empty">{t("delivery.empty")}</p>}
         <ul className="downloads-list">
-          {jobs.map((job) => (
-            <li key={job.id} className="downloads-item">
-              <header>
-                <button className="delivery-link" type="button" onClick={() => onOpenWork(job.workCode)}>
-                  {title(job.workCode)}
+          {jobs.map((job) => {
+            const work = works.data?.find((candidate) => candidate.code === job.workCode);
+            const title = work?.title ?? job.workCode;
+            return (
+              <li key={job.id} className="downloads-item">
+                {/* The title beside it is the same link, for the keyboard and screen readers. */}
+                <button
+                  className="downloads-cover cover-hover-trigger"
+                  type="button"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  onClick={(event) => openWork(event, job.workCode)}
+                >
+                  <WorkCardImage
+                    code={job.workCode}
+                    title={title}
+                    mainImageUrls={work?.mainImageUrls ?? []}
+                    thumbnailUrls={work?.thumbnailUrls ?? []}
+                  />
                 </button>
-                <span className="downloads-code">
-                  {job.workCode}{job.version ? ` · v${job.version}` : ""}{job.updateDate ? ` · ${job.updateDate}` : ""}
-                </span>
-              </header>
-              <DeliveryJobControls gateway={gateway} job={job} progress={view?.progress ?? null} />
-              {(job.status === "installed" || job.status === "needs_review") && job.installationId && (
-                <button className="delivery-link" type="button" onClick={() => onOpenInstallation(job.installationId!)}>
-                  {job.status === "installed" ? t("delivery.openLibrary") : t("library.setUp")}
-                </button>
-              )}
-            </li>
-          ))}
+                <div className="downloads-item-body">
+                  <header>
+                    <button
+                      className="delivery-link"
+                      type="button"
+                      title={title}
+                      onClick={(event) => openWork(event, job.workCode)}
+                    >
+                      <span className="downloads-title">{title}</span>
+                    </button>
+                    <span className="downloads-code">
+                      {job.workCode}{job.version ? ` · v${job.version}` : ""}{job.updateDate ? ` · ${job.updateDate}` : ""}
+                    </span>
+                  </header>
+                  <DeliveryJobControls gateway={gateway} job={job} progress={view?.progress ?? null}>
+                    {(job.status === "installed" || job.status === "needs_review") && job.installationId && (
+                      <button className="delivery-link" type="button" onClick={() => onOpenInstallation(job.installationId!)}>
+                        {job.status === "installed" ? t("delivery.openLibrary") : t("library.setUp")}
+                      </button>
+                    )}
+                  </DeliveryJobControls>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       </div>
       {signingIn && (

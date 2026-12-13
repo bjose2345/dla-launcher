@@ -20,6 +20,7 @@ ureq.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
+dla-archive.workspace = true
 dla-sqlite.workspace = true
 dla-translation-relay.workspace = true
 dla-translator.workspace = true

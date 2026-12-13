@@ -15,6 +15,7 @@ import {
   Maximize2,
   Monitor,
   Palette,
+  Power,
   RotateCcw,
   TriangleAlert,
   Wrench,
@@ -56,6 +57,7 @@ import { usePresentation } from "./PresentationProvider";
 import { SettingsSection } from "./SettingsSection";
 import { windowPresets, type WindowGateway, type WindowPreset } from "./windowSizing";
 import { Switch } from "../app/Switch";
+import { requestFailedText } from "../app/requestFailed";
 import { pluralText } from "../i18n/pluralText";
 
 const tabLabelKeys = {
@@ -95,6 +97,8 @@ export function SettingsPage({
   workPreferenceGateway,
   fileNameGateway,
   translationGateway,
+  closeQuestion = false,
+  lookForNewWorks = false,
   onOpenWork,
 }: {
   scannerRootGateway?: ScannerRootPreferenceGateway;
@@ -106,6 +110,10 @@ export function SettingsPage({
   fileNameGateway?: FileNameGateway;
   /** Game translation, where the launcher can start games. */
   translationGateway?: TranslationGateway;
+  /** Where closing the launcher's window asks first: the setting that turns the question off. */
+  closeQuestion?: boolean;
+  /** Where the launcher looks in the default works folder by itself: the setting that turns it off. */
+  lookForNewWorks?: boolean;
   onOpenWork?: (code: string) => void | Promise<void>;
 }) {
   const { t } = usePresentation();
@@ -162,7 +170,10 @@ export function SettingsPage({
         {active === "general" ? (
           <>
             <LanguageSection />
-            {scannerRootGateway ? <ScannerRootSection gateway={scannerRootGateway} /> : null}
+            {closeQuestion ? <ClosingSection /> : null}
+            {scannerRootGateway ? (
+              <ScannerRootSection gateway={scannerRootGateway} lookForNewWorks={lookForNewWorks} />
+            ) : null}
           </>
         ) : null}
         {active === "library" ? (
@@ -220,6 +231,26 @@ function LanguageSection() {
             <Check className="settings-option-check" aria-hidden="true" />
           </button>
         ))}
+      </div>
+    </SettingsSection>
+  );
+}
+
+function ClosingSection() {
+  const { confirmClose, setConfirmClose, t } = usePresentation();
+  return (
+    <SettingsSection
+      icon={<Power aria-hidden="true" />}
+      title={t("settings.closing")}
+      description={t("settings.closingDescription")}
+    >
+      <div className="settings-switches">
+        <Switch
+          checked={confirmClose}
+          label={t("settings.confirmClose")}
+          help={t("settings.confirmCloseHelp")}
+          onChange={setConfirmClose}
+        />
       </div>
     </SettingsSection>
   );
@@ -545,7 +576,7 @@ function FileNameSection({ gateway }: { gateway: FileNameGateway }) {
       ) : null}
       {fix.error ? (
         <p className="app-callout" role="alert">
-          {t("common.requestFailed", { error: String(fix.error) })}
+          {requestFailedText(t, fix.error)}
         </p>
       ) : null}
     </SettingsSection>
@@ -837,8 +868,15 @@ interface BindingFeedback {
   kind: "reassigned" | "reserved";
 }
 
-function ScannerRootSection({ gateway }: { gateway: ScannerRootPreferenceGateway }) {
-  const { t } = usePresentation();
+function ScannerRootSection({
+  gateway,
+  lookForNewWorks,
+}: {
+  gateway: ScannerRootPreferenceGateway;
+  lookForNewWorks: boolean;
+}) {
+  const presentation = usePresentation();
+  const { t } = presentation;
   const queryClient = useQueryClient();
   const preference = useQuery({
     queryKey: scannerRootPreferenceKey,
@@ -898,6 +936,16 @@ function ScannerRootSection({ gateway }: { gateway: ScannerRootPreferenceGateway
           </button>
         </div>
       </div>
+      {lookForNewWorks ? (
+        <div className="settings-switches">
+          <Switch
+            checked={presentation.lookForNewWorks}
+            label={t("settings.lookForNewWorks")}
+            help={t("settings.lookForNewWorksHelp")}
+            onChange={presentation.setLookForNewWorks}
+          />
+        </div>
+      ) : null}
       {error ? <p className="app-callout" role="alert">{t("common.requestFailed", { error: String(error) })}</p> : null}
     </SettingsSection>
   );

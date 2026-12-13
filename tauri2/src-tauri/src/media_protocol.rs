@@ -1076,6 +1076,7 @@ fn map_media_error(session_id: &MediaSessionId, ordinal: u32, error: MediaError)
         MediaError::InstallationNotFound(_)
         | MediaError::NeedsReview
         | MediaError::NotReviewed
+        | MediaError::FixChanging
         | MediaError::MissingAction
         | MediaError::MissingContentTarget
         | MediaError::UnsupportedAction

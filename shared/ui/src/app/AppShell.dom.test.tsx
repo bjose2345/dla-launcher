@@ -151,6 +151,25 @@ describe("AppShell", () => {
     });
   });
 
+  it("shows a count beside a nav item and says it in words", async () => {
+    renderShell([
+      ...navigation,
+      { to: "/scanner", label: "Scanner", icon: "scanner", badge: { text: "3", label: "Scanner, 3 new works" } },
+    ]);
+
+    const link = await screen.findByRole("link", { name: "Scanner, 3 new works" });
+    expect(link.querySelector(".app-nav-label")?.textContent).toBe("Scanner");
+    expect(link.querySelector(".app-nav-count")?.textContent).toBe("3");
+    expect(screen.getByRole("link", { name: "Library" }).querySelector(".app-nav-count")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("link", { name: "Scanner, 3 new works" }).getAttribute("title"))
+        .toBe("Scanner, 3 new works");
+    });
+  });
+
   it("keeps the corner to the mark alone, with the candidate as its tooltip", async () => {
     renderShell();
 

@@ -15,8 +15,11 @@ use quick_xml::{
     events::{BytesStart, Event},
 };
 
+use crate::fields::VOICE_ACTORS_FIELD;
+
 const MAX_DAT_XML_EVENT_BYTES: usize = 1024 * 1024;
 const MAX_DAT_TEXT_FIELD_BYTES: usize = 1024 * 1024;
+const MAX_DAT_VOICE_ACTOR_BYTES: usize = 1024 * 1024;
 
 struct BoundedXmlEventReader<R> {
     inner: R,
@@ -120,7 +123,10 @@ struct WorkBuilder {
     miscellanies: String,
     languages: String,
     drm: String,
+    voice_actors: Vec<String>,
+    voice_actor_bytes: usize,
     persisted: bool,
+    created: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -128,6 +134,7 @@ enum TextField {
     Title,
     Site,
     Circle,
+    VoiceActor,
     ReleaseDate,
     Version,
     Categories,
@@ -157,6 +164,10 @@ pub fn import_dat<R: BufRead>(
         .fields
         .iter()
         .any(|field| field == "rom.contents.path");
+    let includes_voice_actors = manifest
+        .fields
+        .iter()
+        .any(|field| field == VOICE_ACTORS_FIELD);
 
     loop {
         if cancellation.is_cancelled() {
@@ -274,6 +285,11 @@ pub fn import_dat<R: BufRead>(
                         .take()
                         .ok_or_else(|| CatalogImportError::invalid("unexpected DAT work end"))?;
                     persist_work(&mut completed, manifest, writer, &mut stats)?;
+                    if includes_voice_actors && completed.created {
+                        writer
+                            .insert_voice_actors(&completed.code, &completed.voice_actors)
+                            .map_err(CatalogImportError::persistence)?;
+                    }
                     stats.work_entries += 1;
                     if stats.work_entries.is_multiple_of(128) {
                         on_progress(stats)?;
@@ -284,7 +300,7 @@ pub fn import_dat<R: BufRead>(
                     if let Some((field, value)) = text_field.take() {
                         if text_field_for(name).is_some() {
                             if let Some(current) = &mut work {
-                                assign_text(current, field, value);
+                                assign_text(current, field, value)?;
                             }
                         } else {
                             text_field = Some((field, value));
@@ -382,6 +398,7 @@ fn persist_work(
         .map_err(CatalogImportError::persistence)?
     {
         stats.unique_works += 1;
+        work.created = true;
         writer
             .apply_dat_metadata(&work.code, &work.site, &string_values(&work.drm, true))
             .map_err(CatalogImportError::persistence)?;
@@ -474,6 +491,7 @@ fn text_field_for(name: &[u8]) -> Option<TextField> {
         b"title" => Some(TextField::Title),
         b"site" => Some(TextField::Site),
         b"circle" => Some(TextField::Circle),
+        b"voice_actor" => Some(TextField::VoiceActor),
         b"release_date" => Some(TextField::ReleaseDate),
         b"version" => Some(TextField::Version),
         b"categories" => Some(TextField::Categories),
@@ -486,11 +504,28 @@ fn text_field_for(name: &[u8]) -> Option<TextField> {
     }
 }
 
-fn assign_text(work: &mut WorkBuilder, field: TextField, value: String) {
+fn assign_text(
+    work: &mut WorkBuilder,
+    field: TextField,
+    value: String,
+) -> Result<(), CatalogImportError> {
     match field {
         TextField::Title => work.title = value,
         TextField::Site => work.site = value,
         TextField::Circle => work.circle = value,
+        TextField::VoiceActor => {
+            if value.trim().is_empty() {
+                return Ok(());
+            }
+            work.voice_actor_bytes = work.voice_actor_bytes.saturating_add(value.len());
+            if work.voice_actor_bytes > MAX_DAT_VOICE_ACTOR_BYTES {
+                return Err(CatalogImportError::invalid(format!(
+                    "DAT work {} has voice actor credits over the 1 MiB safety limit",
+                    work.release_key
+                )));
+            }
+            work.voice_actors.push(value);
+        }
         TextField::ReleaseDate => work.release_date = value,
         TextField::Version => work.version = value,
         TextField::Categories => work.categories = value,
@@ -500,6 +535,7 @@ fn assign_text(work: &mut WorkBuilder, field: TextField, value: String) {
         TextField::Languages => work.languages = value,
         TextField::Drm => work.drm = value,
     }
+    Ok(())
 }
 
 fn base_work_code(release_key: &str) -> String {

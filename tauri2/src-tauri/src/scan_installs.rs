@@ -22,7 +22,7 @@ use dla_application::{
 use dla_domain::{
     installation::{InstallationId, InstallationStatus, ManualCatalogIdentity},
     package::ArchiveRetentionPolicy,
-    scanner::ScanSessionId,
+    scanner::{ScanRootId, ScanSessionId},
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -50,12 +50,20 @@ pub enum ScanInstallStatus {
 #[serde(rename_all = "camelCase")]
 pub struct ScanInstall {
     pub installation_id: InstallationId,
+    /// The scan root of the finding the install was queued from, which with
+    /// `key` names that finding. None, with an empty key, when no finding
+    /// queued it.
+    pub root_id: Option<ScanRootId>,
     pub key: String,
     pub name: String,
     pub work_code: Option<String>,
     pub status: ScanInstallStatus,
     pub detail: Option<String>,
     pub conflict: Option<ScanInstallConflict>,
+    /// The identity the add chose, which the install confirms. Kept so an
+    /// install queued again for the work confirms it too.
+    #[serde(skip)]
+    pub identity: Option<ManualCatalogIdentity>,
 }
 
 /// The folder an install would unpack into, already there in the install
@@ -125,6 +133,78 @@ struct State {
     installs: Vec<ScanInstall>,
     queue: VecDeque<Queued>,
     cancels: HashMap<InstallationId, CancellationToken>,
+}
+
+impl State {
+    /// Queues `install`, which confirms the identity it holds. False while
+    /// the work is already queued or installing.
+    fn enqueue(
+        &mut self,
+        install: ScanInstall,
+        retention: ArchiveRetentionPolicy,
+        policy: PackageDestinationConflictPolicy,
+        update: Option<QueuedUpdate>,
+    ) -> bool {
+        let active = self.installs.iter().any(|existing| {
+            existing.installation_id == install.installation_id
+                && matches!(
+                    existing.status,
+                    ScanInstallStatus::Queued | ScanInstallStatus::Installing
+                )
+        });
+        if active {
+            return false;
+        }
+        self.installs
+            .retain(|existing| existing.installation_id != install.installation_id);
+        self.queue.push_back(Queued {
+            installation_id: install.installation_id.clone(),
+            identity: install.identity.clone(),
+            retention,
+            policy,
+            update,
+        });
+        self.installs.push(install);
+        true
+    }
+
+    /// The install of an archive the Library records but has not unpacked.
+    /// It keeps the finding and the identity of an earlier install of the
+    /// work, such as one whose folder was taken and is answered with Keep
+    /// both or Replace, so its row stays tied to that finding and the work
+    /// ends as that install would have. An identity saved on the record
+    /// since, in Edit details, is the user's later word and wins.
+    fn recorded_install(
+        &self,
+        installation_id: InstallationId,
+        name: String,
+        work_code: Option<String>,
+        saved_identity: Option<ManualCatalogIdentity>,
+    ) -> ScanInstall {
+        let (root_id, key, identity) = self
+            .installs
+            .iter()
+            .find(|install| install.installation_id == installation_id)
+            .map(|install| {
+                (
+                    install.root_id.clone(),
+                    install.key.clone(),
+                    install.identity.clone(),
+                )
+            })
+            .unwrap_or_default();
+        ScanInstall {
+            installation_id,
+            root_id,
+            key,
+            name,
+            work_code,
+            status: ScanInstallStatus::Queued,
+            detail: None,
+            conflict: None,
+            identity: saved_identity.or(identity),
+        }
+    }
 }
 
 /// Installs the archives a scan found, one after another, into the install
@@ -249,6 +329,7 @@ impl ScanInstallController {
                 },
                 AddedScanFinding::NeedsInstall {
                     key,
+                    root_id,
                     installation_id,
                     identity,
                     name,
@@ -257,16 +338,18 @@ impl ScanInstallController {
                     queued_any |= self.enqueue(
                         ScanInstall {
                             installation_id: installation_id.clone(),
+                            root_id: Some(root_id),
                             key: key.clone(),
                             name,
                             work_code,
                             status: ScanInstallStatus::Queued,
                             detail: None,
                             conflict: None,
+                            identity,
                         },
-                        identity,
                         ArchiveRetentionPolicy::Keep,
                         PackageDestinationConflictPolicy::Refuse,
+                        None,
                     );
                     ScanAddResult {
                         key,
@@ -293,14 +376,13 @@ impl ScanInstallController {
     pub fn queue(
         self: &Arc<Self>,
         install: ScanInstall,
-        identity: Option<ManualCatalogIdentity>,
         retention: ArchiveRetentionPolicy,
     ) -> bool {
         let queued = self.enqueue(
             install,
-            identity,
             retention,
             PackageDestinationConflictPolicy::Refuse,
+            None,
         );
         if queued {
             self.kick();
@@ -325,43 +407,13 @@ impl ScanInstallController {
     fn enqueue(
         &self,
         install: ScanInstall,
-        identity: Option<ManualCatalogIdentity>,
         retention: ArchiveRetentionPolicy,
         policy: PackageDestinationConflictPolicy,
+        update: Option<QueuedUpdate>,
     ) -> bool {
-        self.enqueue_item(
-            install,
-            Queued {
-                installation_id: InstallationId(String::new()),
-                identity,
-                retention,
-                policy,
-                update: None,
-            },
-        )
-    }
-
-    fn enqueue_item(&self, install: ScanInstall, mut item: Queued) -> bool {
-        let Ok(mut state) = self.state.lock() else {
-            return false;
-        };
-        let active = state.installs.iter().any(|existing| {
-            existing.installation_id == install.installation_id
-                && matches!(
-                    existing.status,
-                    ScanInstallStatus::Queued | ScanInstallStatus::Installing
-                )
-        });
-        if active {
-            return false;
-        }
-        state
-            .installs
-            .retain(|existing| existing.installation_id != install.installation_id);
-        item.installation_id = install.installation_id.clone();
-        state.queue.push_back(item);
-        state.installs.push(install);
-        true
+        self.state
+            .lock()
+            .is_ok_and(|mut state| state.enqueue(install, retention, policy, update))
     }
 
     /// Queues the update of an installed work from an archive the scan
@@ -381,21 +433,21 @@ impl ScanInstallController {
         let found = self.findings.found_update(session_id, key)?;
         let install = ScanInstall {
             installation_id: found.installed.clone(),
+            root_id: Some(found.root_id.clone()),
             key: found.key.clone(),
             name: found.name.clone(),
             work_code: found.work_code.clone(),
             status: ScanInstallStatus::Queued,
             detail: None,
             conflict: None,
-        };
-        let item = Queued {
-            installation_id: found.installed.clone(),
             identity: None,
-            retention: ArchiveRetentionPolicy::Keep,
-            policy: PackageDestinationConflictPolicy::Refuse,
-            update: Some(QueuedUpdate { found, keep_old }),
         };
-        if self.enqueue_item(install, item) {
+        if self.enqueue(
+            install,
+            ArchiveRetentionPolicy::Keep,
+            PackageDestinationConflictPolicy::Refuse,
+            Some(QueuedUpdate { found, keep_old }),
+        ) {
             self.kick();
             self.changed();
         }
@@ -417,18 +469,19 @@ impl ScanInstallController {
         let Some(inspection) = &installation.detection.package_inspection else {
             return Err("this work has no archive to install".to_owned());
         };
-        let install = ScanInstall {
-            installation_id,
-            key: String::new(),
-            name: inspection.source.relative_path.as_str().to_owned(),
-            work_code: installation
-                .effective_catalog_work_code()
-                .map(str::to_owned),
-            status: ScanInstallStatus::Queued,
-            detail: None,
-            conflict: None,
-        };
-        if self.enqueue(install, None, ArchiveRetentionPolicy::Keep, policy) {
+        let install = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .recorded_install(
+                installation_id,
+                inspection.source.relative_path.as_str().to_owned(),
+                installation
+                    .effective_catalog_work_code()
+                    .map(str::to_owned),
+                installation.overrides.catalog_identity.clone(),
+            );
+        if self.enqueue(install, ArchiveRetentionPolicy::Keep, policy, None) {
             self.kick();
             self.changed();
         }
@@ -636,40 +689,60 @@ impl ScanInstallController {
             }
             Err(error) => return (ScanInstallStatus::Failed, Some(error.to_string())),
         };
-        let cancelled = || cancel.is_cancelled();
-        match self.preparation.execute_now(
-            queued.installation_id.clone(),
-            folder,
-            queued.policy,
-            queued.retention,
-            None,
-            &cancelled,
-            &|_| {},
-        ) {
-            Ok(_) | Err(PackagePreparationError::AlreadyPrepared(_)) => {}
-            Err(PackagePreparationError::Cancelled) => {
-                return (ScanInstallStatus::Cancelled, None);
-            }
-            Err(error) => return (ScanInstallStatus::Failed, Some(error.to_string())),
-        }
-        if cancelled() {
-            return (ScanInstallStatus::Cancelled, None);
-        }
-        let installation = match self.review.read(&queued.installation_id) {
-            Ok(installation) => installation,
-            Err(error) => return (ScanInstallStatus::Failed, Some(error.to_string())),
-        };
-        match self.findings.confirm(
-            &installation,
-            queued.identity,
-            &dla_sqlite::current_timestamp(),
-        ) {
-            Ok(saved) if saved.status == InstallationStatus::Ready => {
-                (ScanInstallStatus::Installed, None)
-            }
-            Ok(_) => (ScanInstallStatus::NeedsReview, None),
-            Err(error) => (ScanInstallStatus::Failed, Some(error.to_string())),
-        }
+        unpack_and_confirm(
+            cancel,
+            |cancelled| {
+                self.preparation
+                    .execute_now(
+                        queued.installation_id.clone(),
+                        folder,
+                        queued.policy,
+                        queued.retention,
+                        None,
+                        cancelled,
+                        &|_| {},
+                    )
+                    .map(|_| ())
+            },
+            || {
+                let installation = self
+                    .review
+                    .read(&queued.installation_id)
+                    .map_err(|error| error.to_string())?;
+                self.findings
+                    .confirm(
+                        &installation,
+                        queued.identity,
+                        &dla_sqlite::current_timestamp(),
+                    )
+                    .map(|saved| saved.status)
+                    .map_err(|error| error.to_string())
+            },
+        )
+    }
+}
+
+/// Unpacks a queued archive, then confirms its review. Cancel stops the
+/// unpack while preparation can still roll it back. Once preparation has
+/// returned, its folder is activated and stored, and with "Delete archives
+/// after unpacking" the archives are gone: a cancel then is too late, the
+/// install completes, and Undo uninstalls it. Cancelling here instead would
+/// forget the record and leave the folder behind.
+fn unpack_and_confirm(
+    cancel: &CancellationToken,
+    prepare: impl FnOnce(&(dyn Fn() -> bool + Sync)) -> Result<(), PackagePreparationError>,
+    confirm: impl FnOnce() -> Result<InstallationStatus, String>,
+) -> (ScanInstallStatus, Option<String>) {
+    let cancelled = || cancel.is_cancelled();
+    match prepare(&cancelled) {
+        Ok(()) | Err(PackagePreparationError::AlreadyPrepared(_)) => {}
+        Err(PackagePreparationError::Cancelled) => return (ScanInstallStatus::Cancelled, None),
+        Err(error) => return (ScanInstallStatus::Failed, Some(error.to_string())),
+    }
+    match confirm() {
+        Ok(InstallationStatus::Ready) => (ScanInstallStatus::Installed, None),
+        Ok(_) => (ScanInstallStatus::NeedsReview, None),
+        Err(error) => (ScanInstallStatus::Failed, Some(error)),
     }
 }
 
@@ -686,5 +759,143 @@ fn set_status(
     {
         install.status = status;
         install.detail = detail;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[test]
+    fn a_cancel_that_comes_once_the_archive_is_unpacked_still_confirms_the_install() {
+        let cancel = CancellationToken::default();
+        let confirmed = Cell::new(false);
+
+        let ended = unpack_and_confirm(
+            &cancel,
+            |_| {
+                cancel.cancel();
+                Ok(())
+            },
+            || {
+                confirmed.set(true);
+                Ok(InstallationStatus::Ready)
+            },
+        );
+
+        assert_eq!(ended, (ScanInstallStatus::Installed, None));
+        assert!(confirmed.get());
+    }
+
+    #[test]
+    fn a_cancel_while_unpacking_cancels_and_confirms_nothing() {
+        let cancel = CancellationToken::default();
+        let confirmed = Cell::new(false);
+
+        let ended = unpack_and_confirm(
+            &cancel,
+            |cancelled| {
+                cancel.cancel();
+                assert!(cancelled());
+                Err(PackagePreparationError::Cancelled)
+            },
+            || {
+                confirmed.set(true);
+                Ok(InstallationStatus::Ready)
+            },
+        );
+
+        assert_eq!(ended, (ScanInstallStatus::Cancelled, None));
+        assert!(!confirmed.get());
+    }
+
+    fn enqueue(state: &mut State, install: ScanInstall) -> bool {
+        state.enqueue(
+            install,
+            ArchiveRetentionPolicy::Keep,
+            PackageDestinationConflictPolicy::Refuse,
+            None,
+        )
+    }
+
+    #[test]
+    fn an_install_queued_from_a_finding_names_its_scan_root_also_after_keep_both() {
+        let mut state = State::default();
+        let id = InstallationId("installation-1".to_owned());
+        assert!(enqueue(
+            &mut state,
+            ScanInstall {
+                installation_id: id.clone(),
+                root_id: Some(ScanRootId("root-1".to_owned())),
+                key: "root".to_owned(),
+                name: "Sample Work".to_owned(),
+                work_code: None,
+                status: ScanInstallStatus::Queued,
+                detail: None,
+                conflict: None,
+                identity: Some(ManualCatalogIdentity::Unidentified),
+            },
+        ));
+        let listed = serde_json::to_value(&state.installs).expect("install list");
+        assert_eq!(listed[0]["rootId"], "root-1");
+        assert_eq!(listed[0]["key"], "root");
+        assert!(listed[0].get("identity").is_none());
+
+        // The worker takes it, and its folder is taken.
+        let first = state.queue.pop_front().expect("queued install");
+        assert_eq!(first.identity, Some(ManualCatalogIdentity::Unidentified));
+        set_status(
+            &mut state,
+            &id,
+            ScanInstallStatus::Failed,
+            Some("the install folder already has a folder named Sample Work".to_owned()),
+        );
+        // What Keep both queues through install_existing.
+        let again = state.recorded_install(id.clone(), "sample-work.zip".to_owned(), None, None);
+        assert!(state.enqueue(
+            again,
+            ArchiveRetentionPolicy::Keep,
+            PackageDestinationConflictPolicy::KeepBoth,
+            None,
+        ));
+
+        let listed = serde_json::to_value(&state.installs).expect("install list");
+        assert_eq!(listed.as_array().map(Vec::len), Some(1));
+        assert_eq!(listed[0]["rootId"], "root-1");
+        assert_eq!(listed[0]["key"], "root");
+        assert_eq!(listed[0]["status"], "queued");
+        let retried = state.queue.pop_front().expect("queued again");
+        assert_eq!(retried.installation_id, id);
+        assert_eq!(retried.policy, PackageDestinationConflictPolicy::KeepBoth);
+        assert_eq!(retried.identity, Some(ManualCatalogIdentity::Unidentified));
+
+        let picked_since = ManualCatalogIdentity::CatalogWork {
+            work_code: "RJ09999999".to_owned(),
+        };
+        let again = state.recorded_install(
+            id,
+            "sample-work.zip".to_owned(),
+            None,
+            Some(picked_since.clone()),
+        );
+        assert_eq!(again.identity, Some(picked_since));
+    }
+
+    #[test]
+    fn an_install_no_finding_queued_names_no_scan_root() {
+        let mut state = State::default();
+        let id = InstallationId("installation-1".to_owned());
+        let install = state.recorded_install(id.clone(), "sample-work.zip".to_owned(), None, None);
+        assert!(enqueue(&mut state, install));
+
+        let listed = serde_json::to_value(&state.installs).expect("install list");
+        assert_eq!(listed[0]["rootId"], serde_json::Value::Null);
+        assert_eq!(listed[0]["key"], "");
+        assert_eq!(
+            state.queue.front().map(|queued| &queued.identity),
+            Some(&None)
+        );
     }
 }

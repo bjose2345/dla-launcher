@@ -6,6 +6,7 @@
     { "id": "work.source", "carrier": "manifest", "profiles": ["compact", "full", "custom"], "dependsOn": [], "storage": "catalog_work.source_code" },
     { "id": "work.site", "carrier": "dat", "profiles": ["compact", "full", "custom"], "dependsOn": [], "storage": "catalog_work_enrichment.site_name" },
     { "id": "work.circle.name", "carrier": "dat", "profiles": ["compact", "full", "custom"], "dependsOn": [], "storage": "catalog_circle.name" },
+    { "id": "work.voiceActors", "carrier": "dat", "profiles": ["compact", "full", "custom"], "dependsOn": [], "storage": "catalog_work_voice_actor" },
     { "id": "work.releaseDate", "carrier": "dat", "profiles": ["compact", "full", "custom"], "dependsOn": [], "storage": "catalog_work.release_date" },
     { "id": "work.version", "carrier": "dat", "profiles": ["compact", "full", "custom"], "dependsOn": [], "storage": "catalog_rom.version" },
     { "id": "work.categories", "carrier": "dat", "profiles": ["compact", "full", "custom"], "dependsOn": [], "storage": "catalog_work_category" },

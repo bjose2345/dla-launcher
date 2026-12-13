@@ -1,0 +1,17 @@
+Super+S asks for an AVIF screenshot, and a gamescope built without libavif aborts on the assertion
+that writes it. Without libavif the shortcut saves a PNG instead. Applied by
+scripts/build-gamescope.sh after 0005. Ours only; upstream has the same assertion.
+
+--- a/src/steamcompmgr_shared.hpp
++++ b/src/steamcompmgr_shared.hpp
+@@ -323,6 +323,10 @@
+ 
+ 		void TakeScreenshot( bool bAVIF )
+ 		{
++#if !HAVE_AVIF
++			// Without libavif the writer asserts on an .avif path, so Super+S falls back to PNG.
++			bAVIF = false;
++#endif
+ 			char szTimeBuffer[ 1024 ];
+ 			time_t currentTime = time(0);
+ 			struct tm *pLocalTime = localtime( &currentTime );

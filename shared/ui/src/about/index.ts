@@ -1,1 +1,1 @@
-export { AboutPage, type IncludedSoftware } from "./AboutPage";
+export { AboutPage, type IncludedSoftware, type LicenseGateway, type LicenseText } from "./AboutPage";

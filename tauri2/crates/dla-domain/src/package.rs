@@ -18,6 +18,49 @@ pub enum SourceArtifactKind {
 pub enum ArchiveFormat {
     Zip,
     Rar,
+    Lzh,
+}
+
+/// A self-extracting installer the launcher knows how to unpack as data,
+/// without running it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelfExtractorFamily {
+    LhaSfx,
+}
+
+impl SelfExtractorFamily {
+    pub fn archive_format(self) -> ArchiveFormat {
+        match self {
+            Self::LhaSfx => ArchiveFormat::Lzh,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InnerUnpackSetup {
+    pub relative_path: RelativePath,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InnerUnpackFile {
+    pub relative_path: RelativePath,
+    pub size_bytes: u64,
+}
+
+/// The second stage of a preparation: the package held one installer, which
+/// was unpacked in place of itself. The files that came out are the final
+/// tree of the installation; they are stored apart from this record, which
+/// travels with every read of the prepared package.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InnerUnpack {
+    pub family: SelfExtractorFamily,
+    pub setup: InnerUnpackSetup,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -186,6 +229,26 @@ impl GameVersion {
     }
 }
 
+/// Whether the file name of `path` is one of a setup, uninstaller, updater,
+/// crash reporter or settings program, which no game starts with. Compared
+/// without regard to ASCII case.
+pub fn is_helper_program(path: &str) -> bool {
+    let file_name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    [
+        "notification_helper",
+        "unins",
+        "uninstall",
+        "setup",
+        "update",
+        "updater",
+        "crashpad",
+        "config",
+        "configuration",
+    ]
+    .iter()
+    .any(|marker| file_name.contains(marker))
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackageLaunchCandidate {
@@ -248,6 +311,7 @@ pub enum PackagePreparationStage {
     Validating,
     Extracting,
     Verifying,
+    UnpackingSetup,
     Activating,
     CleaningSources,
     Completed,
@@ -288,12 +352,16 @@ pub struct PreparedPackageInstallation {
     pub source_cleanup_error: Option<String>,
     pub installed_file_count: u64,
     pub installed_bytes: u64,
+    /// An applied fix belongs to the package while its record keeps this
+    /// value (ADR 0094): only a new preparation and Repair may change it.
     pub prepared_at: String,
     /// The release unpacked, when the package said which. Kept with the
     /// unpacked files: a later scan of the folder the work was added from
     /// reads the archive lying there, which may be an older release.
     #[serde(default)]
     pub version: Option<GameVersion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inner_unpack: Option<InnerUnpack>,
 }
 
 #[cfg(test)]

@@ -1,0 +1,52 @@
+gamescope reads ReShade effect files only from ~/.local/share/gamescope/reshade and
+/usr/share/gamescope/reshade, and an effect has no way to take a value from outside. The
+launcher keeps its own effect files for the Picture looks (ADR 0086) in a folder of its own.
+GAMESCOPE_RESHADE_DIR names a folder whose Shaders and Textures are read in place of the
+one under the home folder; the /usr/share one stays the fallback. GAMESCOPE_RESHADE_DEFINES
+gives the effect NAME=VALUE macros, separated by ';', which is how a look gets its strength.
+An effect without uniforms no longer asks Vulkan for a buffer of no bytes, which crashed in
+the driver. Unset, nothing changes.
+Applied by scripts/build-gamescope.sh. Ours only, not proposed upstream.
+
+--- a/src/reshade_effect_manager.cpp
++++ b/src/reshade_effect_manager.cpp
+@@ -934,11 +934,28 @@
+ 	pp.add_macro_definition("BUFFER_COLOR_SPACE", std::to_string(static_cast<uint32_t>(ConvertToReshadeColorSpace(key.bufferColorSpace))));
+ 	pp.add_macro_definition("BUFFER_COLOR_BIT_DEPTH", std::to_string(GetFormatBitDepth(key.bufferFormat)));
+     pp.add_macro_definition("GAMESCOPE", "1");
++
++    // GAMESCOPE_RESHADE_DEFINES: NAME=VALUE pairs separated by ';', given to the effect as macros.
++    if (const char *pszDefines = getenv("GAMESCOPE_RESHADE_DEFINES"))
++    {
++        std::string_view svDefines = pszDefines;
++        while (!svDefines.empty())
++        {
++            const size_t uEnd = svDefines.find(';');
++            const std::string_view svDefine = svDefines.substr(0, uEnd);
++            const size_t uEquals = svDefine.find('=');
++            if (uEquals != std::string_view::npos && uEquals > 0)
++                pp.add_macro_definition(std::string(svDefine.substr(0, uEquals)), std::string(svDefine.substr(uEquals + 1)));
++            svDefines = uEnd == std::string_view::npos ? std::string_view{} : svDefines.substr(uEnd + 1);
++        }
++    }
+     pp.add_macro_definition("GAMESCOPE_SDR_ON_HDR_NITS", std::to_string(g_ColorMgmt.pending.flSDROnHDRBrightness));
+ 
+     std::string gamescope_reshade_share_path = "/share/gamescope/reshade";
+ 
+-    std::string local_reshade_path = gamescope::GetLocalUsrDir() + gamescope_reshade_share_path;
++    // GAMESCOPE_RESHADE_DIR: a folder with Shaders and Textures that is read in place of the one under the home folder.
++    const char *pszReshadeDir = getenv("GAMESCOPE_RESHADE_DIR");
++    std::string local_reshade_path = (pszReshadeDir && *pszReshadeDir) ? std::string(pszReshadeDir) : gamescope::GetLocalUsrDir() + gamescope_reshade_share_path;
+     std::string global_reshade_path = gamescope::GetUsrDir() + gamescope_reshade_share_path;
+ 
+     pp.add_include_path(local_reshade_path + "/Shaders");
+@@ -1020,7 +1037,8 @@
+         VkBufferCreateInfo bufferCreateInfo =
+         {
+             .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+-            .size  = m_module->total_uniform_size,
++            // An effect without uniforms would ask for a buffer of no bytes.
++            .size  = std::max<VkDeviceSize>(m_module->total_uniform_size, 16),
+             .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+         };
+ 

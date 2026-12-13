@@ -11,12 +11,16 @@ use dla_application::{
     },
     catalog_import::{CatalogGenerationSummary, CatalogImportPreview, CatalogImportProgress},
     installation_review::{InstallationReviewRequest, InstallationReviewService},
-    launch::{LaunchInstallationRequest, LaunchOptionStore, LaunchOptions, LaunchService},
+    launch::{
+        LaunchError, LaunchInstallationRequest, LaunchOptionStore, LaunchOptions, LaunchService,
+        QuickExitOffer, StartProgramChoice,
+    },
     library_shelves::LibraryShelvesService,
     maintenance::LibraryMaintenanceService,
     media::{
-        AudioWaveform, MediaService, OpenMediaSessionRequest, OpenPersonalizedVoiceQueueRequest,
-        PersonalizedVoiceQueueService, UpdateMediaProgressRequest, UpdateMediaQueueSettingsRequest,
+        AudioWaveform, MediaError, MediaService, OpenMediaSessionRequest,
+        OpenPersonalizedVoiceQueueRequest, PersonalizedVoiceQueueService,
+        UpdateMediaProgressRequest, UpdateMediaQueueSettingsRequest,
     },
     own_work::OwnWorkService,
     package_preparation::{PackageDestinationConflictPolicy, PackageDestinationPreview},
@@ -173,7 +177,11 @@ pub struct AppState {
     pub translation: Arc<crate::translation::TranslationController>,
     pub cheats: Arc<dla_application::cheats::CheatService>,
     pub cheat_sheets: Arc<dla_application::cheat_sheets::CheatSheetShelf>,
+    pub fixes: Arc<crate::fixes::GameFixController>,
+    pub file_jobs: Arc<crate::file_jobs::FileJobs>,
     pub saves: Arc<dla_application::save_backups::SaveBackupService>,
+    pub save_backups_under_way: crate::launch::SaveBackupsUnderWay,
+    pub close_question: crate::launch::CloseQuestion,
     pub old_versions: Arc<dla_application::game_update::OldVersions>,
     pub media: Arc<MediaService>,
     pub personalized_voice: Arc<PersonalizedVoiceQueueService>,
@@ -384,6 +392,7 @@ pub async fn verify_library_installation(
     state: tauri::State<'_, AppState>,
     installation_id: String,
 ) -> Result<InstallationHealthReport, String> {
+    state.file_jobs.refuse_during_fix(&installation_id)?;
     let installation_id = InstallationId(installation_id);
     ensure_not_preparing(&state.package_preparation, &installation_id)?;
     let service = Arc::clone(&state.maintenance);
@@ -396,6 +405,7 @@ pub async fn locate_library_installation(
     installation_id: String,
     location_access_handle: String,
 ) -> Result<InstallationHealthReport, String> {
+    let hold = state.file_jobs.hold_command(&installation_id)?;
     let installation_id = InstallationId(installation_id);
     ensure_not_preparing(&state.package_preparation, &installation_id)?;
     let selected_root = state
@@ -404,6 +414,7 @@ pub async fn locate_library_installation(
         .map_err(display_error)?;
     let service = Arc::clone(&state.maintenance);
     blocking(move || {
+        let _hold = hold;
         service.relocate(
             &installation_id,
             selected_root,
@@ -418,6 +429,7 @@ pub async fn rescan_library_installation(
     state: tauri::State<'_, AppState>,
     installation_id: String,
 ) -> Result<InstallationHealthReport, String> {
+    state.file_jobs.refuse_during_fix(&installation_id)?;
     let installation_id = InstallationId(installation_id);
     ensure_not_preparing(&state.package_preparation, &installation_id)?;
     let service = Arc::clone(&state.maintenance);
@@ -429,10 +441,12 @@ pub async fn repair_library_installation(
     state: tauri::State<'_, AppState>,
     installation_id: String,
 ) -> Result<InstallationHealthReport, String> {
+    let hold = state.file_jobs.hold_command(&installation_id)?;
     let installation_id = InstallationId(installation_id);
     ensure_not_preparing(&state.package_preparation, &installation_id)?;
     let service = Arc::clone(&state.maintenance);
     blocking(move || {
+        let _hold = hold;
         service.repair(
             &installation_id,
             Uuid::new_v4().to_string(),
@@ -447,11 +461,13 @@ pub async fn remove_library_installation(
     state: tauri::State<'_, AppState>,
     installation_id: String,
 ) -> Result<(), String> {
+    let hold = state.file_jobs.hold_command(&installation_id)?;
     let installation_id = InstallationId(installation_id);
     ensure_not_preparing(&state.package_preparation, &installation_id)?;
     let service = Arc::clone(&state.maintenance);
     let translation = Arc::clone(&state.translation);
     blocking(move || {
+        let _hold = hold;
         // The game stays where it is, so it goes back to how it was.
         if let Err(error) = translation.games().remove(&installation_id) {
             log::warn!(target: "dla::translation", "event=translation_removal_failed installation_id={} error={error}", installation_id.0);
@@ -466,10 +482,15 @@ pub async fn uninstall_library_installation(
     state: tauri::State<'_, AppState>,
     installation_id: String,
 ) -> Result<(), String> {
+    let hold = state.file_jobs.hold_command(&installation_id)?;
     let installation_id = InstallationId(installation_id);
     ensure_not_preparing(&state.package_preparation, &installation_id)?;
     let service = Arc::clone(&state.maintenance);
-    blocking(move || service.uninstall(&installation_id)).await
+    blocking(move || {
+        let _hold = hold;
+        service.uninstall(&installation_id)
+    })
+    .await
 }
 
 /// Opens a Library work's own folder in the system file manager: the folder
@@ -548,12 +569,15 @@ pub struct LaunchOptionsView {
     /// How the game's window is shown; none leaves it as the game made it.
     window_scale: Option<WindowScale>,
     /// The program that enlarges a game's window here ("gamescope" on Linux
-    /// where it is installed, "magpie" on Windows); none hides the choices.
+    /// where it starts, "magpie" on Windows); none hides the choices.
     enlarger: Option<&'static str>,
     /// The refresh rate of the enlarged game, in Hz; none is the default.
     refresh_rate: Option<u32>,
     /// How the enlarged picture is drawn; none is sharp pixels.
     picture_filter: Option<PictureFilter>,
+    /// The looks drawn through effect files can be shown here: only the
+    /// gamescope the Linux packages bring draws them.
+    picture_looks: bool,
     /// Show frame rate and load over the enlarged game.
     performance_overlay: bool,
     /// The overlay is MangoHud's `mangoapp`, which must be installed.
@@ -561,6 +585,11 @@ pub struct LaunchOptionsView {
     /// Milliseconds without movement before the enlarged game's cursor
     /// hides; none is ten seconds.
     cursor_hide_delay: Option<u32>,
+    /// Show the hover bar over the enlarged game in place of the title bar;
+    /// it then also draws the frame rate.
+    hover_bar: bool,
+    /// The gamescope the Linux packages bring is here with its bar.
+    hover_bar_available: bool,
 }
 
 /// Which of a work's media a player program is for.
@@ -609,6 +638,12 @@ pub struct LaunchOptionsRequest {
     picture_filter: Option<PictureFilter>,
     performance_overlay: bool,
     cursor_hide_delay: Option<u32>,
+    #[serde(default = "hover_bar_by_default")]
+    hover_bar: bool,
+}
+
+fn hover_bar_by_default() -> bool {
+    true
 }
 
 /// Turning the Japanese locale on fetches Locale Remulator at once, and
@@ -629,6 +664,7 @@ pub async fn save_launch_options(
         picture_filter,
         performance_overlay,
         cursor_hide_delay,
+        hover_bar,
     } = options;
     if refresh_rate.is_some_and(|rate| !(30..=240).contains(&rate)) {
         return Err("the refresh rate must be between 30 and 240 Hz".to_owned());
@@ -657,6 +693,7 @@ pub async fn save_launch_options(
             picture_filter,
             performance_overlay,
             cursor_hide_delay,
+            hover_bar,
         };
         store.save_launch_options(&InstallationId(installation_id), options.clone())?;
         Ok::<_, dla_application::launch::LaunchError>(launch_options_view(options))
@@ -678,9 +715,12 @@ fn launch_options_view(options: LaunchOptions) -> LaunchOptionsView {
         enlarger: dla_launch::enlarger().map(dla_launch::Enlarger::as_str),
         refresh_rate: options.refresh_rate,
         picture_filter: options.picture_filter,
+        picture_looks: dla_launch::picture_looks_available(),
         performance_overlay: options.performance_overlay,
         performance_overlay_available: dla_launch::performance_overlay_available(),
         cursor_hide_delay: options.cursor_hide_delay,
+        hover_bar: options.hover_bar,
+        hover_bar_available: dla_launch::hover_bar_available(),
     }
 }
 
@@ -803,11 +843,15 @@ pub async fn fix_library_file_names(
     state: tauri::State<'_, AppState>,
     installation_id: String,
 ) -> Result<FileNameReport, String> {
+    let hold = state.file_jobs.hold_command(&installation_id)?;
     let installation_id = InstallationId(installation_id);
     ensure_not_preparing(&state.package_preparation, &installation_id)?;
     let service = Arc::clone(&state.maintenance);
-    blocking(move || service.fix_file_names(&installation_id, dla_sqlite::current_timestamp()))
-        .await
+    blocking(move || {
+        let _hold = hold;
+        service.fix_file_names(&installation_id, dla_sqlite::current_timestamp())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -815,6 +859,9 @@ pub async fn fix_all_library_file_names(
     state: tauri::State<'_, AppState>,
 ) -> Result<LibraryFileNameReport, String> {
     ensure_nothing_preparing(&state.package_preparation)?;
+    if state.file_jobs.any_fix() {
+        return Err(crate::file_jobs::HELD_BY_FIX.to_owned());
+    }
     let service = Arc::clone(&state.maintenance);
     blocking(move || service.fix_all_file_names(dla_sqlite::current_timestamp())).await
 }
@@ -951,15 +998,79 @@ pub async fn install_missing_runtime(
     .await
 }
 
+/// Whether the installation's game runs only on Windows, so this system
+/// cannot start it.
+#[tauri::command]
+pub async fn read_windows_only(
+    state: tauri::State<'_, AppState>,
+    installation_id: String,
+) -> Result<bool, String> {
+    let service = Arc::clone(&state.launch);
+    blocking(move || service.windows_only(&InstallationId(installation_id))).await
+}
+
 #[tauri::command]
 pub async fn launch_library_installation(
     state: tauri::State<'_, AppState>,
     installation_id: String,
 ) -> Result<LaunchActivity, String> {
+    start_library_installation(state, installation_id, false).await
+}
+
+/// Starts the next program of a game that closed right after it started,
+/// in place of the one that closed (ADR 0095). The launcher picks it.
+#[tauri::command]
+pub async fn try_next_library_program(
+    state: tauri::State<'_, AppState>,
+    installation_id: String,
+) -> Result<LaunchActivity, String> {
+    start_library_installation(state, installation_id, true).await
+}
+
+/// What the notice of a game that closed right after it started offers.
+#[tauri::command]
+pub async fn read_quick_exit_offer(
+    state: tauri::State<'_, AppState>,
+    activity_id: String,
+) -> Result<QuickExitOffer, String> {
+    let service = Arc::clone(&state.launch);
+    blocking(move || service.quick_exit_offer(&LaunchActivityId(activity_id))).await
+}
+
+/// Puts back what Play started before it kept the program the player
+/// tried. False when there was nothing to undo.
+#[tauri::command]
+pub async fn undo_remembered_start(
+    state: tauri::State<'_, AppState>,
+    installation_id: String,
+) -> Result<bool, String> {
+    let service = Arc::clone(&state.launch);
+    blocking(move || service.undo_remembered_start(&InstallationId(installation_id))).await
+}
+
+/// The programs Edit details offers for a work unpacked from an archive.
+#[tauri::command]
+pub async fn read_start_programs(
+    state: tauri::State<'_, AppState>,
+    installation_id: String,
+) -> Result<StartProgramChoice, String> {
+    let service = Arc::clone(&state.launch);
+    blocking(move || service.start_programs(&InstallationId(installation_id))).await
+}
+
+async fn start_library_installation(
+    state: tauri::State<'_, AppState>,
+    installation_id: String,
+    next_program: bool,
+) -> Result<LaunchActivity, String> {
+    // Held until the launch is recorded, so a fix job finds the game
+    // starting rather than its files being brought up to date.
+    let hold = state.file_jobs.hold_command(&installation_id)?;
     let service = Arc::clone(&state.launch);
     let translation = Arc::clone(&state.translation);
     let cheats = Arc::clone(&state.cheats);
     blocking(move || {
+        let _hold = hold;
         let installation_id = InstallationId(installation_id);
         // Before the translation plugins record the plugin list: the cheat
         // script's entry is in it. A problem with cheats never keeps a game
@@ -972,17 +1083,25 @@ pub async fn launch_library_installation(
             );
         }
         let program = translation.before_launch(&installation_id);
-        let result = service.launch(LaunchInstallationRequest {
+        let request = LaunchInstallationRequest {
             installation_id,
             activity_id: LaunchActivityId(format!("launch-{}", Uuid::new_v4())),
             attempted_at: dla_sqlite::current_timestamp(),
             program,
-        });
+        };
+        let result = if next_program {
+            service.try_next_program(request)
+        } else {
+            service.launch(request)
+        };
         match &result {
             Ok(activity) => log::info!(target: "dla::launch", "event=launch_started activity_id={}", activity.id.0),
             Err(error) => log::warn!(target: "dla::launch", "event=launch_failed error={error}"),
         }
-        result
+        result.map_err(|error| match error {
+            LaunchError::FixChanging => crate::file_jobs::HELD_BY_FIX.to_owned(),
+            error => error.to_string(),
+        })
     })
     .await
 }
@@ -1002,6 +1121,38 @@ pub async fn stop_library_launch(
         result
     })
         .await
+}
+
+/// The screen took up a request to close the launcher and is asking the
+/// player.
+#[tauri::command]
+pub fn acknowledge_close_request(state: tauri::State<'_, AppState>) {
+    state.close_question.answer();
+}
+
+/// The player's yes to closing the launcher, or a close with the question
+/// turned off: stops what the launcher started, lets the saves be backed up,
+/// and closes. The launcher closes also when a game would not stop in time.
+#[tauri::command]
+pub async fn close_launcher_and_games(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    state.close_question.answer();
+    let service = Arc::clone(&state.launch);
+    let backups = state.save_backups_under_way.clone();
+    blocking_value(move || {
+        match service.stop_all(std::time::Duration::from_secs(10)) {
+            Ok(()) => log::info!(target: "dla::lifecycle", "event=games_stopped_for_closing"),
+            Err(error) => {
+                log::warn!(target: "dla::lifecycle", "event=games_not_stopped_for_closing error={error}");
+            }
+        }
+        backups.finish();
+    })
+    .await?;
+    crate::launch::close_now(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1044,13 +1195,19 @@ pub async fn open_library_media_session(
     state: tauri::State<'_, AppState>,
     installation_id: String,
 ) -> Result<MediaSession, String> {
+    state.file_jobs.refuse_during_fix(&installation_id)?;
     let service = Arc::clone(&state.media);
     blocking(move || {
-        service.open(OpenMediaSessionRequest {
-            installation_id: InstallationId(installation_id),
-            session_id: MediaSessionId(format!("media-{}", Uuid::new_v4())),
-            opened_at: dla_sqlite::current_timestamp(),
-        })
+        service
+            .open(OpenMediaSessionRequest {
+                installation_id: InstallationId(installation_id),
+                session_id: MediaSessionId(format!("media-{}", Uuid::new_v4())),
+                opened_at: dla_sqlite::current_timestamp(),
+            })
+            .map_err(|error| match error {
+                MediaError::FixChanging => crate::file_jobs::HELD_BY_FIX.to_owned(),
+                error => error.to_string(),
+            })
     })
     .await
 }
@@ -1666,6 +1823,23 @@ pub async fn start_library_scan(
 ) -> Result<ScanSessionView, String> {
     let scanner = Arc::clone(&state.scanner);
     blocking(move || scanner.start(access_handle)).await
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn start_automatic_library_scan(
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<ScanSessionView>, String> {
+    let scanner = Arc::clone(&state.scanner);
+    blocking(move || scanner.start_automatic()).await
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn start_automatic_library_scan(
+    _state: tauri::State<'_, AppState>,
+) -> Result<Option<ScanSessionView>, String> {
+    Ok(None)
 }
 
 #[tauri::command]

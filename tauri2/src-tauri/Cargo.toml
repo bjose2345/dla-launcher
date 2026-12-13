@@ -14,6 +14,12 @@ name = "dla_launcher_tauri"
 # it anew as a 2 GB archive.
 crate-type = ["cdylib", "rlib"]
 
+# The program is `dla-launcher` on every platform and build; the package name
+# stays, as the Android library and `cargo -p` use it (ADR 0096).
+[[bin]]
+name = "dla-launcher"
+path = "src/main.rs"
+
 [build-dependencies]
 serde_json.workspace = true
 tauri-build = { version = "=2.7.4", features = [] }

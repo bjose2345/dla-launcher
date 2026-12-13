@@ -97,7 +97,7 @@ fn refusal(error: io::Error, what: &str) -> GameTranslationError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{collections::BTreeMap, fs, path::PathBuf};
 
     use dla_application::{
@@ -138,8 +138,21 @@ mod tests {
 
     /// The small game of the text tests in a `Game` folder, its two data
     /// folders as archives or as folders, with an archive of pictures.
-    fn game_on_disk(archives: bool) -> TempDir {
+    pub(crate) fn game_on_disk(archives: bool) -> TempDir {
         on_disk(&game(), archives)
+    }
+
+    /// The game's `BasicData.wolf` as a fix gives it: one more file inside.
+    pub(crate) fn fixed_basic_data() -> Vec<u8> {
+        let files = game();
+        let mut inside = files
+            .0
+            .iter()
+            .filter(|((folder, _), _)| folder == BASIC_DATA)
+            .map(|((_, name), bytes)| (name.as_str(), bytes.as_slice()))
+            .collect::<Vec<_>>();
+        inside.push(("Fix.dat", b"fixed".as_slice()));
+        dxa::build(KEY, &inside)
     }
 
     fn on_disk(files: &Memory, archives: bool) -> TempDir {

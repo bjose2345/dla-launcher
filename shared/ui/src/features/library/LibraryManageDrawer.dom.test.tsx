@@ -2,6 +2,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PresentationProvider } from "../../preferences/PresentationProvider";
@@ -9,6 +10,8 @@ import type { CatalogDetailGateway, CatalogWork } from "../catalog/types";
 import type { ScanInstall, ScanInstallGateway } from "../scanner/types";
 import type { TranslationGateway } from "../translation/types";
 import { LibraryManageDrawer, recommendedKey, type ManageTab } from "./LibraryManageDrawer";
+import { WindowsOnlyNotice } from "./WindowsOnlyNotice";
+import { GameFixNotice, useGameFix } from "./GameFixNotice";
 import type {
   Installation,
   InstallationHealthReport,
@@ -67,33 +70,7 @@ describe("LibraryManageDrawer", () => {
   });
 
   it("holds the Translation tab's Play back while the game starts and stops the game while it runs", async () => {
-    const translation = {
-      readSettings: vi.fn().mockResolvedValue({ translator: null, keySaved: false, prepareOnlyWhenIdle: false }),
-      readGame: vi.fn().mockResolvedValue({
-        installationId: "installation-1",
-        engine: "wolf_rpg",
-        engineLabel: "WOLF RPG Editor",
-        supported: true,
-        on: true,
-        shown: true,
-        translatorReady: true,
-        preparation: {
-          state: "ready",
-          pausing: false,
-          groups: [{ group: "dialogue", done: 875, total: 875 }],
-          done: 875,
-          total: 875,
-          secondsLeft: null,
-          preparedAt: "2026-10-29T12:00:00Z",
-          preparedWith: "qwen3:4b-instruct",
-          missing: 0,
-          problem: null,
-          error: null,
-        },
-        pack: null,
-      }),
-      subscribe: vi.fn(() => () => undefined),
-    } as unknown as TranslationGateway;
+    const translation = readyTranslation();
     const gateway = libraryGateway();
     type Launch = Awaited<ReturnType<LibraryGateway["launchInstallation"]>>;
     const running = { id: "launch-1", installationId: "installation-1", status: "running" } as Launch;
@@ -123,6 +100,42 @@ describe("LibraryManageDrawer", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Translation" }));
     await waitFor(() => expect(gateway.listRecentLaunches).toHaveBeenCalledTimes(4));
     expect((await screen.findByRole("button", { name: "Play" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("says by the Translation tab's Play that a game runs only on Windows, and keeps Play", async () => {
+    const gateway = { ...libraryGateway(), readWindowsOnly: vi.fn().mockResolvedValue(true) };
+    renderDrawer(gateway, { translationGateway: readyTranslation(), tab: "translation" });
+
+    const play = await screen.findByRole("button", { name: "Play" }) as HTMLButtonElement;
+    const notice = (await screen.findByText("Not supported on Linux")).closest(".runtime-notice")!;
+    expect(notice.textContent).toContain("This game runs only on Windows.");
+    expect(notice.querySelector("button")).toBeNull();
+    expect(notice.parentElement).toBe(play.parentElement);
+    expect(play.disabled).toBe(false);
+    expect(screen.queryByText("Windows only")).toBeNull();
+    expect(gateway.readWindowsOnly).toHaveBeenCalledTimes(1);
+    expect(gateway.readWindowsOnly).toHaveBeenCalledWith("installation-1");
+  });
+
+  it("reads again whether the game runs only on Windows after a save or a file check, for the card under the drawer", async () => {
+    const answers = [false, true, false];
+    const gateway = {
+      ...libraryGateway(),
+      readWindowsOnly: vi.fn(async () => answers.shift() ?? false),
+    };
+    renderDrawer(gateway, { beside: <WindowsOnlyNotice installationId="installation-1" gateway={gateway} /> });
+
+    await waitFor(() => expect(gateway.readWindowsOnly).toHaveBeenCalledTimes(1));
+    const name = await screen.findByLabelText("Name");
+    fireEvent.change(name, { target: { value: "My ninja game" } });
+    fireEvent.blur(name);
+    expect(await screen.findByText("Not supported on Linux")).toBeTruthy();
+    expect(gateway.readWindowsOnly).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole("tab", { name: "Installed files" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Verify integrity of files" }));
+    await waitFor(() => expect(screen.queryByText("Not supported on Linux")).toBeNull());
+    expect(gateway.readWindowsOnly).toHaveBeenCalledTimes(3);
   });
 
   it("says in Translation that a work already including English needs no translating", async () => {
@@ -213,7 +226,7 @@ describe("LibraryManageDrawer", () => {
     const first = renderDrawer(none);
 
     const closed = await screen.findByRole("tab", { name: "Cheats" });
-    await waitFor(() => expect(closed.getAttribute("title")).toBe("No cheats for this work yet."));
+    await waitFor(() => expect(closed.getAttribute("title")).toBe("The launcher has no cheats for this game."));
     expect(closed).toHaveProperty("disabled", true);
     first.unmount();
 
@@ -224,7 +237,7 @@ describe("LibraryManageDrawer", () => {
       on: false,
       tested: [{ day: "2026-11-12", version: "1.11" }],
       installed: null,
-      cheats: [{ id: "max_money", name: {}, on: false, changesSave: true }],
+      cheats: [{ id: "max_money", name: {}, on: false, changesSave: true, standard: true }],
       revision: 1,
       sheetsCheckedAt: null,
     });
@@ -276,6 +289,40 @@ describe("LibraryManageDrawer", () => {
       action: "launch_executable",
       target: { kind: "relative_path", path: "KUNOICHI RED/Config.exe" },
     });
+  });
+
+  it("chooses which program an unpacked archive starts with, and gives the start back to Play", async () => {
+    const installation = gameInstallation();
+    installation.detection.packageInspection = packageInspection();
+    const gateway = libraryGateway({ installation });
+    gateway.readStartPrograms = vi.fn().mockResolvedValue({
+      programs: [
+        { path: "RJ137267/Game.exe", label: "Game.exe", recommended: true },
+        { path: "RJ137267/startup.exe", label: "startup.exe", recommended: false },
+      ],
+      current: "RJ137267/Game.exe",
+      chosenByPlayer: false,
+    });
+    renderDrawer(gateway, { field: "start" });
+
+    const startsWith = await screen.findByLabelText("Starts with") as HTMLSelectElement;
+    expect([...startsWith.options].map((option) => option.textContent)).toEqual([
+      "Game.exe (recommended)",
+      "startup.exe",
+    ]);
+    expect(startsWith.value).toBe("");
+    await waitFor(() => expect(document.activeElement).toBe(startsWith));
+
+    fireEvent.change(startsWith, { target: { value: "launch_executable|path:RJ137267/startup.exe" } });
+    await waitFor(() => expect(gateway.saveReview).toHaveBeenCalledOnce());
+    expect(savedRequest(gateway).preferredAction).toEqual({
+      action: "launch_executable",
+      target: { kind: "relative_path", path: "RJ137267/startup.exe" },
+    });
+
+    fireEvent.change(startsWith, { target: { value: "" } });
+    await waitFor(() => expect(gateway.saveReview).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(gateway.saveReview).mock.calls[1]![0].preferredAction).toBeNull();
   });
 
   it("shows the work's own folder without the Windows path marker and opens it", async () => {
@@ -357,7 +404,7 @@ describe("LibraryManageDrawer", () => {
   it("runs a game in a Japanese locale on Windows, fetching the tool when turned on", async () => {
     const gateway = libraryGateway();
     const options = (japaneseLocale: boolean): LaunchOptions => (
-      { japaneseLocale, japaneseLocaleAvailable: true, missingRuntimes: [], videoPlayer: null, audioPlayer: null, windowScale: null, enlarger: null, refreshRate: null, pictureFilter: null, performanceOverlay: false, performanceOverlayAvailable: false, cursorHideDelay: null }
+      { japaneseLocale, japaneseLocaleAvailable: true, missingRuntimes: [], videoPlayer: null, audioPlayer: null, windowScale: null, enlarger: null, refreshRate: null, pictureFilter: null, pictureLooks: false, performanceOverlay: false, performanceOverlayAvailable: false, cursorHideDelay: null, hoverBar: true, hoverBarAvailable: false }
     );
     gateway.readLaunchOptions = vi.fn().mockResolvedValue(options(false));
     let finish: (value: LaunchOptions) => void = () => undefined;
@@ -368,7 +415,7 @@ describe("LibraryManageDrawer", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(toggle);
     expect(await screen.findByText("Downloading Locale Remulator…")).toBeTruthy();
-    expect(gateway.saveLaunchOptions).toHaveBeenCalledWith("installation-1", { japaneseLocale: true, videoPlayer: null, audioPlayer: null, windowScale: null, refreshRate: null, pictureFilter: null, performanceOverlay: false, cursorHideDelay: null });
+    expect(gateway.saveLaunchOptions).toHaveBeenCalledWith("installation-1", { japaneseLocale: true, videoPlayer: null, audioPlayer: null, windowScale: null, refreshRate: null, pictureFilter: null, performanceOverlay: false, cursorHideDelay: null, hoverBar: true });
     finish(options(true));
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
     expect(screen.queryByText(/Visual C\+\+ Redistributable/)).toBeNull();
@@ -381,7 +428,7 @@ describe("LibraryManageDrawer", () => {
     installation.overrides.preferredAction = null;
     const gateway = libraryGateway({ installation });
     const options = (videoPlayer: string | null): LaunchOptions => (
-      { japaneseLocale: false, japaneseLocaleAvailable: false, missingRuntimes: [], videoPlayer, audioPlayer: null, windowScale: null, enlarger: null, refreshRate: null, pictureFilter: null, performanceOverlay: false, performanceOverlayAvailable: false, cursorHideDelay: null }
+      { japaneseLocale: false, japaneseLocaleAvailable: false, missingRuntimes: [], videoPlayer, audioPlayer: null, windowScale: null, enlarger: null, refreshRate: null, pictureFilter: null, pictureLooks: false, performanceOverlay: false, performanceOverlayAvailable: false, cursorHideDelay: null, hoverBar: true, hoverBarAvailable: false }
     );
     gateway.readLaunchOptions = vi.fn().mockResolvedValue(options(null));
     gateway.saveLaunchOptions = vi.fn(async (_id: string, request: { videoPlayer: string | null }) => options(request.videoPlayer));
@@ -390,11 +437,11 @@ describe("LibraryManageDrawer", () => {
 
     expect(await screen.findByText("Built-in player")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Choose…" }));
-    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenCalledWith("installation-1", { japaneseLocale: false, videoPlayer: "/usr/bin/vlc", audioPlayer: null, windowScale: null, refreshRate: null, pictureFilter: null, performanceOverlay: false, cursorHideDelay: null }));
+    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenCalledWith("installation-1", { japaneseLocale: false, videoPlayer: "/usr/bin/vlc", audioPlayer: null, windowScale: null, refreshRate: null, pictureFilter: null, performanceOverlay: false, cursorHideDelay: null, hoverBar: true }));
     expect(await screen.findByText(/vlc/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
-    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenCalledWith("installation-1", { japaneseLocale: false, videoPlayer: null, audioPlayer: null, windowScale: null, refreshRate: null, pictureFilter: null, performanceOverlay: false, cursorHideDelay: null }));
+    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenCalledWith("installation-1", { japaneseLocale: false, videoPlayer: null, audioPlayer: null, windowScale: null, refreshRate: null, pictureFilter: null, performanceOverlay: false, cursorHideDelay: null, hoverBar: true }));
     expect(await screen.findByText("Built-in player")).toBeTruthy();
   });
 
@@ -410,9 +457,12 @@ describe("LibraryManageDrawer", () => {
       enlarger: null,
       refreshRate: null,
       pictureFilter: null,
+      pictureLooks: false,
       performanceOverlay: false,
       performanceOverlayAvailable: false,
       cursorHideDelay: null,
+      hoverBar: true,
+      hoverBarAvailable: false,
     } satisfies LaunchOptions);
     gateway.openWebsite = vi.fn().mockResolvedValue(undefined);
     renderDrawer(gateway);
@@ -426,7 +476,7 @@ describe("LibraryManageDrawer", () => {
   it("leaves the Japanese locale out where Wine runs every game in Japanese", async () => {
     const gateway = libraryGateway();
     gateway.readLaunchOptions = vi.fn().mockResolvedValue(
-      { japaneseLocale: false, japaneseLocaleAvailable: false, missingRuntimes: [], videoPlayer: null, audioPlayer: null, windowScale: null, enlarger: null, refreshRate: null, pictureFilter: null, performanceOverlay: false, performanceOverlayAvailable: false, cursorHideDelay: null } satisfies LaunchOptions,
+      { japaneseLocale: false, japaneseLocaleAvailable: false, missingRuntimes: [], videoPlayer: null, audioPlayer: null, windowScale: null, enlarger: null, refreshRate: null, pictureFilter: null, pictureLooks: false, performanceOverlay: false, performanceOverlayAvailable: false, cursorHideDelay: null, hoverBar: true, hoverBarAvailable: false } satisfies LaunchOptions,
     );
     renderDrawer(gateway);
 
@@ -435,43 +485,57 @@ describe("LibraryManageDrawer", () => {
     expect(screen.queryByRole("combobox", { name: "Resolution" })).toBeNull();
   });
 
-  it("offers a resolution, refresh rate and picture for an app in the Display tab where Linux has gamescope", async () => {
+  const displayOptions = (extras: Partial<LaunchOptions> = {}): LaunchOptions => ({
+    japaneseLocale: false, japaneseLocaleAvailable: false, missingRuntimes: [], videoPlayer: null, audioPlayer: null,
+    windowScale: null, enlarger: "gamescope", refreshRate: null, pictureFilter: null, pictureLooks: false,
+    performanceOverlay: false, performanceOverlayAvailable: true, cursorHideDelay: null, hoverBar: true,
+    hoverBarAvailable: false, ...extras,
+  });
+  const displayRequest = (extras: Partial<LaunchOptionsRequest> = {}): LaunchOptionsRequest => ({
+    japaneseLocale: false, videoPlayer: null, audioPlayer: null, windowScale: null, refreshRate: null,
+    pictureFilter: null, performanceOverlay: false, cursorHideDelay: null, hoverBar: true, ...extras,
+  });
+  /** A gateway whose saved options come back as the view, as the launcher's do. */
+  const displayGateway = (stored: Partial<LaunchOptions>) => {
     const gateway = libraryGateway();
-    const options = (
-      windowScale: LaunchOptions["windowScale"],
-      refreshRate: number | null,
-      pictureFilter: LaunchOptions["pictureFilter"],
-      extras: Partial<LaunchOptions> = {},
-    ): LaunchOptions => ({
-      japaneseLocale: false, japaneseLocaleAvailable: false, missingRuntimes: [], videoPlayer: null, audioPlayer: null,
-      windowScale, enlarger: "gamescope", refreshRate, pictureFilter,
-      performanceOverlay: false, performanceOverlayAvailable: true, cursorHideDelay: null, ...extras,
-    });
+    gateway.readLaunchOptions = vi.fn().mockResolvedValue(displayOptions(stored));
+    gateway.saveLaunchOptions = vi.fn(async (_id: string, request: LaunchOptionsRequest) => displayOptions({
+      ...stored,
+      windowScale: request.windowScale,
+      refreshRate: request.refreshRate,
+      pictureFilter: request.pictureFilter,
+      performanceOverlay: request.performanceOverlay,
+      cursorHideDelay: request.cursorHideDelay,
+      hoverBar: request.hoverBar,
+    }));
+    return gateway;
+  };
+  const pictureCards = () => within(screen.getByRole("radiogroup", { name: "Picture" })).getAllByRole("radio") as HTMLButtonElement[];
+  const pictureCard = (name: string) => within(screen.getByRole("radiogroup", { name: "Picture" })).getByRole("radio", { name }) as HTMLButtonElement;
+  const chosenPicture = () => pictureCards().filter((card) => card.getAttribute("aria-checked") === "true").map((card) => card.textContent);
+  /** The drawer takes focus a frame after it opens, which would take it from a card focused sooner. */
+  const drawerHasFocus = () => waitFor(() => expect(document.activeElement).toBe(screen.getByRole("dialog")));
+
+  it("offers a resolution, refresh rate and picture for an app in the Display tab where Linux has gamescope", async () => {
+    const gateway = displayGateway({});
     const saved = (
       windowScale: LaunchOptions["windowScale"],
       refreshRate: number | null,
       pictureFilter: LaunchOptions["pictureFilter"],
       extras: Partial<LaunchOptionsRequest> = {},
-    ) => ({
-      japaneseLocale: false, videoPlayer: null, audioPlayer: null, windowScale, refreshRate, pictureFilter,
-      performanceOverlay: false, cursorHideDelay: null, ...extras,
-    });
-    gateway.readLaunchOptions = vi.fn().mockResolvedValue(options(null, null, null));
-    gateway.saveLaunchOptions = vi.fn(async (_id: string, request: LaunchOptionsRequest) => (
-      options(request.windowScale, request.refreshRate, request.pictureFilter, {
-        performanceOverlay: request.performanceOverlay,
-        cursorHideDelay: request.cursorHideDelay,
-      })
-    ));
+    ) => displayRequest({ windowScale, refreshRate, pictureFilter, ...extras });
     renderDrawer(gateway, { tab: "display" });
 
     expect(await screen.findByText(/Experimental/)).toBeTruthy();
     const choice = screen.getByRole("combobox", { name: "Resolution" }) as HTMLSelectElement;
     const rate = screen.getByRole("combobox", { name: "Refresh rate" }) as HTMLSelectElement;
-    const picture = screen.getByRole("combobox", { name: "Picture" }) as HTMLSelectElement;
     expect(choice.value).toBe("");
     expect(rate.disabled).toBe(true);
-    expect(picture.disabled).toBe(true);
+    expect(pictureCards().map((card) => card.textContent)).toEqual([
+      "Sharp", "Sharp, even pixels (slower)", "Smooth", "Enhanced (FSR)", "Enhanced (NIS)",
+    ]);
+    expect(pictureCards().every((card) => card.disabled)).toBe(true);
+    expect(chosenPicture()).toEqual(["Sharp"]);
     expect(screen.getByRole("option", { name: "Original" })).toBeTruthy();
     expect(screen.getByRole("option", { name: "1920 × 1440" })).toBeTruthy();
     expect(screen.getByRole("option", { name: "Full screen (stretched)" })).toBeTruthy();
@@ -484,48 +548,209 @@ describe("LibraryManageDrawer", () => {
     await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenCalledWith("installation-1", saved("1920x1440", 60, null)));
     await waitFor(() => expect(rate.value).toBe("60"));
 
-    expect(picture.value).toBe("");
+    expect(pictureCards().every((card) => !card.disabled)).toBe(true);
     expect(screen.queryByRole("combobox", { name: "Sharpness" })).toBeNull();
-    fireEvent.change(picture, { target: { value: "even" } });
+    fireEvent.click(pictureCard("Sharp, even pixels (slower)"));
     await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenCalledWith("installation-1", saved("1920x1440", 60, "even")));
-    await waitFor(() => expect(picture.value).toBe("even"));
+    await waitFor(() => expect(chosenPicture()).toEqual(["Sharp, even pixels (slower)"]));
     expect(screen.queryByRole("combobox", { name: "Sharpness" })).toBeNull();
-    fireEvent.change(picture, { target: { value: "smooth" } });
+    await waitFor(() => expect(choice.disabled).toBe(false));
+    fireEvent.click(pictureCard("Smooth"));
     await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenCalledWith("installation-1", saved("1920x1440", 60, "smooth")));
-    await waitFor(() => expect(picture.value).toBe("smooth"));
-    fireEvent.change(picture, { target: { value: "fsr" } });
+    await waitFor(() => expect(chosenPicture()).toEqual(["Smooth"]));
+    await waitFor(() => expect(choice.disabled).toBe(false));
+    fireEvent.click(pictureCard("Enhanced (FSR)"));
     await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenCalledWith("installation-1", saved("1920x1440", 60, "fsr-medium")));
     const sharpness = await screen.findByRole("combobox", { name: "Sharpness" }) as HTMLSelectElement;
     await waitFor(() => expect(sharpness.disabled).toBe(false));
     expect(sharpness.value).toBe("medium");
+    expect(screen.queryByRole("combobox", { name: "Strength" })).toBeNull();
     fireEvent.change(sharpness, { target: { value: "strong" } });
     await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenCalledWith("installation-1", saved("1920x1440", 60, "fsr-strong")));
 
     const cursor = screen.getByRole("combobox", { name: "Hide the cursor" }) as HTMLSelectElement;
     expect(cursor.value).toBe("");
+    await waitFor(() => expect(cursor.disabled).toBe(false));
     fireEvent.change(cursor, { target: { value: "3000" } });
     await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenCalledWith("installation-1", saved("1920x1440", 60, "fsr-strong", { cursorHideDelay: 3000 })));
     await waitFor(() => expect(cursor.value).toBe("3000"));
     const overlay = screen.getByRole("switch", { name: /Show frame rate and load over the game/ });
+    await waitFor(() => expect((overlay as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(overlay);
     await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenCalledWith("installation-1", saved("1920x1440", 60, "fsr-strong", { cursorHideDelay: 3000, performanceOverlay: true })));
 
     // Whole steps always keep hard pixels; the saved choice waits for another resolution.
     await waitFor(() => expect(choice.disabled).toBe(false));
     fireEvent.change(choice, { target: { value: "integer" } });
-    await waitFor(() => expect(picture.disabled).toBe(true));
-    expect(picture.value).toBe("");
+    await waitFor(() => expect(pictureCards().every((card) => card.disabled)).toBe(true));
+    expect(chosenPicture()).toEqual(["Sharp"]);
     expect(screen.queryByRole("combobox", { name: "Sharpness" })).toBeNull();
+    expect(gateway.saveLaunchOptions).toHaveBeenLastCalledWith("installation-1", saved("integer", 60, "fsr-strong", { cursorHideDelay: 3000, performanceOverlay: true }));
+  });
+
+  it("offers the hover bar where the launcher's own gamescope brings it, and lets the bar draw the frame rate", async () => {
+    const gateway = displayGateway({ windowScale: "fit", hoverBarAvailable: true, performanceOverlayAvailable: false });
+    renderDrawer(gateway, { tab: "display" });
+
+    const bar = await screen.findByRole("switch", { name: /Show the hover bar/ }) as HTMLButtonElement;
+    expect(bar.getAttribute("aria-checked")).toBe("true");
+    expect(within(bar).getByText(/Super\+K/)).toBeTruthy();
+    const rate = screen.getByRole("switch", { name: /Always show the frame rate/ }) as HTMLButtonElement;
+    expect(rate.disabled).toBe(false);
+    expect(screen.queryByRole("switch", { name: /Show frame rate and load over the game/ })).toBeNull();
+    fireEvent.click(rate);
+    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenLastCalledWith("installation-1", displayRequest({
+      windowScale: "fit", performanceOverlay: true,
+    })));
+    await waitFor(() => expect(bar.disabled).toBe(false));
+    fireEvent.click(bar);
+    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenLastCalledWith("installation-1", displayRequest({
+      windowScale: "fit", performanceOverlay: true, hoverBar: false,
+    })));
+    // Without the bar the frame rate is MangoHud's again, which this computer lacks.
+    const overlay = await screen.findByRole("switch", { name: /Show frame rate and load over the game/ }) as HTMLButtonElement;
+    expect(overlay.disabled).toBe(true);
+    expect(within(overlay).getByText(/Needs MangoHud/)).toBeTruthy();
+    expect(bar.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("leaves the hover bar out where it cannot show, and keeps it off while the game is not enlarged", async () => {
+    const first = renderDrawer(displayGateway({ windowScale: "fit" }), { tab: "display" });
+    await screen.findByRole("switch", { name: /Show frame rate and load over the game/ });
+    expect(screen.queryByRole("switch", { name: /Show the hover bar/ })).toBeNull();
+    first.unmount();
+
+    renderDrawer(displayGateway({ hoverBarAvailable: true }), { tab: "display" });
+    const bar = await screen.findByRole("switch", { name: /Show the hover bar/ }) as HTMLButtonElement;
+    expect(bar.disabled).toBe(true);
+    expect(bar.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("offers nine picture cards with previews where the launcher's own gamescope draws the looks", async () => {
+    const gateway = displayGateway({ windowScale: "fit", pictureLooks: true });
+    renderDrawer(gateway, { tab: "display" });
+
+    await screen.findByRole("radiogroup", { name: "Picture" });
+    expect(pictureCards().map((card) => card.textContent)).toEqual([
+      "Sharp", "Sharp, even pixels (slower)", "Smooth", "Enhanced (FSR)", "Enhanced (NIS)",
+      "Old TV screen", "Scanlines", "Rounded pixel art", "Drawn art, clearer lines",
+    ]);
+    const previews = pictureCards().map((card) => card.querySelector("img")?.getAttribute("src"));
+    expect(new Set(previews).size).toBe(9);
+    expect(previews.every((source) => source?.endsWith(".webp"))).toBe(true);
+    expect(chosenPicture()).toEqual(["Sharp"]);
+    expect(pictureCards().map((card) => card.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1, -1]);
+    expect(screen.getByText(/Rounded pixel art turns the stair steps/)).toBeTruthy();
+
+    fireEvent.click(pictureCard("Old TV screen"));
+    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenLastCalledWith("installation-1", displayRequest({ windowScale: "fit", pictureFilter: "tv-medium" })));
+    const strength = await screen.findByRole("combobox", { name: "Strength" }) as HTMLSelectElement;
+    expect(screen.queryByRole("combobox", { name: "Sharpness" })).toBeNull();
+    expect(chosenPicture()).toEqual(["Old TV screen"]);
+    await waitFor(() => expect(strength.disabled).toBe(false));
+    fireEvent.change(strength, { target: { value: "strong" } });
+    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenLastCalledWith("installation-1", displayRequest({ windowScale: "fit", pictureFilter: "tv-strong" })));
+    await waitFor(() => expect(strength.disabled).toBe(false));
+
+    // A card with a strength keeps the one already chosen.
+    fireEvent.click(pictureCard("Scanlines"));
+    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenLastCalledWith("installation-1", displayRequest({ windowScale: "fit", pictureFilter: "scanlines-strong" })));
+    await waitFor(() => expect(chosenPicture()).toEqual(["Scanlines"]));
+    await waitFor(() => expect(strength.disabled).toBe(false));
+
+    fireEvent.click(pictureCard("Rounded pixel art"));
+    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenLastCalledWith("installation-1", displayRequest({ windowScale: "fit", pictureFilter: "rounded" })));
+    await waitFor(() => expect(screen.queryByRole("combobox", { name: "Strength" })).toBeNull());
+    expect(chosenPicture()).toEqual(["Rounded pixel art"]);
+
+    await waitFor(() => expect(screen.getByRole("radiogroup", { name: "Picture" }).getAttribute("aria-busy")).toBe("false"));
+    fireEvent.click(pictureCard("Drawn art, clearer lines"));
+    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenLastCalledWith("installation-1", displayRequest({ windowScale: "fit", pictureFilter: "lines-medium" })));
+    expect(await screen.findByRole("combobox", { name: "Strength" })).toBeTruthy();
+  });
+
+  it("moves through the picture cards with the arrow keys, choosing as it goes", async () => {
+    const gateway = displayGateway({ windowScale: "fit", pictureLooks: true, pictureFilter: "nis-soft" });
+    renderDrawer(gateway, { tab: "display" });
+
+    await screen.findByRole("radiogroup", { name: "Picture" });
+    const idle = () => waitFor(() => expect(screen.getByRole("radiogroup", { name: "Picture" }).getAttribute("aria-busy")).toBe("false"));
+    expect(chosenPicture()).toEqual(["Enhanced (NIS)"]);
+    expect(pictureCard("Enhanced (NIS)").tabIndex).toBe(0);
+    await drawerHasFocus();
+    pictureCard("Enhanced (NIS)").focus();
+
+    fireEvent.keyDown(pictureCard("Enhanced (NIS)"), { key: "ArrowRight" });
+    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenLastCalledWith("installation-1", displayRequest({ windowScale: "fit", pictureFilter: "tv-soft" })));
+    expect(document.activeElement).toBe(pictureCard("Old TV screen"));
+    await idle();
+    expect(pictureCard("Old TV screen").tabIndex).toBe(0);
+    expect(pictureCard("Enhanced (NIS)").tabIndex).toBe(-1);
+
+    fireEvent.keyDown(pictureCard("Old TV screen"), { key: "ArrowUp" });
+    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenLastCalledWith("installation-1", displayRequest({ windowScale: "fit", pictureFilter: "nis-soft" })));
+    await idle();
+    fireEvent.keyDown(pictureCard("Enhanced (NIS)"), { key: "End" });
+    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenLastCalledWith("installation-1", displayRequest({ windowScale: "fit", pictureFilter: "lines-soft" })));
+    expect(document.activeElement).toBe(pictureCard("Drawn art, clearer lines"));
+    await idle();
+    fireEvent.keyDown(pictureCard("Drawn art, clearer lines"), { key: "ArrowDown" });
+    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenLastCalledWith("installation-1", displayRequest({ windowScale: "fit", pictureFilter: null })));
+    expect(document.activeElement).toBe(pictureCard("Sharp"));
+    await idle();
+    fireEvent.keyDown(pictureCard("Sharp"), { key: "Home" });
+    fireEvent.keyDown(pictureCard("Sharp"), { key: "a" });
+    expect(gateway.saveLaunchOptions).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps Sharp and the looks that draw over hard pixels for whole steps", async () => {
+    const gateway = displayGateway({ windowScale: "integer", pictureLooks: true, pictureFilter: "lines-strong" });
+    renderDrawer(gateway, { tab: "display" });
+
+    await screen.findByRole("radiogroup", { name: "Picture" });
+    expect(pictureCards().filter((card) => !card.disabled).map((card) => card.textContent)).toEqual([
+      "Sharp", "Old TV screen", "Scanlines", "Rounded pixel art",
+    ]);
+    // The stored choice cannot be shown at whole steps and waits for another resolution.
+    expect(chosenPicture()).toEqual(["Sharp"]);
+    expect(screen.queryByRole("combobox", { name: "Strength" })).toBeNull();
+
+    await drawerHasFocus();
+    fireEvent.keyDown(pictureCard("Sharp"), { key: "ArrowRight" });
+    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenLastCalledWith("installation-1", displayRequest({ windowScale: "integer", pictureFilter: "tv-strong" })));
+    expect(document.activeElement).toBe(pictureCard("Old TV screen"));
+    expect(await screen.findByRole("combobox", { name: "Strength" })).toBeTruthy();
+  });
+
+  it("shows a look chosen elsewhere as the filter it starts with where no look can be drawn, and keeps it", async () => {
+    const gateway = displayGateway({ windowScale: "fit", pictureFilter: "tv-soft" });
+    const { unmount } = renderDrawer(gateway, { tab: "display" });
+
+    const choice = await screen.findByRole("combobox", { name: "Resolution" }) as HTMLSelectElement;
+    expect(pictureCards()).toHaveLength(5);
+    expect(chosenPicture()).toEqual(["Sharp"]);
+    expect(screen.queryByRole("combobox", { name: "Strength" })).toBeNull();
+    expect(screen.queryByText(/Rounded pixel art turns the stair steps/)).toBeNull();
+    fireEvent.change(choice, { target: { value: "1280x960" } });
+    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenLastCalledWith("installation-1", displayRequest({ windowScale: "1280x960", pictureFilter: "tv-soft" })));
+    await waitFor(() => expect(choice.disabled).toBe(false));
+    expect(chosenPicture()).toEqual(["Sharp"]);
+    fireEvent.click(pictureCard("Smooth"));
+    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenLastCalledWith("installation-1", displayRequest({ windowScale: "1280x960", pictureFilter: "smooth" })));
+    unmount();
+
+    renderDrawer(displayGateway({ windowScale: "fit", pictureFilter: "lines-medium" }), { tab: "display" });
+    await screen.findByRole("radiogroup", { name: "Picture" });
+    expect(chosenPicture()).toEqual(["Smooth"]);
+    expect(screen.queryByRole("combobox", { name: "Strength" })).toBeNull();
   });
 
   it("offers Magpie's choices in the Display tab on Windows", async () => {
     const gateway = libraryGateway();
-    const options = (extras: Partial<LaunchOptions> = {}): LaunchOptions => ({
-      japaneseLocale: false, japaneseLocaleAvailable: true, missingRuntimes: [], videoPlayer: null, audioPlayer: null,
-      windowScale: null, enlarger: "magpie", refreshRate: null, pictureFilter: null,
-      performanceOverlay: false, performanceOverlayAvailable: false, cursorHideDelay: null, ...extras,
+    const options = (extras: Partial<LaunchOptions> = {}): LaunchOptions => displayOptions({
+      japaneseLocaleAvailable: true, enlarger: "magpie", performanceOverlayAvailable: false, ...extras,
     });
-    gateway.readLaunchOptions = vi.fn().mockResolvedValue(options());
+    gateway.readLaunchOptions = vi.fn().mockResolvedValue(options({ pictureFilter: "scanlines-medium" }));
     gateway.saveLaunchOptions = vi.fn(async (_id: string, request: LaunchOptionsRequest) => options({
       windowScale: request.windowScale,
       pictureFilter: request.pictureFilter,
@@ -544,24 +769,25 @@ describe("LibraryManageDrawer", () => {
     expect(screen.queryByRole("switch", { name: /Show frame rate and load over the game/ })).toBeNull();
     expect(screen.getByRole("option", { name: "Never" })).toBeTruthy();
     expect(screen.queryByRole("option", { name: "After 10 seconds without moving" })).toBeNull();
+    // Magpie draws none of the looks: a work that has one chosen on Linux keeps it.
+    expect(pictureCards()).toHaveLength(5);
 
     fireEvent.change(choice, { target: { value: "fit" } });
-    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenCalledWith("installation-1", {
-      japaneseLocale: false, videoPlayer: null, audioPlayer: null, windowScale: "fit", refreshRate: null,
-      pictureFilter: null, performanceOverlay: false, cursorHideDelay: null,
-    }));
+    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenCalledWith("installation-1", displayRequest({
+      windowScale: "fit", pictureFilter: "scanlines-medium",
+    })));
     await waitFor(() => expect(choice.value).toBe("fit"));
-    const picture = screen.getByRole("combobox", { name: "Picture" }) as HTMLSelectElement;
-    await waitFor(() => expect(picture.disabled).toBe(false));
-    fireEvent.change(picture, { target: { value: "smooth" } });
-    await waitFor(() => expect(picture.value).toBe("smooth"));
+    expect(chosenPicture()).toEqual(["Sharp"]);
+    await waitFor(() => expect(pictureCard("Smooth").disabled).toBe(false));
+    await waitFor(() => expect(choice.disabled).toBe(false));
+    fireEvent.click(pictureCard("Smooth"));
+    await waitFor(() => expect(chosenPicture()).toEqual(["Smooth"]));
     const cursor = screen.getByRole("combobox", { name: "Hide the cursor" }) as HTMLSelectElement;
     await waitFor(() => expect(cursor.disabled).toBe(false));
     fireEvent.change(cursor, { target: { value: "1000" } });
-    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenLastCalledWith("installation-1", {
-      japaneseLocale: false, videoPlayer: null, audioPlayer: null, windowScale: "fit", refreshRate: null,
-      pictureFilter: "smooth", performanceOverlay: false, cursorHideDelay: 1000,
-    }));
+    await waitFor(() => expect(gateway.saveLaunchOptions).toHaveBeenLastCalledWith("installation-1", displayRequest({
+      windowScale: "fit", pictureFilter: "smooth", cursorHideDelay: 1000,
+    })));
   });
 
   it("keeps the Display tab away from works that are not apps", async () => {
@@ -582,6 +808,38 @@ describe("LibraryManageDrawer", () => {
 
     expect(await screen.findByText("3 files are missing or changed.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Repair" })).toBeTruthy();
+  });
+
+  it("reads the fix again after a Repair and a Relocate, for the card under the drawer", async () => {
+    const fixed = { installationId: "installation-1", offer: null, unfinished: false, checked: true, working: null };
+    const views = [
+      { ...fixed, applied: { day: "2026-08-01", letter: "A" } },
+      { ...fixed, applied: null, offer: { day: "2026-08-01", letter: "A" } },
+    ];
+    const gateway = {
+      ...libraryGateway({ health: healthReport({ state: "repairable", repairable: true, missingFiles: 1 }) }),
+      readGameFix: vi.fn(async () => views.shift() ?? { ...fixed, applied: null }),
+      applyGameFix: vi.fn(),
+      undoGameFix: vi.fn(),
+      subscribeGameFixProgress: vi.fn().mockResolvedValue(() => undefined),
+      repairInstallation: vi.fn().mockResolvedValue(healthReport({ state: "moved" })),
+      selectInstallationLocation: vi.fn().mockResolvedValue({ accessHandle: "moved" }),
+    };
+    function Card() {
+      return <GameFixNotice fix={useGameFix(gateway, "installation-1")} />;
+    }
+    renderDrawer(gateway, { tab: "files", beside: <Card /> });
+
+    await waitFor(() => expect(gateway.readGameFix).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText("Fix available")).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Repair" }));
+    expect(await screen.findByText("Fix available")).toBeTruthy();
+    expect(gateway.readGameFix).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Locate folder…" }));
+    await waitFor(() => expect(gateway.locateInstallation).toHaveBeenCalledWith("installation-1", "moved"));
+    await waitFor(() => expect(gateway.readGameFix).toHaveBeenCalledTimes(3));
+    expect(screen.queryByText("Fix available")).toBeNull();
   });
 
   it("gives Japanese file names back when an older install read them wrongly", async () => {
@@ -617,6 +875,7 @@ describe("LibraryManageDrawer", () => {
     installation.detection.packageInspection = packageInspection();
     const installs = scanInstalls([{
       installationId: "installation-1",
+      rootId: null,
       key: "",
       name: "RJ137267.zip",
       workCode: "RJ137267",
@@ -647,6 +906,7 @@ describe("LibraryManageDrawer", () => {
     const conflict = { folderName: "RJ137267", keepBothName: "RJ137267 (2)", replaceable: true };
     const failed: ScanInstall = {
       installationId: "installation-1",
+      rootId: null,
       key: "",
       name: "RJ137267.zip",
       workCode: "RJ137267",
@@ -706,14 +966,47 @@ const works: Record<string, CatalogWork> = {
   RJ01000004: work("RJ01000004", "Her Secret"),
 };
 
+function readyTranslation(): TranslationGateway {
+  return {
+    readSettings: vi.fn().mockResolvedValue({ translator: null, keySaved: false, prepareOnlyWhenIdle: false }),
+    readGame: vi.fn().mockResolvedValue({
+      installationId: "installation-1",
+      engine: "wolf_rpg",
+      engineLabel: "WOLF RPG Editor",
+      supported: true,
+      on: true,
+      shown: true,
+      translatorReady: true,
+      preparation: {
+        state: "ready",
+        pausing: false,
+        groups: [{ group: "dialogue", done: 875, total: 875 }],
+        done: 875,
+        total: 875,
+        secondsLeft: null,
+        preparedAt: "2026-10-29T12:00:00Z",
+        preparedWith: "qwen3:4b-instruct",
+        missing: 0,
+        problem: null,
+        error: null,
+      },
+      pack: null,
+    }),
+    subscribe: vi.fn(() => () => undefined),
+  } as unknown as TranslationGateway;
+}
+
 function renderDrawer(
   gateway: LibraryGateway,
   options: {
     tab?: ManageTab;
+    field?: "start";
     onClose?: () => void;
     installs?: ScanInstallGateway;
     translationGateway?: TranslationGateway;
     readWork?: (code: string) => Promise<unknown>;
+    /** Drawn beside the drawer, as the Library's featured card is under it. */
+    beside?: ReactNode;
   } = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
@@ -723,6 +1016,7 @@ function renderDrawer(
         <LibraryManageDrawer
           installationId="installation-1"
           initialTab={options.tab}
+          initialField={options.field}
           gateway={gateway}
           catalogGateway={{
             readWorks: vi.fn(async (codes: string[]) => codes.flatMap((code) => works[code] ? [works[code]] : [])),
@@ -732,6 +1026,7 @@ function renderDrawer(
           translationGateway={options.translationGateway}
           onClose={options.onClose ?? (() => undefined)}
         />
+        {options.beside}
       </PresentationProvider>
     </QueryClientProvider>,
   );

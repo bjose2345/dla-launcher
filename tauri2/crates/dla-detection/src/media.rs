@@ -57,11 +57,7 @@ pub fn classify_media(
         .map(|item| item.item.clone())
         .collect::<Vec<_>>();
     let launch_candidates = generate_candidates(&classified);
-    let suggested_status = if launch_candidates.len() == 1 {
-        InstallationStatus::Ready
-    } else {
-        InstallationStatus::NeedsReview
-    };
+    let suggested_status = suggested_status(&launch_candidates);
     let detection = InstallationDetection {
         source_scan_session_id: request.source_scan_session_id,
         catalog_identity: request.catalog_identity,
@@ -72,6 +68,14 @@ pub fn classify_media(
     };
     detection.validate()?;
     Ok(detection)
+}
+
+pub fn suggested_status(launch_candidates: &[LaunchCandidate]) -> InstallationStatus {
+    if launch_candidates.len() == 1 {
+        InstallationStatus::Ready
+    } else {
+        InstallationStatus::NeedsReview
+    }
 }
 
 #[derive(Clone, Debug)]

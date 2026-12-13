@@ -1,7 +1,7 @@
 //! The settings file the launcher writes for Magpie: one profile and one
 //! scaling mode for each game being shown.
 
-use dla_domain::launch::{PictureFilter, Sharpness, WindowScale};
+use dla_domain::launch::{PictureFilter, Strength, WindowScale};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +101,18 @@ fn effects(window: &GameWindow, shown: Shown) -> Vec<Value> {
         (WindowScale::Integer, _) | (_, None) => vec![scaled("Nearest")],
         (_, Some(PictureFilter::EvenPixels)) => vec![scaled(r"Pixel Art\SharpBilinear")],
         (_, Some(PictureFilter::Smooth)) => vec![scaled("Bilinear")],
+        // The looks are drawn by the Linux packages' gamescope alone (ADR
+        // 0086). A work that has one chosen there is shown here with the
+        // filter the look is paired with.
+        (
+            _,
+            Some(
+                PictureFilter::OldTv(_)
+                | PictureFilter::Scanlines(_)
+                | PictureFilter::RoundedPixels,
+            ),
+        ) => vec![scaled("Nearest")],
+        (_, Some(PictureFilter::ClearLines(_))) => vec![scaled("Bilinear")],
         (_, Some(PictureFilter::Fsr(sharpness))) => vec![
             scaled(r"FSR\FSR_EASU"),
             json!({
@@ -118,19 +130,19 @@ fn effects(window: &GameWindow, shown: Shown) -> Vec<Value> {
 
 /// Both effects take 0, the least, to 1, the most; Medium is each one's own
 /// default.
-fn fsr_sharpness(sharpness: Sharpness) -> f64 {
+fn fsr_sharpness(sharpness: Strength) -> f64 {
     match sharpness {
-        Sharpness::Soft => 0.6,
-        Sharpness::Medium => 0.87,
-        Sharpness::Strong => 1.0,
+        Strength::Soft => 0.6,
+        Strength::Medium => 0.87,
+        Strength::Strong => 1.0,
     }
 }
 
-fn nis_sharpness(sharpness: Sharpness) -> f64 {
+fn nis_sharpness(sharpness: Strength) -> f64 {
     match sharpness {
-        Sharpness::Soft => 0.25,
-        Sharpness::Medium => 0.5,
-        Sharpness::Strong => 0.75,
+        Strength::Soft => 0.25,
+        Strength::Medium => 0.5,
+        Strength::Strong => 0.75,
     }
 }
 
@@ -309,7 +321,7 @@ mod tests {
         assert_eq!(smooth[0]["name"], "Bilinear");
         assert_eq!(smooth[0]["scalingType"], SCALE_TO_FIT);
 
-        let fsr = effects_of(WindowScale::Stretch, PictureFilter::Fsr(Sharpness::Strong));
+        let fsr = effects_of(WindowScale::Stretch, PictureFilter::Fsr(Strength::Strong));
         assert_eq!(fsr[0]["name"], r"FSR\FSR_EASU");
         assert_eq!(fsr[0]["scalingType"], SCALE_TO_FILL);
         assert_eq!(
@@ -317,10 +329,42 @@ mod tests {
             json!({ "name": r"FSR\FSR_RCAS", "parameters": { "sharpness": 1.0 } })
         );
 
-        let nis = effects_of(WindowScale::Fit, PictureFilter::Nis(Sharpness::Soft));
+        let nis = effects_of(WindowScale::Fit, PictureFilter::Nis(Strength::Soft));
         assert_eq!(nis.as_array().map(Vec::len), Some(1));
         assert_eq!(nis[0]["name"], r"NIS\NIS");
         assert_eq!(nis[0]["parameters"]["sharpness"], 0.25);
+    }
+
+    #[test]
+    fn shows_a_look_chosen_on_linux_with_the_filter_it_is_paired_with() {
+        let effects_of = |picture_filter| {
+            written(&[(
+                wolf_game(),
+                Shown {
+                    picture_filter: Some(picture_filter),
+                    ..shown(WindowScale::Fit)
+                },
+            )])["scalingModes"][0]["effects"]
+                .clone()
+        };
+        for look in [
+            PictureFilter::OldTv(Strength::Strong),
+            PictureFilter::Scanlines(Strength::Soft),
+            PictureFilter::RoundedPixels,
+        ] {
+            assert_eq!(
+                effects_of(look),
+                effects_of_sharp(),
+                "{look} falls back to hard pixels"
+            );
+        }
+        let lines = effects_of(PictureFilter::ClearLines(Strength::Medium));
+        assert_eq!(lines, effects_of(PictureFilter::Smooth));
+        assert_eq!(lines[0]["name"], "Bilinear");
+    }
+
+    fn effects_of_sharp() -> Value {
+        written(&[(wolf_game(), shown(WindowScale::Fit))])["scalingModes"][0]["effects"].clone()
     }
 
     #[test]

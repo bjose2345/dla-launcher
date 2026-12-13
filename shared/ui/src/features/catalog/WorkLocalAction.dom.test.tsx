@@ -74,6 +74,13 @@ describe("a work's launch block outside the Library", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("Could not start this work: wine is not installed");
     expect(screen.queryByRole("button", { name: /^Open in Library/ })).toBeNull();
   });
+
+  it("says to wait, in the player's words, when Play is refused while a fix changes the game", async () => {
+    renderBlock({ totals: null, launches: [], launchInstallation: vi.fn().mockRejectedValue("held_by_fix") });
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Play/ }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Wait for the fix to finish.");
+  });
 });
 
 const PREFERENCES_KEY = "dla-launcher:presentation:v1";
@@ -89,10 +96,12 @@ function renderBlock({
   totals,
   launches,
   onOpenLibrary,
+  launchInstallation = vi.fn(),
 }: {
   totals: LibraryLaunchTotals | null;
   launches: LaunchActivity[];
   onOpenLibrary?: (installationId: string) => void;
+  launchInstallation?: LibraryGateway["launchInstallation"];
 }) {
   const gateway = {
     listInstallationsForWork: vi.fn().mockResolvedValue([installation()]),
@@ -106,7 +115,7 @@ function renderBlock({
       launchTotals: totals ? [totals] : [],
     }),
     listInstallationLaunchHistory: vi.fn().mockResolvedValue(launches),
-    launchInstallation: vi.fn(),
+    launchInstallation,
     stopLaunch: vi.fn(),
   } as unknown as LibraryGateway;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

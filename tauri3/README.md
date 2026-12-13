@@ -68,7 +68,7 @@ bash tauri3/cef-build/install-cef.sh cef_binary_154.0.34+g14c5a08+chromium-154.0
 cd tauri3
 DLA_WEBVIEW=chromium pnpm --dir ../tauri2/ui exec vite build --mode production --outDir ../../tauri3/ui-dist --emptyOutDir
 cargo build --features tauri/custom-protocol
-./target/debug/dla-launcher-chromium
+./target/debug/dla-launcher
 ```
 
 The first step vendors the patched CEF runtime (above); without it cargo
@@ -89,24 +89,48 @@ cargo tauri build --ci --bundles deb
 ```
 
 The Tauri 3 CLI (3.0.0-alpha.5, its bundler `tauri-bundler` 3.0.0-alpha.4)
-builds the deb. The script installs it from source with the bundler patched
+builds the deb. The script installs it from source with two bundler patches
 (`patches/`): the released bundler copies `libEGL.so` and `libGLESv2.so`,
-which CEF 154 no longer ships on Linux, and stops when they are missing. The
-prebuilt `@tauri-apps/cli@3.0.0-alpha.5` from npm fails the same way.
+which CEF 154 no longer ships on Linux, and stops when they are missing; and
+it installs the deb into a folder named after the product, whose space stops
+Chromium's setuid sandbox (below). The prebuilt `@tauri-apps/cli@3.0.0-alpha.5`
+from npm fails the same way.
 
 - It copies the CEF distribution next to the executable and strips every
   shared library: `libcef.so` is 535 MB with symbols and 272 MB without.
   Only Chromium's `en-US` language packs ship. SwiftShader and ANGLE (software
   GL for machines without a usable GPU driver), the Vulkan loader and
   `chrome-sandbox` (installed setuid root in the deb) ship too.
-- In the deb the executable moves to `/usr/share/DLA Launcher/` with the
-  CEF files, and `/usr/bin/dla-launcher-chromium` is a symlink to it. The
-  sidecars (`dla-cloudflared`, `dla-7zip`) stay in `/usr/bin`, so the launcher
+- The program is `dla-launcher`, as in every build (it was
+  `dla-launcher-chromium` up to 0.1.0-alpha.7). In the deb it moves to
+  `/usr/share/dla-launcher/` with the CEF files, and `/usr/bin/dla-launcher` is
+  a symlink to it. The released bundler names that folder after the product,
+  but where user namespaces are restricted (Ubuntu 24.04 and newer) Chromium
+  starts the setuid `chrome-sandbox` through a command it splits on spaces,
+  and the launcher stops at start; so the patch names it after the executable.
+  The licence files stay in `/usr/lib/DLA Launcher/licenses`, from where
+  nothing runs; About shows the same texts. An update from 0.1.0-alpha.7
+  removes the old program and folder, and the first start of the new version
+  deletes the link handler entry the old program wrote in
+  `~/.local/share/applications`. `bundle.category` `Game` fills the desktop
+  entry's `Categories`. The
+  sidecars (`dla-cloudflared`, `dla-7zip`, `dla-gamescope`,
+  `dla-gamescopereaper`, `dla-gamebar`) stay in `/usr/bin`, so the launcher
   falls back to looking them up on `PATH` when they are not beside it.
+- The sidecars are not committed. Before a package build, run
+  `tauri2/scripts/fetch-cloudflared.sh`, `fetch-7zip.sh` and
+  `build-gamescope.sh`; the last builds the launcher's gamescope in a capped
+  Ubuntu 24.04 container in a few minutes and needs Docker.
+  `build-gamebar.sh` builds the hover bar with the cargo on `PATH`; it links
+  only libc, libm and libgcc_s and adds no package dependency.
+  The effect files of the Picture looks are no sidecar: they are compiled
+  into the launcher from `tauri2/crates/dla-launch/effects/`.
 - The bundler computes no library dependencies for a CEF app, so the deb's
   `Depends` are declared in `src-tauri/tauri.conf.json`: Chromium's host
   libraries (from `ldd libcef.so`, the same set Chromium's own deb declares)
-  and GTK 4.
+  and GTK 4. The bundled gamescope adds what it loads or starts and does not
+  carry itself (from `ldd dla-gamescope`, plus `xwayland`, `xkb-data` and
+  `libegl1`). The system's `gamescope` is no longer recommended.
 - The CLI appends `libgtk-3-0` to the depends of every Linux deb; harmless here.
 - An AppImage builds too (`--bundles appimage`, through quick-sharun as pinned
   by the bundler) but is not part of the release. Without a terminal set

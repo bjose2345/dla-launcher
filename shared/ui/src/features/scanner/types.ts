@@ -67,6 +67,15 @@ export interface ScanRootPreference {
 }
 
 export const scannerRootPreferenceKey = ["scanner", "root-preference"] as const;
+export const scannerLatestKey = ["scanner", "latest"] as const;
+
+export function scanFindingsKey(sessionId: string | undefined) {
+  return ["scanner", "findings", sessionId] as const;
+}
+
+export function scanIsActive(status: ScanStatus | undefined): boolean {
+  return status === "queued" || status === "running";
+}
 
 export interface ScannerRootPreferenceGateway {
   readRootPreference(): Promise<ScanRootPreference>;
@@ -168,6 +177,8 @@ export type ScanInstallStatus =
 /** An archive the scanner found, installing so it can join the Library. */
 export interface ScanInstall {
   installationId: string;
+  /** The scanned folder of the finding it was queued from; null when no finding queued it. */
+  rootId: string | null;
   key: string;
   name: string;
   workCode: string | null;
@@ -249,7 +260,14 @@ export interface ScanIssuePage {
 
 export interface ScannerGateway extends ScannerRootPreferenceGateway, ScanInstallGateway {
   selectRoot(): Promise<SelectedScanRoot | null>;
+  /** A scan the user starts; a look the launcher is taking by itself gives way to it. */
   start(accessHandle: string): Promise<ScanSessionView>;
+  /**
+   * Looks for new works in the default folder. Null when that folder is not
+   * there, a scan is running, or the Scanner's latest scan read another folder.
+   * Absent where the launcher does not look by itself.
+   */
+  startAutomaticScan?(): Promise<ScanSessionView | null>;
   cancel(sessionId: string): Promise<boolean>;
   readLatest(): Promise<ScanSessionView | null>;
   listFindings(sessionId: string): Promise<ScanFindingList>;

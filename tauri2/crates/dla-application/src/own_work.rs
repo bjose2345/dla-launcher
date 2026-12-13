@@ -850,6 +850,7 @@ mod tests {
             installed_bytes: 10,
             prepared_at: "2026-10-28T00:00:00Z".to_owned(),
             version: None,
+            inner_unpack: None,
         };
         let (service, artwork, inventory) = service(
             installation(&[], &[]),

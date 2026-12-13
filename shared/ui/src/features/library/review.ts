@@ -48,11 +48,16 @@ export function buildInstallationReviewDraft(installation: Installation): Instal
   };
 }
 
+/**
+ * `offered` are selections the screen offers besides the installation's own,
+ * such as the programs of a work unpacked from an archive.
+ */
 export function installationReviewRequest(
   installation: Installation,
   draft: InstallationReviewDraft,
+  offered: ManualLaunchSelection[] = [],
 ): InstallationReviewRequest {
-  const selections = installationLaunchSelections(installation);
+  const selections = [...installationLaunchSelections(installation), ...offered];
   const preferredAction = selections.find(
     (selection) => launchSelectionKey(selection) === draft.preferredSelectionKey,
   ) ?? null;
@@ -94,6 +99,11 @@ export function launchSelectionKey(selection: ManualLaunchSelection): string {
     ? "root"
     : `path:${selection.target.path}`;
   return `${selection.action}|${target}`;
+}
+
+/** A program of a work unpacked from an archive, as the player's choice. */
+export function programSelection(path: string): ManualLaunchSelection {
+  return { action: "launch_executable", target: { kind: "relative_path", path } };
 }
 
 function candidateSelection(candidate: LaunchCandidate): ManualLaunchSelection {

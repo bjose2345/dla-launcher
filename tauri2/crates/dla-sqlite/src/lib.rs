@@ -1,4 +1,5 @@
 mod android_app;
+mod applied_fix;
 mod catalog;
 mod catalog_generation;
 mod cheat;

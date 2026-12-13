@@ -38,19 +38,24 @@ impl DesktopCheatFolder {
 
     fn install_plugin(&self, folder: &GameFiles) -> Result<Vec<GameFileChange>, CheatError> {
         let list = folder.read_text(PLUGIN_LIST).map_err(CheatError::folder)?;
+        // A list the launcher cannot read gets nothing of it.
+        let added = match rpg_maker::lists_cheats(&list).map_err(|_| unknown_list())? {
+            true => None,
+            false => Some(rpg_maker::add_cheats(&list).map_err(|_| unknown_list())?),
+        };
         // The script is in place before the list names it.
         let script = format!("{PLUGIN_FOLDER}/{}", rpg_maker::CHEATS_PLUGIN.0);
         folder
             .replace(&script, rpg_maker::CHEATS_PLUGIN.1.as_bytes())
             .map_err(CheatError::folder)?;
-        let written = if rpg_maker::lists_cheats(&list).map_err(|_| unknown_list())? {
-            list
-        } else {
-            let added = rpg_maker::add_cheats(&list).map_err(|_| unknown_list())?;
-            folder
-                .replace(PLUGIN_LIST, added.as_bytes())
-                .map_err(CheatError::folder)?;
-            added
+        let written = match added {
+            None => list,
+            Some(added) => {
+                folder
+                    .replace(PLUGIN_LIST, added.as_bytes())
+                    .map_err(CheatError::folder)?;
+                added
+            }
         };
         let relative = |path: &str| folder.relative(path).map_err(CheatError::folder);
         Ok(vec![
@@ -108,6 +113,12 @@ fn state_lines(cheats: &[(&Cheat, bool)]) -> String {
                 "variables",
                 vec![i64::from(from), i64::from(to), below, value],
             ),
+            CheatEffect::MpFull => ("mp_full", Vec::new()),
+            CheatEffect::TpFull => ("tp_full", Vec::new()),
+            CheatEffect::VariableFloor { id, value } => {
+                ("variable_floor", vec![i64::from(id), value])
+            }
+            CheatEffect::SkillPoints { value } => ("skill_points", vec![i64::from(value)]),
         };
         let mut line = format!("{}\t{}\t{effect}", cheat.id, u8::from(*on));
         for number in numbers {
@@ -239,7 +250,7 @@ fn unknown_list() -> CheatError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{collections::BTreeMap, path::Path};
 
     use dla_domain::cheat::CheatEffect;
@@ -455,12 +466,9 @@ mod tests {
         (67_890, "Main", "rgss_main { SceneManager.run }\n"),
     ];
 
-    fn vx_ace_game() -> (TempDir, Vec<u8>) {
+    pub(crate) fn vx_ace_game() -> (TempDir, Vec<u8>) {
         let directory = tempdir().unwrap();
-        let archive = rgss3a::build(&[(
-            "Data\\Scripts.rvdata2",
-            &rgss::scripts_file(&SECTIONS, Strings::Tagged)[..],
-        )]);
+        let archive = vx_ace_archive(&[]);
         fs::write(directory.path().join("Game.rgss3a"), &archive).unwrap();
         fs::write(directory.path().join("Game.exe"), "exe").unwrap();
         fs::write(
@@ -469,6 +477,14 @@ mod tests {
         )
         .unwrap();
         (directory, archive)
+    }
+
+    /// The archive of the VX Ace game, with `more` files beside its scripts.
+    pub(crate) fn vx_ace_archive(more: &[(&str, &[u8])]) -> Vec<u8> {
+        let scripts = rgss::scripts_file(&SECTIONS, Strings::Tagged);
+        let mut files = vec![("Data\\Scripts.rvdata2", &scripts[..])];
+        files.extend_from_slice(more);
+        rgss3a::build(&files)
     }
 
     #[test]
@@ -543,6 +559,14 @@ mod tests {
         );
     }
 
+    fn own(id: &str, effect: CheatEffect) -> Cheat {
+        Cheat {
+            id: id.to_owned(),
+            name: BTreeMap::from([("en".to_owned(), id.to_owned())]),
+            effect,
+        }
+    }
+
     #[test]
     fn writes_the_state_as_lines_for_the_ruby_script() {
         let (directory, _) = vx_ace_game();
@@ -568,13 +592,28 @@ mod tests {
                 root(&directory),
                 GameEngine::RpgMakerVxAce,
                 None,
-                &[(&money, false), (&gallery, true)],
+                &[
+                    (&money, false),
+                    (&gallery, true),
+                    (&own("full_mp", CheatEffect::MpFull), true),
+                    (&own("full_tp", CheatEffect::TpFull), false),
+                    (
+                        &own("guard", CheatEffect::VariableFloor { id: 67, value: 99 }),
+                        true,
+                    ),
+                    (
+                        &own("points", CheatEffect::SkillPoints { value: 999 }),
+                        true,
+                    ),
+                ],
             )
             .unwrap();
 
         assert_eq!(
             fs::read_to_string(directory.path().join("dla-cheats/cheats.txt")).unwrap(),
-            "1\nmax_money\t0\tmoney_max\ngallery\t1\tvariables\t501\t564\t1\t2\nend"
+            "1\nmax_money\t0\tmoney_max\ngallery\t1\tvariables\t501\t564\t1\t2\n\
+             full_mp\t1\tmp_full\nfull_tp\t0\ttp_full\nguard\t1\tvariable_floor\t67\t99\n\
+             points\t1\tskill_points\t999\nend"
         );
         assert!(!directory.path().join("dla-cheats/cheats.json").exists());
     }
@@ -627,7 +666,8 @@ mod tests {
 
     /// Logs the party once a second and, from the title, loads the newest
     /// save and goes to its map, so a run without a player shows what the
-    /// cheats do. VX Ace.
+    /// cheats do. In a game with a pop script for damage numbers it also
+    /// starts one battle and logs what a hit on a member pops. VX Ace.
     const PROBE: &str = r##"
 module DLA_CheatsProbe
   LOG = "dla-cheats/probe.txt"
@@ -651,8 +691,18 @@ module DLA_CheatsProbe
     parts
   end
   def self.status
-    members = $game_party.members.map { |actor| "#{actor.id} lv #{actor.level} exp #{actor.exp} hp #{actor.hp}/#{actor.mhp}" }
-    "gold #{$game_party.gold} | #{members.join(", ")} | memory #{$game_system.instance_variable_get(:@dla_cheats).inspect[0, 200]}"
+    members = $game_party.members.map do |actor|
+      "#{actor.id} lv #{actor.level} exp #{actor.exp} hp #{actor.hp}/#{actor.mhp} mp #{actor.mp}/#{actor.mmp} tp #{actor.tp.to_i}/#{actor.max_tp}"
+    end
+    "gold #{$game_party.gold} | #{members.join(", ")} | #{floors.map { |id| "variable #{id} = #{$game_variables[id]}" }.join(", ")} | " +
+      "memory #{$game_system.instance_variable_get(:@dla_cheats).inspect[0, 200]}"
+  end
+  # The variables the state file names a floor for, on or off.
+  def self.floors
+    File.read("dla-cheats/cheats.txt").split("\n").map { |line| line.split("\t") }
+      .select { |parts| parts[2] == "variable_floor" }.map { |parts| parts[3].to_i }
+  rescue StandardError
+    []
   end
   def self.tick
     @frames += 1
@@ -680,7 +730,15 @@ module DLA_CheatsProbe
         log("no save to load")
       end
     end
+    return pop if scene.is_a?(Scene_Battle)
     return unless scene.is_a?(Scene_Map)
+    # One battle, twenty seconds in, for the number a hit pops.
+    if @frames == 1200 && !@battle && defined?(Sprite_Damage)
+      @battle = @frames
+      BattleManager.setup(1, true, false)
+      SceneManager.call(Scene_Battle)
+      return
+    end
     cheated = !$game_system.instance_variable_get(:@dla_cheats).nil?
     if @cheated && !cheated
       left = snapshot.reject { |name, dump| @before[name] == dump }.keys
@@ -693,7 +751,31 @@ module DLA_CheatsProbe
       before = actor.hp
       actor.hp -= 7
       log("a hit for 7: hp #{before} -> #{actor.hp}")
+      before = [actor.mp, actor.tp.to_i]
+      actor.mp -= 3
+      actor.tp -= 4
+      log("a skill for 3 MP and 4 TP: #{before.inspect} -> #{[actor.mp, actor.tp.to_i].inspect}")
+      floors.each do |id|
+        before = $game_variables[id]
+        $game_variables[id] -= 1
+        log("one taken from variable #{id}: #{before} -> #{$game_variables[id]}")
+      end
+      log("points to learn skills with: #{actor.max_skillpoint(actor.class_id)}") if actor.respond_to?(:max_skillpoint)
     end
+  end
+  # In the battle: what the game's own pop script draws for a hit of 17 on
+  # a member, then out of the battle again.
+  def self.pop
+    return unless @battle && @frames == @battle + 240
+    actor = $game_party.members[0]
+    actor.result.clear
+    actor.result.hp_damage = 17
+    sprite = Sprite_Damage.new(nil, actor)
+    digits = (sprite.instance_variable_get(:@num) || []).map { |digit| digit.src_rect.x / [digit.src_rect.width, 1].max }
+    log("a hit of 17 on a member pops #{digits.reverse.join.inspect}; its result keeps #{actor.result.hp_damage}")
+    sprite.dispose
+    actor.result.clear
+    BattleManager.process_abort
   end
 end
 class << Graphics
@@ -712,7 +794,10 @@ end
 
     /// On a copy of a real game: `DLA_CHEATS_GAME=<folder with Game.exe>`
     /// adds the cheat script and writes the state with the effects named in
-    /// `DLA_CHEATS_ON` (`money_max,level_max,no_damage,no_encounters`) on;
+    /// `DLA_CHEATS_ON` (`money_max,level_max,no_damage,no_encounters`,
+    /// `mp_full,tp_full,variable_floor,skill_points`) on, the floor being
+    /// the one `DLA_CHEATS_FLOOR` names (`67:99`, variable and value) and
+    /// the skill points 999;
     /// `DLA_CHEATS_PROBE=1` adds the probe above; `DLA_CHEATS_REMOVE=1`
     /// takes the script out again.
     #[test]
@@ -754,17 +839,32 @@ end
                 .collect::<Vec<_>>()
         );
         let on = std::env::var("DLA_CHEATS_ON").unwrap_or_default();
-        let all = [
-            ("max_money", CheatEffect::MoneyMax),
-            ("max_level", CheatEffect::LevelMax),
-            ("no_damage", CheatEffect::NoDamage),
-            ("no_encounters", CheatEffect::NoEncounters),
-        ]
-        .map(|(id, effect)| Cheat {
-            id: id.to_owned(),
-            name: BTreeMap::new(),
-            effect,
+        let floor = std::env::var("DLA_CHEATS_FLOOR").ok().map(|floor| {
+            let (id, value) = floor.split_once(':').expect("variable:value");
+            CheatEffect::VariableFloor {
+                id: id.parse().unwrap(),
+                value: value.parse().unwrap(),
+            }
         });
+        let all = [
+            ("max_money", Some(CheatEffect::MoneyMax)),
+            ("max_level", Some(CheatEffect::LevelMax)),
+            ("no_damage", Some(CheatEffect::NoDamage)),
+            ("no_encounters", Some(CheatEffect::NoEncounters)),
+            ("full_mp", Some(CheatEffect::MpFull)),
+            ("full_tp", Some(CheatEffect::TpFull)),
+            ("floor", floor),
+            ("points", Some(CheatEffect::SkillPoints { value: 999 })),
+        ]
+        .into_iter()
+        .filter_map(|(id, effect)| {
+            Some(Cheat {
+                id: id.to_owned(),
+                name: BTreeMap::new(),
+                effect: effect?,
+            })
+        })
+        .collect::<Vec<_>>();
         let state = all
             .iter()
             .map(|cheat| {

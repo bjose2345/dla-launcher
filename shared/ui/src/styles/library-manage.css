@@ -832,6 +832,69 @@ select.library-manage-input:disabled {
   }
 }
 
+/* ── Picture cards in the Display tab ─────────────────────── */
+/* A preview is twice the pixels it is shown at (144 by 108), so its lines
+   stay even on an ordinary screen and on one of twice the density. The cards
+   therefore keep one width and the row spreads them. */
+
+.library-picture-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 156px);
+  justify-content: space-between;
+  gap: 10px 8px;
+}
+
+.library-picture-card {
+  display: grid;
+  box-sizing: border-box;
+  width: 156px;
+  align-content: start;
+  gap: 6px;
+  padding: 6px 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px var(--app-border);
+  outline: 0;
+  background: var(--app-backdrop);
+  color: var(--color-base-content);
+  font: inherit;
+  font-size: 0.78rem;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+}
+
+.library-picture-card img {
+  display: block;
+  width: 144px;
+  height: 108px;
+  border-radius: 4px;
+}
+
+.library-picture-card span {
+  padding: 0 2px;
+  overflow-wrap: anywhere;
+}
+
+.library-picture-card:hover:not(:disabled, [aria-checked="true"]) {
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--color-base-content) 35%, transparent);
+}
+
+.library-picture-card[aria-checked="true"] {
+  box-shadow: inset 0 0 0 2px var(--color-primary);
+  background: color-mix(in oklch, var(--color-primary) 10%, var(--app-backdrop));
+}
+
+.library-picture-card:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
+.library-picture-card:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
 /* ── Edit details buttons on Library works ───────────────── */
 
 .library-shelf-item {
@@ -1242,7 +1305,8 @@ select.library-manage-input:disabled {
   white-space: nowrap;
 }
 
-.library-saves-chip {
+.library-saves-chip,
+.library-cheats-mark {
   padding: 1px 8px;
   border-radius: 999px;
   box-shadow: inset 0 0 0 1px var(--app-border);
@@ -1251,9 +1315,17 @@ select.library-manage-input:disabled {
   font-weight: 600;
 }
 
-.library-saves-chip.is-kept {
+.library-saves-chip.is-kept,
+.library-cheats-mark.is-tested {
   box-shadow: inset 0 0 0 1px var(--color-primary);
   color: var(--color-primary);
+}
+
+.library-cheats-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
 }
 
 .library-saves-icon {

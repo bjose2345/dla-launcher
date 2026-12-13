@@ -5,7 +5,8 @@ import { AnchoredPopover } from "./AnchoredPopover";
 
 export interface ActionMenuItem {
   label: string;
-  onSelect: () => void;
+  /** Gets the menu's button, for an action that starts from where the item is on screen. */
+  onSelect: (anchor: HTMLElement | null) => void;
   danger?: boolean;
 }
 
@@ -62,7 +63,7 @@ export function ActionMenu({
               key={item.label}
               onClick={() => {
                 setOpen(false);
-                item.onSelect();
+                item.onSelect(button.current);
               }}
             >
               {item.label}

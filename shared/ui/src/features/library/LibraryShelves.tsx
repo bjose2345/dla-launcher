@@ -99,6 +99,7 @@ export function LibraryShelves({
           disabled={launch.disabled}
           onClick={() => onActivate(installation.id, launch.action)}
         >
+          <span className="library-shelf-card-launch-label" aria-hidden="true">{t(launchLabelKey(launch.action))}</span>
           <ArrowRight aria-hidden="true" />
         </button>
         <LibraryWorkMenu

@@ -9,6 +9,7 @@ use dla_application::{
         InstallationScanResultScope, InstallationScanSelection, InstallationScanSnapshot,
         InstallationScanSource, InstallationScanSourceError,
     },
+    scan_changes::{CompletedScanListing, ListedEntry},
     scan_findings::IgnoredScanFindingStore,
     scanner::{
         KnownFileDigest, ScanIssuePage, ScanIssueQuery, ScanRepository, ScanResultItem,
@@ -288,6 +289,42 @@ impl ScanRepository for SqliteLibraryStore {
                  WHERE status IN ('queued', 'running')",
                 )?
                 .execute(params![interrupted_at])
+        })
+        .map_err(ScannerError::persistence)
+    }
+}
+
+impl CompletedScanListing for SqliteLibraryStore {
+    fn read_completed_listing(
+        &self,
+        root_id: &ScanRootId,
+    ) -> Result<Option<Vec<ListedEntry>>, ScannerError> {
+        self.with_connection(|connection| {
+            let Some(session_id) = connection
+                .prepare_cached(
+                    "SELECT session_id FROM library_scan_session
+                     WHERE root_id = ?1 AND purpose = 'library' AND status = 'completed'
+                     ORDER BY started_at DESC, session_id DESC LIMIT 1",
+                )?
+                .query_row(params![root_id.0], |row| row.get::<_, String>(0))
+                .optional()?
+            else {
+                return Ok(None);
+            };
+            let mut statement = connection.prepare_cached(
+                "SELECT path_key, kind, size, modified_at
+                 FROM library_scan_entry
+                 WHERE root_id = ?1 AND presence = 'present' AND last_seen_session_id = ?2",
+            )?;
+            let rows = statement.query_map(params![root_id.0, session_id], |row| {
+                Ok(ListedEntry {
+                    path_key: row.get(0)?,
+                    kind: parse_scan_entry_kind(&row.get::<_, String>(1)?)?,
+                    size: row.get(2)?,
+                    modified_at: row.get(3)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map(Some)
         })
         .map_err(ScannerError::persistence)
     }

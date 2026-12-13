@@ -7,7 +7,14 @@ import type { MessageKey } from "../../i18n/catalogs";
 import { usePresentation } from "../../preferences/PresentationProvider";
 import { ImageGalleryModal } from "../catalog/ImageGalleryModal";
 import { GalleryLayoutToggle, useGalleryLayout, WorkGallery } from "../catalog/WorkGallery";
-import { DataRow, MetadataRow, WorkCodeCopy, WorkLocalActionButton, WorkPlayedRows } from "../catalog/WorkDetailPage";
+import {
+  DataRow,
+  MetadataRow,
+  WorkCodeCopy,
+  WorkLocalActionButton,
+  WorkPlayedRows,
+  WorkWindowsOnlyChip,
+} from "../catalog/WorkDetailPage";
 import { WorkDetailSection } from "../catalog/WorkDetailSection";
 import { useHeroBackdropParallax, WorkHeroAmbient } from "../catalog/WorkHeroAmbient";
 import { WorkHeroImage } from "../catalog/WorkHeroImage";
@@ -131,6 +138,7 @@ export function OwnWorkPage({
                 <small> · {t("library.own.yourWork")}</small>
               </p>
               {code ? <WorkCodeCopy code={code} /> : null}
+              <WorkWindowsOnlyChip installationId={installationId} gateway={gateway} />
               <MetadataRow
                 label={t("detail.productFormat")}
                 tone="pink"

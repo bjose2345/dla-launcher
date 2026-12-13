@@ -30,9 +30,9 @@ env:
 
 jobs:
   sidecars:
-    name: Fetch the pinned sidecars
+    name: Fetch and build the pinned sidecars
     runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    timeout-minutes: 45
 
     steps:
       - name: Check out repository
@@ -44,8 +44,37 @@ jobs:
         run: |
           sh tauri2/scripts/fetch-cloudflared.sh
           sh tauri2/scripts/fetch-7zip.sh
-          # A tarball keeps the Linux executable bits across the artifact store.
-          tar -C tauri2/src-tauri -cf sidecars.tar binaries
+
+      # The Linux packages bundle their own gamescope (dla-gamescope and
+      # dla-gamescopereaper) and the hover bar dla-gamebar; both Linux builds
+      # name them as sidecars. The gamescope script builds in an Ubuntu 24.04
+      # container from the commits it pins; a cached build is reused until the
+      # script, a patch or an effect file (their notices ship with it) changes.
+      - name: Restore the bundled gamescope
+        id: gamescope
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            tauri2/src-tauri/binaries/dla-gamescope-x86_64-unknown-linux-gnu
+            tauri2/src-tauri/binaries/dla-gamescopereaper-x86_64-unknown-linux-gnu
+            tauri2/src-tauri/binaries/gamescope
+          key: gamescope-${{ hashFiles('tauri2/scripts/build-gamescope.sh', 'tauri2/patches/gamescope/*.patch', 'tauri2/crates/dla-launch/effects/*') }}
+
+      - name: Build gamescope with the launcher's patches
+        if: steps.gamescope.outputs.cache-hit != 'true'
+        run: sh tauri2/scripts/build-gamescope.sh
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Build the hover bar for the bundled gamescope
+        run: sh tauri2/scripts/build-gamebar.sh
+
+      - name: Pack the sidecars
+        # A tarball keeps the Linux executable bits across the artifact store.
+        run: tar -C tauri2/src-tauri -cf sidecars.tar binaries
 
       - name: Share the sidecars with the desktop builds
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

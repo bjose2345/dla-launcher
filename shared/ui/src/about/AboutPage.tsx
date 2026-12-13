@@ -1,7 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { Check, Copy, ExternalLink, Info, LoaderCircle, Package, Users } from "lucide-react";
+import { Check, Copy, ExternalLink, FileText, Info, LoaderCircle, Package, Users, X } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { useCopyFeedback } from "../app/useCopyFeedback";
+import { useModalDialog } from "../app/useModalDialog";
 import { BrandMark } from "../app/BrandMark";
 import { formatByteSize } from "../features/importer/CatalogImportPage";
 import { DeveloperEffect } from "../preferences/DeveloperEffect";
@@ -17,17 +20,31 @@ export interface IncludedSoftware {
   version: string;
   author: string;
   licenses: string;
+  /** The license text the build carries for it, by its id in `LicenseGateway`. */
+  licenseTextId?: string;
+}
+
+export interface LicenseText {
+  id: string;
+  text: string;
+}
+
+/** The license texts of the included software, as compiled into the build. */
+export interface LicenseGateway {
+  readLicenseTexts(): Promise<readonly LicenseText[]>;
 }
 
 export function AboutPage({
   systemGateway,
   windowGateway,
+  licenseGateway,
   onOpenProject,
   version = "",
   includedSoftware = [],
 }: {
   systemGateway?: SystemGateway;
   windowGateway?: WindowGateway;
+  licenseGateway?: LicenseGateway;
   onOpenProject?: () => void | Promise<void>;
   version?: string;
   includedSoftware?: readonly IncludedSoftware[];
@@ -46,7 +63,9 @@ export function AboutPage({
           windowGateway={windowGateway}
           version={version}
         />
-        {includedSoftware.length > 0 ? <IncludedSoftwareSection programs={includedSoftware} /> : null}
+        {includedSoftware.length > 0 ? (
+          <IncludedSoftwareSection programs={includedSoftware} gateway={licenseGateway} />
+        ) : null}
       </div>
     </main>
   );
@@ -174,8 +193,24 @@ function AboutBuildSection({
   );
 }
 
-function IncludedSoftwareSection({ programs }: { programs: readonly IncludedSoftware[] }) {
+function IncludedSoftwareSection({
+  programs,
+  gateway,
+}: {
+  programs: readonly IncludedSoftware[];
+  gateway?: LicenseGateway;
+}) {
   const { t } = usePresentation();
+  const texts = useQuery({
+    queryKey: ["about", "license-texts"],
+    queryFn: () => gateway!.readLicenseTexts(),
+    enabled: Boolean(gateway),
+    staleTime: Infinity,
+  });
+  const [reading, setReading] = useState<{ title: string; text: string } | null>(null);
+  const textOf = (program: IncludedSoftware) =>
+    program.licenseTextId ? texts.data?.find((text) => text.id === program.licenseTextId)?.text : undefined;
+
   return (
     <SettingsSection
       icon={<Package aria-hidden="true" />}
@@ -183,15 +218,66 @@ function IncludedSoftwareSection({ programs }: { programs: readonly IncludedSoft
       description={t("settings.includedSoftwareHelp")}
     >
       <ul className="settings-included">
-        {programs.map((program) => (
-          <li key={program.name}>
-            <strong>{`${program.name} ${program.version}`}</strong>
-            <span>{program.author}</span>
-            <span>{program.licenses}</span>
-          </li>
-        ))}
+        {programs.map((program) => {
+          const title = `${program.name} ${program.version}`;
+          const text = textOf(program);
+          return (
+            <li key={program.name}>
+              <div>
+                <strong>{title}</strong>
+                <span>{program.author}</span>
+                <span>{program.licenses}</span>
+              </div>
+              {text ? (
+                <button
+                  className="app-button is-quiet"
+                  type="button"
+                  aria-label={t("settings.licenseOf", { name: program.name })}
+                  onClick={() => setReading({ title, text })}
+                >
+                  <FileText aria-hidden="true" />
+                  {t("settings.license")}
+                </button>
+              ) : null}
+            </li>
+          );
+        })}
       </ul>
+      {reading ? <LicenseDialog {...reading} onClose={() => setReading(null)} /> : null}
     </SettingsSection>
+  );
+}
+
+function LicenseDialog({ title, text, onClose }: { title: string; text: string; onClose: () => void }) {
+  const { t } = usePresentation();
+  const headingId = useId();
+  const panel = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  useModalDialog({ dialog: panel, onClose, initialFocus: () => body.current });
+
+  return createPortal(
+    <div className="translation-help-backdrop" onClick={onClose}>
+      <div
+        ref={panel}
+        className="translation-help settings-license"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={headingId}
+        tabIndex={-1}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <header className="translation-help-head">
+          <h2 id={headingId}>{title}</h2>
+          <button className="library-manage-close" type="button" aria-label={t("settings.licenseClose")} onClick={onClose}>
+            <X aria-hidden="true" />
+          </button>
+        </header>
+        <div ref={body} className="translation-help-body" role="region" aria-labelledby={headingId} tabIndex={0}>
+          <pre className="settings-license-text">{text}</pre>
+        </div>
+      </div>
+    </div>,
+    document.body,
   );
 }
 

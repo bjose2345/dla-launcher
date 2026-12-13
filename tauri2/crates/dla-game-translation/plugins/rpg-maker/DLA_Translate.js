@@ -559,6 +559,7 @@
         const speaker = IS_MZ ? (params || this._params)[4] : "";
         const corrected = correctedSpeaker(this, text, speaker);
         const result = _command101.call(this, params);
+        $gameMessage._dlaJapanese = text;
         const translated = english(text);
         if (translated) {
             $gameMessage._texts = [translated];
@@ -612,6 +613,7 @@
         _clear.call(this);
         this._dlaTranslated = false;
         this._dlaLate = null;
+        this._dlaJapanese = null;
     };
 
     // English is longer than the Japanese it replaces: wrap it to the width.
@@ -692,6 +694,50 @@
         return lines.join("\n");
     };
 
+    // A speaker's name or a heading alone on a message's first line, as a
+    // game without a name box writes it: lenticular brackets, colour codes
+    // around them.
+    const NAME_CODES = "(?:\\\\[A-Za-z]+\\[\\d+\\])*";
+    const NAME_START = new RegExp(`^${NAME_CODES}【`);
+    const NAME_LINE = new RegExp(`^${NAME_CODES}【[^】]*】${NAME_CODES}[ \\u3000]*$`);
+    // That name at the head of the English: the model writes either kind of
+    // bracket and does not always keep the line break after it.
+    const NAME_HEAD = new RegExp(
+        `^(${NAME_CODES}[【\\[](?:\\\\[A-Za-z]+\\[\\d+\\]|[^】\\]\\n])*[】\\]]${NAME_CODES})[ \\n\\u3000]*`
+    );
+    const nameAndSpeech = (japanese, english) => {
+        const end = typeof japanese === "string" ? japanese.indexOf("\n") : -1;
+        if (end < 0) {
+            return null;
+        }
+        const first = japanese.slice(0, end);
+        const named = NAME_LINE.test(first) && NAME_HEAD.exec(english);
+        if (named) {
+            return [named[1], english.slice(named[0].length)];
+        }
+        const kept = english.indexOf("\n");
+        return NAME_START.test(first) && kept >= 0 ? [english.slice(0, kept), english.slice(kept + 1)] : null;
+    };
+    // A message's English as its window shows it. A name alone on the
+    // Japanese's first line keeps that line, where the game left room for
+    // it, and heads every page the speech needs.
+    const messageText = (window, japanese, english, width) => {
+        const [head, speech] = nameAndSpeech(japanese, english) || [];
+        if (!head || !speech.trim()) {
+            return wrap(window, english, width);
+        }
+        // The window turns the page where a line would end under its
+        // contents: MZ has no count of the rows it shows.
+        const rows = Math.max(Math.floor(window.contents.height / window.lineHeight()), 2) - 1;
+        const lines = [];
+        speech.split("\n").forEach(part => lines.push(...wrap(window, part, width).split("\n")));
+        const pages = [];
+        for (let at = 0; at < lines.length; at += rows) {
+            pages.push(head, ...lines.slice(at, at + rows));
+        }
+        return pages.join("\n");
+    };
+
     const _obtainEscapeCode = Window_Base.prototype.obtainEscapeCode;
     Window_Base.prototype.obtainEscapeCode = function(textState) {
         const start = textState.index;
@@ -717,7 +763,9 @@
                 // Placed as the message starts, then.
             }
             const width = this.contentsWidth() - this.newLineX({ rtl: false }) - 8;
-            $gameMessage._texts = [wrap(this, $gameMessage._texts.join(" "), width)];
+            $gameMessage._texts = [
+                messageText(this, $gameMessage._dlaJapanese, $gameMessage._texts.join(" "), width),
+            ];
         }
         _startMessage.call(this);
     };

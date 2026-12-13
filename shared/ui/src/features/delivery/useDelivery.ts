@@ -9,11 +9,20 @@ export const DELIVERY_QUERY_KEY = ["delivery"] as const;
 
 /** Stores a view from a command or event unless a newer one is already held. */
 export function acceptDeliveryView(queryClient: QueryClient, next: DeliveryView) {
-  const before = queryClient.getQueryData<DeliveryView>(DELIVERY_QUERY_KEY)?.account ?? null;
+  const before = queryClient.getQueryData<DeliveryView>(DELIVERY_QUERY_KEY);
   queryClient.setQueryData<DeliveryView>(DELIVERY_QUERY_KEY, (current) => newestView(current, next));
-  const after = queryClient.getQueryData<DeliveryView>(DELIVERY_QUERY_KEY)?.account ?? null;
+  const after = queryClient.getQueryData<DeliveryView>(DELIVERY_QUERY_KEY);
   // What the Archive offers depends on who is signed in.
-  if (before !== after) void queryClient.invalidateQueries({ queryKey: archiveTranslationKey });
+  if ((before?.account ?? null) !== (after?.account ?? null)) {
+    void queryClient.invalidateQueries({ queryKey: archiveTranslationKey });
+  }
+  // A finished install changes what the work and the Library show, whichever
+  // view brings it first: a command's reply can arrive before the event.
+  const finished = after?.jobs.some((job) => (
+    (job.status === "installed" || job.status === "needs_review")
+      && before?.jobs.find((earlier) => earlier.id === job.id)?.status !== job.status
+  ));
+  if (finished) void queryClient.invalidateQueries({ queryKey: ["library"] });
 }
 
 /** The downloads view, kept current by the gateway's change and progress events. */
@@ -21,22 +30,16 @@ export function useDelivery(gateway: DeliveryGateway | undefined) {
   const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: DELIVERY_QUERY_KEY,
-    queryFn: async () => newestView(queryClient.getQueryData(DELIVERY_QUERY_KEY), await gateway!.read()),
+    queryFn: async () => {
+      const read = await gateway!.read();
+      return newestView(queryClient.getQueryData(DELIVERY_QUERY_KEY), read);
+    },
     enabled: gateway !== undefined,
   });
   useEffect(() => {
     if (!gateway) return undefined;
     return gateway.subscribe({
-      onChange: (view) => {
-        const previous = queryClient.getQueryData<DeliveryView>(DELIVERY_QUERY_KEY);
-        acceptDeliveryView(queryClient, view);
-        const finished = view.jobs.some((job) => (
-          (job.status === "installed" || job.status === "needs_review")
-            && previous?.jobs.find((before) => before.id === job.id)?.status !== job.status
-        ));
-        // A finished install changes what the work and the Library show.
-        if (finished) void queryClient.invalidateQueries({ queryKey: ["library"] });
-      },
+      onChange: (view) => acceptDeliveryView(queryClient, view),
       onProgress: (progress) => {
         queryClient.setQueryData<DeliveryView>(DELIVERY_QUERY_KEY, (current) => (
           current ? { ...current, progress } : current

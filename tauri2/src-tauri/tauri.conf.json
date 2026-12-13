@@ -58,17 +58,42 @@
       "deb": {
         "desktopTemplate": "linux/dla-launcher.desktop.hbs",
         "depends": [
-          "gstreamer1.0-libav"
+          "gstreamer1.0-libav",
+          "libdecor-0-0",
+          "libegl1",
+          "libffi8",
+          "libinput10",
+          "libluajit-5.1-2",
+          "libsdl2-2.0-0",
+          "libseat1",
+          "libsystemd0",
+          "libudev1",
+          "libvulkan1",
+          "libwayland-client0",
+          "libx11-6",
+          "libxcomposite1",
+          "libxcursor1",
+          "libxdamage1",
+          "libxext6",
+          "libxfixes3",
+          "libxi6",
+          "libxmu6",
+          "libxrender1",
+          "libxres1",
+          "libxtst6",
+          "libxxf86vm1",
+          "xkb-data",
+          "xwayland"
         ],
         "recommends": [
-          "gamescope",
           "libdecor-0-plugin-1-cairo",
           "mangoapp",
           "gstreamer1.0-gl",
           "gstreamer1.0-plugins-bad",
           "gstreamer1.0-plugins-base",
           "gstreamer1.0-plugins-good",
-          "gstreamer1.0-plugins-ugly"
+          "gstreamer1.0-plugins-ugly",
+          "fonts-noto-cjk | fonts-ipafont-gothic"
         ]
       },
       "rpm": {

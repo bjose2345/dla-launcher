@@ -12,6 +12,7 @@ import {
 import { AlertTriangle, X } from "lucide-react";
 
 import { useModalDialog } from "../../app/useModalDialog";
+import { heldText } from "../../app/requestFailed";
 import { useBoundKeys } from "../../preferences/KeyBindingsProvider";
 import { usePresentation } from "../../preferences/PresentationProvider";
 import { readImageViewerPreferences, type ImageSetViewer } from "./imageViewerModel";
@@ -57,7 +58,7 @@ export function ReaderOverlay({ gateway }: { gateway: LibraryGateway }) {
         <AlertTriangle aria-hidden="true" />
         <div>
           <strong>{t("reader.openFailed")}</strong>
-          <span>{t("common.technicalDetail", { detail: reader.openError })}</span>
+          <span>{heldText(t, reader.openError) ?? t("common.technicalDetail", { detail: reader.openError })}</span>
         </div>
         <button className="reader-icon-button is-plain" type="button" aria-label={t("notice.close")} onClick={reader.dismissOpenError}>
           <X aria-hidden="true" />

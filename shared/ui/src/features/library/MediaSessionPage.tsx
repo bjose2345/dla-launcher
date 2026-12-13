@@ -14,6 +14,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { errorMessage } from "../../app/errorMessage";
+import { heldText } from "../../app/requestFailed";
 import { usePresentation } from "../../preferences/PresentationProvider";
 import type { CatalogDetailGateway } from "../catalog";
 import { catalogKeys } from "../catalog/catalogQueryKeys";
@@ -100,7 +101,7 @@ export function MediaSessionPage({
     return (
       <main className="media-session-page media-session-state" role="alert">
         <strong>{t("media.openFailed")}</strong>
-        <span>{t("common.technicalDetail", { detail: errorMessage(error) })}</span>
+        <span>{heldText(t, error) ?? t("common.technicalDetail", { detail: errorMessage(error) })}</span>
         <button className="library-back-button" type="button" onClick={() => void onBack()}>
           <ArrowLeft aria-hidden="true" />{t("library.back")}
         </button>

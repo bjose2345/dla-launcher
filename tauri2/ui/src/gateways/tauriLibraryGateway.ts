@@ -3,12 +3,15 @@ import type {
   AudioWaveform,
   FileNameReport,
   GameCheats,
+  GameFixProgress,
+  GameFixView,
   GameSaves,
   Installation,
   InstallationHealthReport,
   InstallationImage,
   InstallationReviewRequest,
   LaunchActivity,
+  LauncherCloseRequest,
   LaunchOptions,
   LaunchOptionsRequest,
   MediaPlayerKind,
@@ -32,8 +35,10 @@ import type {
   PackageDestinationPreview,
   PackagePreparationProgress,
   PreparedPackageInstallation,
+  QuickExitOffer,
   SaveOwnWorkDetailsRequest,
   SelectedInstallationDestination,
+  StartProgramChoice,
   UpdateMediaProgressRequest,
   UpdateMediaQueueSettingsRequest,
   WorkPreference,
@@ -166,6 +171,18 @@ export const tauriLibraryGateway: LibraryGateway = {
   stopLaunch(activityId: string): Promise<LaunchActivity> {
     return invoke("stop_library_launch", { activityId });
   },
+  readQuickExitOffer: __DLA_TARGET_PLATFORM__ === "android"
+    ? undefined
+    : (activityId: string): Promise<QuickExitOffer> => invoke("read_quick_exit_offer", { activityId }),
+  tryNextProgram: __DLA_TARGET_PLATFORM__ === "android"
+    ? undefined
+    : (installationId: string): Promise<LaunchActivity> => invoke("try_next_library_program", { installationId }),
+  undoRememberedStart: __DLA_TARGET_PLATFORM__ === "android"
+    ? undefined
+    : (installationId: string): Promise<boolean> => invoke("undo_remembered_start", { installationId }),
+  readStartPrograms: __DLA_TARGET_PLATFORM__ === "android"
+    ? undefined
+    : (installationId: string): Promise<StartProgramChoice> => invoke("read_start_programs", { installationId }),
   readGameCheats: __DLA_TARGET_PLATFORM__ === "android"
     ? undefined
     : (installationId: string): Promise<GameCheats> => invoke("read_game_cheats", { installationId }),
@@ -187,6 +204,23 @@ export const tauriLibraryGateway: LibraryGateway = {
   installMissingRuntime(installationId: string): Promise<MissingRuntime | null> {
     return invoke("install_missing_runtime", { installationId });
   },
+  readWindowsOnly: __DLA_TARGET_PLATFORM__ === "android"
+    ? undefined
+    : (installationId: string): Promise<boolean> => invoke("read_windows_only", { installationId }),
+  readGameFix: __DLA_TARGET_PLATFORM__ === "android"
+    ? undefined
+    : (installationId: string): Promise<GameFixView> => invoke("read_game_fix", { installationId }),
+  applyGameFix: __DLA_TARGET_PLATFORM__ === "android"
+    ? undefined
+    : (installationId: string, letter: string): Promise<GameFixProgress> =>
+        invoke("apply_game_fix", { installationId, letter }),
+  undoGameFix: __DLA_TARGET_PLATFORM__ === "android"
+    ? undefined
+    : (installationId: string): Promise<GameFixProgress> => invoke("undo_game_fix", { installationId }),
+  subscribeGameFixProgress: __DLA_TARGET_PLATFORM__ === "android"
+    ? undefined
+    : (listener: (progress: GameFixProgress) => void): Promise<() => void> =>
+        listen<GameFixProgress>("game-fix-progress", (event) => listener(event.payload)),
   listOldVersions: __DLA_TARGET_PLATFORM__ === "android"
     ? undefined
     : (installationId: string): Promise<OldVersion[]> => invoke("list_old_versions", { installationId }),
@@ -216,6 +250,15 @@ export const tauriLibraryGateway: LibraryGateway = {
   },
   subscribeLaunchActivity(listener: (activity: LaunchActivity) => void): Promise<() => void> {
     return listen<LaunchActivity>("launch-activity", (event) => listener(event.payload));
+  },
+  subscribeCloseRequest(listener: (request: LauncherCloseRequest) => void): Promise<() => void> {
+    return listen<LauncherCloseRequest>("launcher-close-requested", (event) => listener(event.payload));
+  },
+  acknowledgeCloseRequest(): Promise<void> {
+    return invoke("acknowledge_close_request");
+  },
+  closeLauncherAndGames(): Promise<void> {
+    return invoke("close_launcher_and_games");
   },
   listInstallationLaunchHistory(
     installationId: string,

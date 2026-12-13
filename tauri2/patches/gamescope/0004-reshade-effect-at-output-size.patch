@@ -1,0 +1,125 @@
+gamescope runs a ReShade effect on the game's picture at the game's own size and enlarges
+the result afterwards, so an effect cannot draw anything finer than a game pixel: scanlines
+come out one game row thick, and a filter that rounds pixel art has no pixels to round into.
+With GAMESCOPE_RESHADE_OUTPUT_SIZE set, where layer 0 is enlarged and none of FSR, NIS or
+SGSR is chosen, the effect reads the picture at its own size and writes at the size the
+layer has on the output; the layer is then composited as it is. The effect gets
+GAMESCOPE_SOURCE_WIDTH and GAMESCOPE_SOURCE_HEIGHT beside BUFFER_WIDTH and BUFFER_HEIGHT.
+The caller's layer is put back when the composite is recorded, so a second composite of the
+same frame (a screenshot) sees the same picture. Unset, nothing changes (ADR 0086).
+Applied by scripts/build-gamescope.sh after 0003. Ours only, not proposed upstream.
+
+--- a/src/reshade_effect_manager.cpp
++++ b/src/reshade_effect_manager.cpp
+@@ -934,6 +934,8 @@
+ 	pp.add_macro_definition("BUFFER_COLOR_SPACE", std::to_string(static_cast<uint32_t>(ConvertToReshadeColorSpace(key.bufferColorSpace))));
+ 	pp.add_macro_definition("BUFFER_COLOR_BIT_DEPTH", std::to_string(GetFormatBitDepth(key.bufferFormat)));
+     pp.add_macro_definition("GAMESCOPE", "1");
++    pp.add_macro_definition("GAMESCOPE_SOURCE_WIDTH", std::to_string(key.sourceWidth ? key.sourceWidth : key.bufferWidth));
++    pp.add_macro_definition("GAMESCOPE_SOURCE_HEIGHT", std::to_string(key.sourceHeight ? key.sourceHeight : key.bufferHeight));
+ 
+     // GAMESCOPE_RESHADE_DEFINES: NAME=VALUE pairs separated by ';', given to the effect as macros.
+     if (const char *pszDefines = getenv("GAMESCOPE_RESHADE_DEFINES"))
+--- a/src/reshade_effect_manager.hpp
++++ b/src/reshade_effect_manager.hpp
+@@ -27,6 +27,10 @@
+ 
+ 	uint32_t techniqueIdx;
+ 
++	// The size of the picture the effect reads, when it draws at another size.
++	uint32_t sourceWidth = 0;
++	uint32_t sourceHeight = 0;
++
+     bool operator==(const ReshadeEffectKey& other) const = default;
+     bool operator!=(const ReshadeEffectKey& other) const = default;
+ };
+--- a/src/rendervulkan.cpp
++++ b/src/rendervulkan.cpp
+@@ -4431,19 +4431,60 @@
+ 	if (!frameInfo->applyOutputColorMgmt)
+ 		outputTF = EOTF_Count; //Disable blending stuff.
+ 
++	// Puts layer 0 back as the caller gave it once this composite is recorded,
++	// so a second composite of the same frame sees the same picture.
++	struct RestoreLayer0_t
++	{
++		FrameInfo_t::Layer_t *pLayer = nullptr;
++		gamescope::Rc<CVulkanTexture> pTex;
++		vec2_t scale{};
++		~RestoreLayer0_t()
++		{
++			if ( pLayer )
++			{
++				pLayer->tex = pTex;
++				pLayer->scale = scale;
++			}
++		}
++	} restoreLayer0;
++
+ 	g_pLastReshadeEffect = nullptr;
+ 	if (!g_reshade_effect.empty())
+ 	{
+ 		if (frameInfo->layers.get( 0 ).tex)
+ 		{
++			FrameInfo_t::Layer_t &layer0 = frameInfo->layers.get( 0 );
++			const uint32_t uSourceWidth = layer0.tex->width();
++			const uint32_t uSourceHeight = layer0.tex->height();
++			uint32_t uEffectWidth = uSourceWidth;
++			uint32_t uEffectHeight = uSourceHeight;
++
++			// GAMESCOPE_RESHADE_OUTPUT_SIZE: where layer 0 is enlarged and no upscaler
++			// of gamescope's own is chosen, the effect draws the enlarged picture
++			// itself: it reads the picture at its own size and writes at the size
++			// the layer has on the output. The layer is then shown as it is.
++			static const bool s_bEffectAtOutputSize = env_to_bool( getenv( "GAMESCOPE_RESHADE_OUTPUT_SIZE" ) );
++			const bool bEffectEnlarges = s_bEffectAtOutputSize
++				&& !frameInfo->useFSRLayer0 && !frameInfo->useNISLayer0 && !frameInfo->useSGSRLayer0
++				&& layer0.scale.x > 0.0f && layer0.scale.y > 0.0f
++				&& layer0.scale.x <= 1.0f && layer0.scale.y <= 1.0f
++				&& ( layer0.scale.x < 1.0f || layer0.scale.y < 1.0f );
++			if ( bEffectEnlarges )
++			{
++				uEffectWidth = std::max<long>( 1, lroundf( uSourceWidth / layer0.scale.x ) );
++				uEffectHeight = std::max<long>( 1, lroundf( uSourceHeight / layer0.scale.y ) );
++			}
++
+ 			ReshadeEffectKey key
+ 			{
+ 				.path             = g_reshade_effect,
+-				.bufferWidth      = frameInfo->layers.get( 0 ).tex->width(),
+-				.bufferHeight     = frameInfo->layers.get( 0 ).tex->height(),
+-				.bufferColorSpace = frameInfo->layers.get( 0 ).colorspace,
+-				.bufferFormat     = frameInfo->layers.get( 0 ).tex->format(),
++				.bufferWidth      = uEffectWidth,
++				.bufferHeight     = uEffectHeight,
++				.bufferColorSpace = layer0.colorspace,
++				.bufferFormat     = layer0.tex->format(),
+ 				.techniqueIdx     = g_reshade_technique_idx,
++				.sourceWidth      = uSourceWidth,
++				.sourceHeight     = uSourceHeight,
+ 			};
+ 
+ 			ReshadeEffectPipeline* pipeline = g_reshadeManager.pipeline(key);
+@@ -4451,8 +4492,21 @@
+ 
+ 			if (pipeline != nullptr)
+ 			{
+-				uint64_t seq = pipeline->execute(frameInfo->layers.get( 0 ).tex, &frameInfo->layers.get( 0 ).tex);
++				if ( bEffectEnlarges )
++				{
++					restoreLayer0.pLayer = &layer0;
++					restoreLayer0.pTex = layer0.tex;
++					restoreLayer0.scale = layer0.scale;
++				}
++
++				uint64_t seq = pipeline->execute(layer0.tex, &layer0.tex);
+ 				g_device.wait(seq);
++
++				if ( bEffectEnlarges && layer0.tex->width() == uEffectWidth && layer0.tex->height() == uEffectHeight )
++				{
++					layer0.scale.x = 1.0f;
++					layer0.scale.y = 1.0f;
++				}
+ 			}
+ 		}
+ 	}

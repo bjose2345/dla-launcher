@@ -232,6 +232,16 @@ pub struct PreparedLaunch {
     pub program: Option<UnpackedProgram>,
 }
 
+/// What the player chose for a game's translation, kept while it is out of
+/// the game's files.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TranslationChoices {
+    pub shown: bool,
+    pub paused: bool,
+    pub pack: Option<InstalledPack>,
+    pub turned_on_at: String,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameTranslationView {
@@ -529,6 +539,24 @@ impl GameTranslationService {
         installation_id: &InstallationId,
         turned_on_at: String,
     ) -> Result<GameTranslationView, GameTranslationError> {
+        self.turn_on_again(
+            installation_id,
+            &TranslationChoices {
+                shown: true,
+                paused: false,
+                pack: None,
+                turned_on_at,
+            },
+        )
+    }
+
+    /// Turns translation on with what the player had chosen before it was
+    /// taken out of the game's files.
+    pub fn turn_on_again(
+        &self,
+        installation_id: &InstallationId,
+        choices: &TranslationChoices,
+    ) -> Result<GameTranslationView, GameTranslationError> {
         if self.store.read_game_translation(installation_id)?.is_none() {
             let (installation, root) = self.installation(installation_id)?;
             let detection = self
@@ -544,13 +572,13 @@ impl GameTranslationService {
                 installation_id: installation_id.clone(),
                 engine: detection.engine,
                 game_folder: detection.root,
-                shown: true,
+                shown: choices.shown,
                 plugin,
                 changes,
-                turned_on_at,
-                paused: false,
+                turned_on_at: choices.turned_on_at.clone(),
+                paused: choices.paused,
                 prepared: None,
-                pack: None,
+                pack: choices.pack.clone(),
             };
             if let Err(error) = self.store.save_game_translation(&translation) {
                 // Unrecorded changes could never be removed again.
@@ -558,9 +586,42 @@ impl GameTranslationService {
                 return Err(error);
             }
             self.write_session(&installation, &root, &translation, None)?;
-            self.enqueue(installation_id);
+            if !translation.paused {
+                self.enqueue(installation_id);
+            }
         }
         self.read(installation_id)
+    }
+
+    /// Takes the translation out of the game's files, as removing it does,
+    /// once the preparation of this game has stopped writing to them, and
+    /// returns what the player had chosen for it. The translations stay in
+    /// the cache.
+    pub fn take_out(
+        &self,
+        installation_id: &InstallationId,
+    ) -> Result<Option<TranslationChoices>, GameTranslationError> {
+        let Some(translation) = self.store.read_game_translation(installation_id)? else {
+            return Ok(None);
+        };
+        self.stop(installation_id);
+        {
+            let mut queue = self.lock_queue();
+            while queue.current.as_ref() == Some(installation_id) {
+                queue = self
+                    .wake
+                    .wait_timeout(queue, IDLE_CHECK)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        }
+        self.remove(installation_id)?;
+        Ok(Some(TranslationChoices {
+            shown: translation.shown,
+            paused: translation.paused,
+            pack: translation.pack,
+            turned_on_at: translation.turned_on_at,
+        }))
     }
 
     pub fn show(
@@ -709,6 +770,8 @@ impl GameTranslationService {
             let mut queue = self.lock_queue();
             queue.current = None;
             queue.stop_current = false;
+            // A take-out waits for the game's files to be left alone.
+            self.wake.notify_all();
             if queue.again.remove(installation_id) {
                 queue.waiting.push_back(installation_id.clone());
                 self.wake.notify_all();
@@ -1904,6 +1967,33 @@ mod tests {
 
     fn state(setup: &Setup) -> PreparationView {
         setup.service.read(&id()).unwrap().preparation.unwrap()
+    }
+
+    #[test]
+    fn taking_out_waits_for_the_preparation_to_leave_the_game_and_keeps_the_choices() {
+        let setup = turned_on(game_texts(&[]));
+        setup.service.show(&id(), false).unwrap();
+        setup.service.lock_queue().current = Some(id());
+        let service = Arc::clone(&setup.service);
+        let taking = std::thread::spawn(move || service.take_out(&id()).unwrap());
+        while !setup.service.lock_queue().stop_current {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        // The preparation is still writing the game's translations.
+        assert!(!taking.is_finished());
+        assert!(setup.folder.removed.lock().unwrap().is_empty());
+
+        setup.service.lock_queue().current = None;
+        setup.service.wake.notify_all();
+        let choices = taking.join().unwrap().unwrap();
+        assert_eq!(
+            (choices.shown, choices.paused, choices.pack),
+            (false, false, None)
+        );
+        assert_eq!(setup.folder.removed.lock().unwrap().len(), 1);
+        assert!(setup.service.read(&id()).unwrap().preparation.is_none());
+        assert!(setup.service.take_out(&id()).unwrap().is_none());
     }
 
     #[test]

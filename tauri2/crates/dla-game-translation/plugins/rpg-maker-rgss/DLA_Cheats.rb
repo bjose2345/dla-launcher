@@ -7,7 +7,7 @@
 #
 # A cheat that changes the save remembers what it changed inside that save.
 # Switching the cheat off puts those values back the next time the save is
-# on a map, between events.
+# on a map.
 #
 # One script serves the three engines and both of their Rubies (1.8 and
 # 1.9), so it keeps to what all of them have.
@@ -19,12 +19,40 @@ module DLA_Cheats
   MEMORY = "@dla_cheats"
   CHECK_FRAMES = 30
   # The effects that change values a save keeps.
-  SAVED = ["money_max", "level_max", "variables"]
+  SAVED = ["money_max", "level_max", "variables", "variable_floor"]
+
+  # What a game's own pop-up of a hit shows for a member no damage reaches.
+  # To the script asking whether there is a number to pop it is not zero, and
+  # what is drawn of it is 0. It stands in for the hit's number only while
+  # that script reads it, so a save never holds it.
+  NO_HIT = Object.new
+  class << NO_HIT
+    def ==(other)
+      false
+    end
+
+    def >(other)
+      true
+    end
+
+    def <(other)
+      false
+    end
+
+    def abs
+      0
+    end
+
+    def to_s
+      "0"
+    end
+  end
 
   @cheats = []
   @stamp = nil
   @frames = 0
   @hooked = false
+  @quiet = false
 
   class << self
     def log(text)
@@ -70,6 +98,28 @@ module DLA_Cheats
       @cheats.any? { |cheat| cheat["on"] && cheat["type"] == type }
     end
 
+    # The first number of every cheat of an effect that is on, added up.
+    def added(type)
+      @cheats.inject(0) { |sum, cheat| cheat["on"] && cheat["type"] == type ? sum + cheat["numbers"][0].to_i : sum }
+    end
+
+    def spared?(battler)
+      on?("no_damage") && battler.is_a?(Game_Actor)
+    end
+
+    # A hit on a member no damage reaches takes 0, set before the engine
+    # takes it: the battle then shows 0, or that there was no damage.
+    def no_hit(battler)
+      return unless spared?(battler)
+      if battler.respond_to?(:result)
+        result = battler.result
+        result.hp_damage = 0 if result.hp_damage.is_a?(Numeric) && result.hp_damage > 0
+        result.hp_drain = 0 if result.respond_to?(:hp_drain=) && result.hp_drain.to_i > 0
+      elsif battler.instance_variable_get(:@hp_damage).to_i > 0
+        battler.instance_variable_set(:@hp_damage, 0)
+      end
+    end
+
     def members
       $game_party.respond_to?(:members) ? $game_party.members : $game_party.actors
     end
@@ -93,12 +143,56 @@ module DLA_Cheats
       actor.respond_to?(:mp=) ? actor.mp = value : actor.sp = value
     end
 
+    def max_points(actor)
+      return actor.mmp if actor.respond_to?(:mmp)
+      actor.respond_to?(:maxmp) ? actor.maxmp : actor.maxsp
+    end
+
+    # MP and TP kept full for a cheat switched on in the middle of play;
+    # their setters keep them there.
+    def fill
+      mp = on?("mp_full")
+      tp = on?("tp_full")
+      return unless mp || tp
+      members.each do |actor|
+        set_points(actor, max_points(actor)) if mp && points(actor) < max_points(actor)
+        actor.tp = actor.max_tp if tp && actor.respond_to?(:max_tp) && actor.tp < actor.max_tp
+      end
+    end
+
+    # A variable under a floor that is on is raised to it, in battle too.
+    # The save remembers the value the game gave it the first time.
+    def floored(id, value)
+      return value unless value.is_a?(Numeric) && $game_system
+      @cheats.each do |cheat|
+        next unless cheat["on"] && cheat["type"] == "variable_floor"
+        floor_id, floor = cheat["numbers"]
+        next unless floor_id == id && floor && value < floor
+        memories = $game_system.instance_variable_get(MEMORY) || {}
+        memory = (memories[cheat["id"]] ||= { "type" => cheat["type"] })
+        memory["value"] = floor
+        memory["values"] ||= [[id, value]]
+        $game_system.instance_variable_set(MEMORY, memories)
+        value = floor
+      end
+      value
+    end
+
+    # A game may play a sound at every level-up, and dozens started in one
+    # frame can hang it.
+    def quiet?
+      @quiet
+    end
+
     def set_level(actor, level)
+      @quiet = true
       if actor.respond_to?(:change_level)
         actor.change_level(level, false)
       else
         actor.level = level
       end
+    ensure
+      @quiet = false
     end
 
     def set_exp(actor, exp)
@@ -149,6 +243,11 @@ module DLA_Cheats
           memory["values"] << [id, variables[id]]
           $game_variables[id] = value
         end
+      when "variable_floor"
+        # Through the variables' own setter, which raises and remembers it.
+        id, floor = cheat["numbers"]
+        now = $game_variables[id]
+        $game_variables[id] = now if now.is_a?(Numeric) && now < floor
       end
     end
 
@@ -166,7 +265,7 @@ module DLA_Cheats
           set_points(actor, before["points"])
           actor.tp = before["tp"] if before.key?("tp") && actor.respond_to?(:tp=)
         end
-      when "variables"
+      when "variables", "variable_floor"
         (memory["values"] || []).each do |id, raw|
           # A variable the game changed since is the game's again.
           variables[id] = raw if $game_variables[id] == memory["value"]
@@ -176,7 +275,8 @@ module DLA_Cheats
     end
 
     def reconcile
-      memories = $game_system.instance_variable_get(MEMORY) || {}
+      # In the save from the start: the variables' setter writes to it too.
+      memories = $game_system.instance_variable_get(MEMORY) || $game_system.instance_variable_set(MEMORY, {})
       @cheats.each do |cheat|
         next unless SAVED.include?(cheat["type"])
         id = cheat["id"]
@@ -184,7 +284,6 @@ module DLA_Cheats
           first = !memories.key?(id)
           memories[id] ||= { "type" => cheat["type"] }
           apply(cheat, memories[id])
-          $game_system.instance_variable_set(MEMORY, memories)
           log("applied " + id) if first
         elsif memories.key?(id)
           undo(memories[id]["type"], memories[id])
@@ -197,15 +296,22 @@ module DLA_Cheats
       $game_system.send(:remove_instance_variable, MEMORY) if memories.empty? && set
     end
 
+    # Also while an event runs on the map: some games are inside an event
+    # nearly all the time.
     def on_map?
       scene = defined?(SceneManager) ? SceneManager.scene : $scene
       return false unless defined?(Scene_Map) && scene.is_a?(Scene_Map)
       return false unless $game_system && $game_map && $game_player && $game_party
-      if $game_map.respond_to?(:interpreter)
-        !$game_map.interpreter.running? && !$game_player.transfer?
+      if $game_player.respond_to?(:transfer?)
+        !$game_player.transfer?
       else
-        !$game_system.map_interpreter.running? && !$game_temp.player_transferring
+        !$game_temp.player_transferring
       end
+    end
+
+    def in_battle?
+      scene = defined?(SceneManager) ? SceneManager.scene : $scene
+      defined?(Scene_Battle) && scene.is_a?(Scene_Battle) && !$game_party.nil?
     end
 
     # Each frame the engine draws. The game's classes exist by the first.
@@ -214,14 +320,15 @@ module DLA_Cheats
       @frames += 1
       return unless @frames % CHECK_FRAMES == 0
       read_state
-      # A save changes only on a map, between events.
+      # A save changes only on a map.
       reconcile if on_map?
+      fill if on_map? || in_battle?
     rescue StandardError => error
       log("could not apply the cheats: #{error.class}: #{error.message.to_s[0, 200]}")
     end
 
     def hook
-      return unless defined?(Game_Actor) && defined?(Game_Player)
+      return unless defined?(Game_Actor) && defined?(Game_Player) && defined?(Game_Variables)
       @hooked = true
       Game_Actor.class_eval do
         unless method_defined?(:dla_cheats_set_hp)
@@ -229,6 +336,76 @@ module DLA_Cheats
           def hp=(value)
             value = @hp if @hp && value < @hp && DLA_Cheats.on?("no_damage")
             dla_cheats_set_hp(value)
+          end
+        end
+        points = method_defined?(:mp=) ? :mp= : :sp=
+        unless method_defined?(:dla_cheats_set_points)
+          alias_method :dla_cheats_set_points, points
+          define_method(points) do |value|
+            dla_cheats_set_points(DLA_Cheats.on?("mp_full") ? DLA_Cheats.max_points(self) : value)
+          end
+        end
+        if method_defined?(:tp=) && !method_defined?(:dla_cheats_set_tp)
+          alias_method :dla_cheats_set_tp, :tp=
+          def tp=(value)
+            dla_cheats_set_tp(DLA_Cheats.on?("tp_full") ? max_tp : value)
+          end
+        end
+        # The points kure's skill point script gives a member to learn with.
+        if method_defined?(:max_skillpoint) && !method_defined?(:dla_cheats_max_skillpoint)
+          alias_method :dla_cheats_max_skillpoint, :max_skillpoint
+          def max_skillpoint(*args)
+            dla_cheats_max_skillpoint(*args) + DLA_Cheats.added("skill_points")
+          end
+        end
+      end
+      # The number a hit shows. A game whose own script pops the number (the
+      # SideView battle script) asks the hit's result whether to pop and
+      # what: there the result keeps its number and the pop draws 0.
+      if defined?(Sprite_Damage) && Sprite_Damage.method_defined?(:set_damage)
+        Sprite_Damage.class_eval do
+          unless method_defined?(:dla_cheats_set_damage)
+            alias_method :dla_cheats_set_damage, :set_damage
+            def set_damage(*args)
+              result = @battler.result if DLA_Cheats.spared?(@battler) && @battler.respond_to?(:result)
+              hit = result.hp_damage if result && result.hp_damage.is_a?(Numeric) && result.hp_damage > 0
+              result.hp_damage = DLA_Cheats::NO_HIT if hit
+              dla_cheats_set_damage(*args)
+            ensure
+              result.hp_damage = hit if hit
+            end
+          end
+        end
+      else
+        Game_Actor.class_eval do
+          if method_defined?(:execute_damage)
+            unless method_defined?(:dla_cheats_execute_damage)
+              alias_method :dla_cheats_execute_damage, :execute_damage
+              def execute_damage(*args)
+                DLA_Cheats.no_hit(self)
+                dla_cheats_execute_damage(*args)
+              end
+            end
+          elsif method_defined?(:damage=) && !method_defined?(:dla_cheats_attack_effect)
+            # XP: each effect takes the HP itself and leaves the number to pop.
+            [:attack_effect, :skill_effect].each do |name|
+              next unless method_defined?(name)
+              kept = ("dla_cheats_" + name.to_s).to_sym
+              alias_method kept, name
+              define_method(name) do |*args|
+                result = send(kept, *args)
+                self.damage = 0 if DLA_Cheats.spared?(self) && damage.is_a?(Numeric) && damage > 0
+                result
+              end
+            end
+          end
+        end
+      end
+      Game_Variables.class_eval do
+        unless method_defined?(:dla_cheats_set)
+          alias_method :dla_cheats_set, :[]=
+          def []=(id, value)
+            dla_cheats_set(id, DLA_Cheats.floored(id, value))
           end
         end
       end
@@ -272,6 +449,19 @@ class << Graphics
       result = dla_cheats_update(*args)
       DLA_Cheats.tick
       result
+    end
+  end
+end
+
+class << Audio
+  unless method_defined?(:dla_cheats_se_play)
+    alias_method :dla_cheats_se_play, :se_play
+    def se_play(*args)
+      dla_cheats_se_play(*args) unless DLA_Cheats.quiet?
+    end
+    alias_method :dla_cheats_me_play, :me_play
+    def me_play(*args)
+      dla_cheats_me_play(*args) unless DLA_Cheats.quiet?
     end
   end
 end

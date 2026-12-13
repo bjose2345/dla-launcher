@@ -242,12 +242,52 @@
   position: relative;
   display: grid;
   min-height: clamp(360px, 43vw, 520px);
-  grid-template-columns: minmax(0, 1.42fr) minmax(330px, 0.86fr);
+  grid-template-columns: minmax(0, 1.15fr) minmax(360px, 1fr);
   overflow: hidden;
   border: 1px solid color-mix(in oklch, var(--color-base-content) 14%, transparent);
   background: color-mix(in oklch, var(--color-base-200) 90%, var(--color-base-100));
   box-shadow: 0 28px 80px -46px rgb(0 0 0 / 95%);
   clip-path: var(--app-notch);
+  isolation: isolate;
+}
+
+/* The work's cover again, out of focus and behind everything, under a wash
+   of the theme's own surface so the text over it reads in every theme. */
+.library-feature-backdrop {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  overflow: hidden;
+  animation: library-feature-backdrop-in 420ms cubic-bezier(0, 0, 0.2, 1) backwards;
+  pointer-events: none;
+}
+
+.library-feature-backdrop .library-artwork {
+  inset: -48px;
+  filter: blur(28px) saturate(1.3);
+}
+
+.library-feature-backdrop::after {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklch, var(--color-base-200) 46%, transparent),
+    color-mix(in oklch, var(--color-base-200) 84%, transparent) 58%
+  );
+  content: "";
+}
+
+@keyframes library-feature-backdrop-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .library-feature-backdrop {
+    animation: none;
+  }
 }
 
 .library-feature::after {
@@ -265,10 +305,12 @@
 
 .library-feature-art {
   position: relative;
+  z-index: 1;
   min-width: 0;
   min-height: 360px;
   overflow: hidden;
-  background: var(--color-base-300);
+  /* The cover's edge toward the text melts into the backdrop. */
+  mask-image: linear-gradient(90deg, #000 72%, transparent);
 }
 
 .library-artwork,
@@ -297,50 +339,27 @@
 .library-feature-art-shade {
   position: absolute;
   inset: 0;
-  background:
-    linear-gradient(90deg, transparent 52%, color-mix(in oklch, var(--color-base-200) 94%, transparent) 100%),
-    linear-gradient(0deg, rgb(0 0 0 / 36%), transparent 52%);
+  background: linear-gradient(0deg, rgb(0 0 0 / 36%), transparent 52%);
   pointer-events: none;
 }
 
+/* A work without a cover: a pattern of its own, in its kind's colour. */
 .library-artwork-fallback {
-  display: grid;
-  place-items: center;
-  background:
-    radial-gradient(circle at 74% 22%, color-mix(in oklch, var(--library-kind) 36%, transparent), transparent 28%),
-    linear-gradient(145deg, color-mix(in oklch, var(--library-kind) 24%, var(--color-base-300)), var(--color-base-100));
-  color: color-mix(in oklch, var(--library-kind) 72%, var(--color-base-content));
-}
-
-.library-artwork-fallback::before,
-.library-artwork-fallback::after {
-  position: absolute;
-  width: 80%;
-  height: 80%;
-  border: 1px solid color-mix(in oklch, var(--library-kind) 18%, transparent);
-  border-radius: 50%;
-  content: "";
-}
-
-.library-artwork-fallback::after {
-  width: 52%;
-  height: 52%;
+  background: color-mix(in oklch, var(--library-kind) 20%, var(--color-base-300));
 }
 
 .library-artwork-fallback > svg {
-  z-index: 1;
-  width: 24%;
-  height: 24%;
-  opacity: 0.8;
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
-.library-artwork-fallback > strong {
-  position: absolute;
-  right: 8%;
-  bottom: 7%;
-  color: color-mix(in oklch, var(--color-base-content) 48%, transparent);
-  font-size: clamp(1.1rem, 4vw, 3.5rem);
-  letter-spacing: -0.08em;
+.library-artwork-tone-a {
+  fill: color-mix(in oklch, var(--library-kind) 78%, var(--color-base-300));
+}
+
+.library-artwork-tone-b {
+  fill: color-mix(in oklch, var(--library-kind) 46%, var(--color-base-content));
 }
 
 .library-feature-copy {
@@ -350,10 +369,8 @@
   min-width: 0;
   flex-direction: column;
   justify-content: center;
-  padding: clamp(32px, 5vw, 68px);
-  background:
-    radial-gradient(circle at 100% 0, color-mix(in oklch, var(--color-primary) 14%, transparent), transparent 45%),
-    color-mix(in oklch, var(--color-base-200) 96%, transparent);
+  padding: clamp(28px, 3.6vw, 56px);
+  background: radial-gradient(circle at 100% 0, color-mix(in oklch, var(--color-primary) 14%, transparent), transparent 45%);
 }
 
 .library-feature-kicker {
@@ -378,12 +395,27 @@
   overflow: hidden;
   margin: 16px 0 8px;
   color: var(--color-base-content);
-  font-size: clamp(1.3rem, 2.1vw, 1.95rem);
+  font-size: clamp(1.4rem, 2.3vw, 2.15rem);
   letter-spacing: -0.035em;
   line-height: 1.18;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;
+}
+
+/* The longer the title, the smaller, so it shows whole. */
+.library-feature-copy h2[data-size="medium"] {
+  font-size: clamp(1.25rem, 1.9vw, 1.75rem);
+}
+
+.library-feature-copy h2[data-size="long"] {
+  font-size: clamp(1.08rem, 1.5vw, 1.36rem);
+  -webkit-line-clamp: 5;
+}
+
+.library-feature-copy h2[data-size="longest"] {
+  font-size: clamp(1rem, 1.3vw, 1.18rem);
+  -webkit-line-clamp: 5;
 }
 
 .library-feature-copy > p {
@@ -528,6 +560,28 @@
 .library-feature-english svg {
   width: 11px;
   height: 11px;
+}
+
+.library-feature-meta .library-feature-windows-only {
+  border-color: color-mix(in oklch, var(--color-warning) 55%, transparent);
+  color: var(--color-base-content);
+}
+
+.library-feature-meta .library-feature-fix {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-color: color-mix(in oklch, var(--color-success) 50%, transparent);
+  color: var(--color-base-content);
+}
+
+.library-feature-fix svg {
+  width: 11px;
+  height: 11px;
+}
+
+.library-feature-copy[data-settling] {
+  visibility: hidden;
 }
 
 .library-feature-confirm {

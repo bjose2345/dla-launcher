@@ -36,4 +36,5 @@ timeout --signal=TERM 120s xvfb-run -a cargo test \
   --test wine32_runtime \
   -- \
   --ignored \
-  --nocapture
+  --nocapture \
+  --test-threads=1

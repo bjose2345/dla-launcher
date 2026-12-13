@@ -36,11 +36,6 @@
   color: var(--color-success);
 }
 
-.app-notice.is-progress .app-notice-icon {
-  color: var(--color-primary);
-  animation: app-spin 0.9s linear infinite;
-}
-
 .app-notice.is-problem .app-notice-icon {
   color: var(--color-error);
 }
@@ -107,8 +102,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .app-notice,
-  .app-notice.is-progress .app-notice-icon {
+  .app-notice {
     animation: none;
   }
 }

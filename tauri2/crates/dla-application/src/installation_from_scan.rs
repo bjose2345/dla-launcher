@@ -7,7 +7,7 @@ use dla_detection::{
 use dla_domain::{
     installation::{
         CatalogIdentity, Installation, InstallationId, InstallationOverrides, InstallationPlatform,
-        InstallationStatus, MediaType, RelativePath,
+        InstallationStatus, MediaType, RelativePath, review_status,
     },
     package::{CatalogPackageContext, SourceArtifact},
     scanner::{
@@ -179,18 +179,29 @@ impl InstallationFromScanService {
                 &updated_at,
             )?;
         }
-        if detection.catalog_identity.is_none() {
+        // A package keeps the classifier's suggestion, so the identity the
+        // user gives it makes it ready as a matched package is. Until then
+        // `review_status` keeps a work without any identity in review.
+        if detection.catalog_identity.is_none() && detection.package_inspection.is_none() {
             detection.suggested_status = InstallationStatus::NeedsReview;
         }
+        // The classifier offers an archive only when it sees one, so the
+        // volumes of a `.partN.rar` set leave it nothing. They are one
+        // archive, ready as a single archive is.
+        if detection.package_inspection.is_some() && detection.launch_candidates.is_empty() {
+            detection.suggested_status = InstallationStatus::Ready;
+        }
 
+        let platform = installation_platform(&selection.root.platform);
+        let overrides = InstallationOverrides::default();
         let installation = Installation {
             id: installation_id,
             scan_root_id: Some(selection.root.id.clone()),
             root_path: selection.root.display_path,
-            platform: installation_platform(&selection.root.platform),
-            status: detection.suggested_status,
+            platform,
+            status: review_status(&detection, &overrides, platform),
             detection,
-            overrides: InstallationOverrides::default(),
+            overrides,
             discovered_at: selection.session.started_at,
             updated_at,
         };
@@ -702,15 +713,22 @@ mod tests {
     use std::sync::Mutex;
 
     use dla_domain::{
+        CatalogRomContents, CatalogWorkDetail,
         installation::{
             ContentItemOverride, InstallationDetection, LaunchActionKind, LaunchTarget,
             ManualLaunchSelection, MediaType, RelativePath,
+        },
+        package::{
+            ArchiveFormat, PackageManifest, PackageManifestEntry, PackageSafety, PackageSourceSet,
+            PackageSourceSetKind,
         },
         scanner::{
             ScanCounters, ScanEntryId, ScanEntryKind, ScanMatchCandidate, ScanMatchConfidence,
             ScanOptions, ScanRootId,
         },
     };
+
+    use crate::catalog::{CatalogContext, CatalogContextQuery, CatalogPage, CatalogQuery};
 
     use super::*;
 
@@ -958,6 +976,7 @@ mod tests {
             preferred_action: Some(ManualLaunchSelection {
                 action: LaunchActionKind::LaunchExecutable,
                 target: LaunchTarget::RelativePath(game.clone()),
+                chosen_by: Default::default(),
             }),
             content_items: vec![ContentItemOverride {
                 relative_path: game,
@@ -975,6 +994,114 @@ mod tests {
 
         assert_eq!(refreshed.overrides, existing.overrides);
         assert_eq!(refreshed.discovered_at, existing.discovered_at);
+    }
+
+    /// An archive holding one program.
+    struct OneProgram;
+
+    impl PackageManifestReader for OneProgram {
+        fn read_manifest(
+            &self,
+            _root_path: &str,
+            _source_set: &PackageSourceSet,
+        ) -> Result<PackageManifest, PackageManifestError> {
+            Ok(PackageManifest {
+                format: ArchiveFormat::Rar,
+                entries: vec![PackageManifestEntry {
+                    entry_index: 0,
+                    relative_path: Some(RelativePath::parse("Work/Game.exe").expect("path")),
+                    raw_name: "Work/Game.exe".to_owned(),
+                    is_directory: false,
+                    is_symlink: false,
+                    encrypted: false,
+                    compressed_size: 7,
+                    uncompressed_size: 7,
+                    crc32: 0,
+                }],
+                file_count: 1,
+                directory_count: 0,
+                total_compressed_bytes: 7,
+                total_uncompressed_bytes: 7,
+                common_root: None,
+                safety: PackageSafety::Safe,
+                issues: Vec::new(),
+            })
+        }
+    }
+
+    struct NoReleases;
+
+    impl CatalogReader for NoReleases {
+        fn browse(&self, _: &CatalogQuery) -> Result<CatalogPage, CatalogError> {
+            unimplemented!()
+        }
+        fn context(&self, _: &CatalogContextQuery) -> Result<CatalogContext, CatalogError> {
+            unimplemented!()
+        }
+        fn read(&self, _: &str) -> Result<Option<CatalogWorkDetail>, CatalogError> {
+            Ok(None)
+        }
+        fn read_rom_contents(
+            &self,
+            _: &str,
+            _: usize,
+        ) -> Result<Option<CatalogRomContents>, CatalogError> {
+            Ok(None)
+        }
+    }
+
+    /// The two volumes of `sample-work.partN.rar`, the first one selected.
+    fn volume_set(outcome: ScanMatchOutcome) -> InstallationScanSelection {
+        let mut selection = selection(ScanStatus::Completed, outcome);
+        let first = &mut selection.entries[0];
+        first.relative_path = "sample-work.part1.rar".to_owned();
+        first.path_key = "sample-work.part1.rar".to_owned();
+        first.extension = "rar".to_owned();
+        let mut second = first.clone();
+        second.id = ScanEntryId("entry-2".to_owned());
+        second.relative_path = "sample-work.part2.rar".to_owned();
+        second.path_key = "sample-work.part2.rar".to_owned();
+        selection.entries.push(second);
+        let mut second_scope = selection.result_scopes[0].clone();
+        second_scope.candidate_entry_id = ScanEntryId("entry-2".to_owned());
+        selection.result_scopes.push(second_scope);
+        selection
+    }
+
+    #[test]
+    fn the_volumes_of_a_set_are_one_archive_ready_as_a_single_archive_is() {
+        for (outcome, status) in [
+            (ScanMatchOutcome::Matched, InstallationStatus::Ready),
+            (ScanMatchOutcome::Unmatched, InstallationStatus::NeedsReview),
+        ] {
+            let source: Arc<dyn InstallationScanSource> = Arc::new(MemorySource {
+                selection: Some(volume_set(outcome)),
+            });
+            let installation = InstallationFromScanService::with_package_inspection(
+                source,
+                Arc::new(MemoryStore::default()),
+                Arc::new(OneProgram),
+                Arc::new(NoReleases),
+            )
+            .create_or_refresh(request())
+            .expect("installation");
+
+            let detection = &installation.detection;
+            assert_eq!(detection.content_items.len(), 2, "{outcome:?}");
+            assert!(detection.launch_candidates.is_empty(), "{outcome:?}");
+            assert_eq!(
+                detection
+                    .package_inspection
+                    .as_ref()
+                    .and_then(|inspection| inspection.source_set.as_ref())
+                    .map(|set| (set.kind, set.volumes.len())),
+                Some((PackageSourceSetKind::MultipartRar, 2))
+            );
+            assert_eq!(detection.suggested_status, InstallationStatus::Ready);
+            // A work no catalog work matched waits for the identity the
+            // install confirms.
+            assert_eq!(installation.status, status, "{outcome:?}");
+        }
     }
 
     fn service(

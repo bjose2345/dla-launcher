@@ -15,13 +15,14 @@ use dla_application::translation::{
     TranslationError, TranslationPack, TranslationPacks, has_japanese, text_key, validate_pictures,
     validate_speakers,
 };
+use dla_domain::fix::FixLetter;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
-/// Every work's overlays: translations now, file fixes later.
+/// Every work's overlays: translations and file fixes.
 pub const OVERLAYS: &str = "/overlays/dlsite";
-/// The list of works with a pack.
+/// The list of works with a pack, and of fixes.
 pub const INDEX: &str = "/overlays/dlsite/index.json";
 const LANGUAGE: &str = "en";
 /// 2 holds texts and names, 3 adds speaker corrections, 4 adds images and
@@ -30,13 +31,13 @@ const FORMAT: u32 = 4;
 const SPEAKERS_FORMAT: u32 = 3;
 /// The longest Japanese a line may bring: a label, not a passage.
 const MAX_OWN_SOURCE_CHARS: usize = 60;
-const MAX_SMALL_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const MAX_SMALL_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_ZIP_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PACK_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_LINE_CHARS: usize = 4_000;
 // The list changes when we publish; reading it once an hour is plenty.
 const INDEX_LIFETIME: Duration = Duration::from_secs(60 * 60);
-const MANIFEST_FILE: &str = "manifest.json";
+pub(crate) const MANIFEST_FILE: &str = "manifest.json";
 const TEXTS_FILE: &str = "texts.jsonl";
 const NAMES_FILE: &str = "names.jsonl";
 const GLOSSARY_FILE: &str = "glossary.json";
@@ -108,9 +109,32 @@ fn file_error(error: std::io::Error) -> FileError {
     }
 }
 
+/// The DLA archive's packs and fixes, read through one copy of the index.
 pub struct ArchivePacks {
-    files: Arc<dyn ArchiveFiles>,
-    index: Mutex<Option<(Instant, BTreeMap<String, String>)>>,
+    pub(crate) files: Arc<dyn ArchiveFiles>,
+    index: Mutex<Option<(Instant, Listed)>>,
+}
+
+/// What the index lists.
+#[derive(Clone)]
+pub(crate) struct Listed {
+    /// Each work with a pack in the launcher's language, and when its newest
+    /// translation was made.
+    works: BTreeMap<String, String>,
+    /// The highest fix letter of each work's version days.
+    fixes: BTreeMap<String, BTreeMap<String, FixLetter>>,
+}
+
+impl Listed {
+    pub(crate) fn latest_fix(&self, work: &str, day: &str) -> Option<FixLetter> {
+        self.fixes.get(work)?.get(day).copied()
+    }
+}
+
+/// Why the index could not be read.
+pub(crate) enum Unlisted {
+    File(FileError),
+    Invalid(TranslationError),
 }
 
 impl ArchivePacks {
@@ -119,6 +143,25 @@ impl ArchivePacks {
             files,
             index: Mutex::new(None),
         }
+    }
+
+    /// The index, from a copy at most an hour old unless `fresh`. Only a
+    /// list read is kept, so one published since shows the next time.
+    pub(crate) fn listed(&self, fresh: bool) -> Result<Listed, Unlisted> {
+        let mut cached = self.index.lock().unwrap_or_else(PoisonError::into_inner);
+        if !fresh
+            && let Some((read_at, listed)) = cached.as_ref()
+            && read_at.elapsed() < INDEX_LIFETIME
+        {
+            return Ok(listed.clone());
+        }
+        let bytes = self
+            .files
+            .read(INDEX, MAX_SMALL_BYTES)
+            .map_err(Unlisted::File)?;
+        let listed = read_index(&bytes).map_err(Unlisted::Invalid)?;
+        *cached = Some((Instant::now(), listed.clone()));
+        Ok(listed)
     }
 
     fn manifest(&self, folder: &str) -> Result<Manifest, FileError> {
@@ -301,24 +344,16 @@ impl TranslationPacks for ArchivePacks {
     }
 
     fn translated_works(&self) -> Result<BTreeMap<String, String>, TranslationError> {
-        let mut cached = self.index.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((read_at, works)) = cached.as_ref()
-            && read_at.elapsed() < INDEX_LIFETIME
-        {
-            return Ok(works.clone());
-        }
-        let works = match self.files.read(INDEX, MAX_SMALL_BYTES) {
-            Ok(bytes) => read_index(&bytes)?,
+        match self.listed(false) {
+            Ok(listed) => Ok(listed.works),
             // Not signed in yet, nothing published yet, or not for this
-            // account: nothing to mark, and only a list read is kept, so one
-            // published since shows the next time the library asks.
-            Err(FileError::SignedOut | FileError::NotFound | FileError::Forbidden) => {
-                return Ok(BTreeMap::new());
-            }
-            Err(FileError::Other(message)) => return Err(pack_error(message)),
-        };
-        *cached = Some((Instant::now(), works.clone()));
-        Ok(works)
+            // account: nothing to mark.
+            Err(Unlisted::File(
+                FileError::SignedOut | FileError::NotFound | FileError::Forbidden,
+            )) => Ok(BTreeMap::new()),
+            Err(Unlisted::File(FileError::Other(message))) => Err(pack_error(message)),
+            Err(Unlisted::Invalid(error)) => Err(error),
+        }
     }
 }
 
@@ -341,7 +376,7 @@ fn describe(error: &FileError) -> String {
 }
 
 /// A work code as the archive names folders (`RJ112559`, `VJ01006892`).
-fn safe_work(work: &str) -> bool {
+pub(crate) fn safe_work(work: &str) -> bool {
     !work.is_empty() && work.len() <= 32 && work.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
@@ -358,7 +393,7 @@ fn in_turn(folders: Vec<String>, version: Option<&str>) -> Vec<String> {
     versions
 }
 
-fn is_day(text: &str) -> bool {
+pub(crate) fn is_day(text: &str) -> bool {
     text.len() == 10
         && text.bytes().enumerate().all(|(at, byte)| {
             if at == 4 || at == 7 {
@@ -440,6 +475,10 @@ struct IndexFile {
     works: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default)]
     versions: Option<BTreeMap<String, BTreeMap<String, Vec<String>>>>,
+    /// Read loosely, entry by entry: a wrong one must never cost the
+    /// translations of every work.
+    #[serde(default)]
+    fixes: serde_json::Value,
 }
 
 /// Each work with a pack in the launcher's language, and when its newest
@@ -455,8 +494,9 @@ fn parse_index(bytes: &[u8]) -> Result<IndexFile, TranslationError> {
     Ok(index)
 }
 
-fn read_index(bytes: &[u8]) -> Result<BTreeMap<String, String>, TranslationError> {
-    Ok(parse_index(bytes)?
+fn read_index(bytes: &[u8]) -> Result<Listed, TranslationError> {
+    let index = parse_index(bytes)?;
+    let works = index
         .works
         .into_iter()
         .filter(|(work, _)| safe_work(work))
@@ -466,7 +506,39 @@ fn read_index(bytes: &[u8]) -> Result<BTreeMap<String, String>, TranslationError
                 .filter(|made| made.get(..10).is_some_and(is_day))
                 .map(|made| (work, made.clone()))
         })
-        .collect())
+        .collect();
+    Ok(Listed {
+        works,
+        fixes: read_fixes(&index.fixes),
+    })
+}
+
+/// `{"<WORK>": {"<YYYY-MM-DD>": ["C", "D"]}}`, keeping each day's highest
+/// letter. A work, day or letter of another shape is left out.
+fn read_fixes(value: &serde_json::Value) -> BTreeMap<String, BTreeMap<String, FixLetter>> {
+    let Some(works) = value.as_object() else {
+        return BTreeMap::new();
+    };
+    works
+        .iter()
+        .filter(|(work, _)| safe_work(work))
+        .filter_map(|(work, days)| {
+            let days = days
+                .as_object()?
+                .iter()
+                .filter(|(day, _)| is_day(day))
+                .filter_map(|(day, letters)| {
+                    let highest = letters
+                        .as_array()?
+                        .iter()
+                        .filter_map(|letter| letter.as_str().and_then(FixLetter::parse))
+                        .max()?;
+                    Some((day.clone(), highest))
+                })
+                .collect::<BTreeMap<_, _>>();
+            (!days.is_empty()).then(|| (work.clone(), days))
+        })
+        .collect()
 }
 
 fn read_glossary(bytes: &[u8]) -> Result<Glossary, TranslationError> {
@@ -980,6 +1052,44 @@ mod tests {
         let index = json!({"format": 1, "works": {"RJ112559": {"en": "2026-11-03T10:50:49Z"}}});
         fs::write(root.path().join("index.json"), index.to_string()).unwrap();
         assert_eq!(packs.translated_works().unwrap().len(), 1);
+    }
+
+    // Released launchers read the index with this same reader, so the
+    // `fixes` key of ADR 0093 must change nothing they offer or mark.
+    #[test]
+    fn an_index_that_lists_fixes_offers_and_marks_the_same_works() {
+        let root = tempfile::tempdir().unwrap();
+        publish(
+            root.path(),
+            "RJ1",
+            "2013-08-25",
+            "2026-11-07T12:00:00Z",
+            &line("あ", "Ah"),
+        );
+        let read = || {
+            let packs = ArchivePacks::new(Arc::new(FolderFiles::new(root.path().to_owned())));
+            let offered = offer(&packs, "RJ1", None);
+            (
+                packs.translated_works().unwrap(),
+                packs.download(&offered).unwrap(),
+                offered,
+                packs.find("RJ2", Some("2020-01-02")).unwrap(),
+            )
+        };
+        let before = read();
+        let file = root.path().join("index.json");
+        let mut index: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        index["fixes"] = json!({
+            "RJ1": {"2013-08-25": ["C", "D"]},
+            "RJ2": {"2020-01-02": ["D"]}
+        });
+        fs::write(&file, index.to_string()).unwrap();
+
+        let after = read();
+        assert_eq!(after, before);
+        assert_eq!(after.0.keys().collect::<Vec<_>>(), ["RJ1"]);
+        assert_eq!(after.3, PackLookup::None);
     }
 
     #[test]

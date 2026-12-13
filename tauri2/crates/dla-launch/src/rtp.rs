@@ -79,9 +79,12 @@ pub(crate) fn of(runtime: GameRuntime) -> &'static Rtp {
 
 /// The runtimes the ini beside `program` names: `RTP=` for VX and VX Ace,
 /// `RTP1=` to `RTP3=` for XP. A name the launcher has no download for is
-/// left out.
+/// left out. A program without an ini of its name, such as a seller's
+/// starter Play starts in the game's place, reads the engine's own
+/// `Game.ini` beside it.
 fn named(program: &Path) -> Vec<&'static Rtp> {
-    let Some(ini) = ini_beside(program).and_then(|ini| fs::read(ini).ok()) else {
+    let ini = ini_beside(program).or_else(|| ini_beside(&program.with_file_name("Game.exe")));
+    let Some(ini) = ini.and_then(|ini| fs::read(ini).ok()) else {
         return Vec::new();
     };
     // The ini is in the game's own code page; the keys and the names of
@@ -111,21 +114,6 @@ fn ini_beside(program: &Path) -> Option<PathBuf> {
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.to_lowercase() == wanted)
         })
-}
-
-/// The folder the loader keeps its Windows in: `WINEPREFIX`, or the one
-/// Ubuntu's `wine32` wrapper picks, or Wine's own.
-fn prefix(wine: &str) -> Option<PathBuf> {
-    if let Some(prefix) = std::env::var_os("WINEPREFIX").filter(|prefix| !prefix.is_empty()) {
-        return Some(PathBuf::from(prefix));
-    }
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    let loader = Path::new(wine).file_name()?.to_str()?;
-    Some(home.join(if loader == "wine32" {
-        ".wine32"
-    } else {
-        ".wine"
-    }))
 }
 
 /// Whether the registry text of a Wine prefix lists the runtime, in either
@@ -176,7 +164,7 @@ fn installed(prefix: &Path, rtp: &Rtp) -> bool {
 
 /// The first runtime `program` names that the Wine `wine` runs in lacks.
 pub(crate) fn missing(program: &Path, wine: &str) -> Option<&'static Rtp> {
-    let prefix = prefix(wine)?;
+    let prefix = crate::wine_prefix(wine)?;
     named(program)
         .into_iter()
         .find(|rtp| !installed(&prefix, rtp))
@@ -211,7 +199,7 @@ pub(crate) fn install(rtp: &Rtp, wine: &str, downloads: &Path) -> Result<(), Lau
         .status();
     let _ = fs::remove_dir_all(&setup_folder);
     let status = status.map_err(|error| failed("could not be installed", &error))?;
-    let done = prefix(wine).is_some_and(|prefix| installed(&prefix, rtp));
+    let done = crate::wine_prefix(wine).is_some_and(|prefix| installed(&prefix, rtp));
     if status.success() && done {
         Ok(())
     } else {
@@ -342,6 +330,17 @@ mod tests {
         let (_other, program) = game(b"[Game]\r\nRTP=MyOwnPack\r\n");
         assert!(names(&program).is_empty());
         assert!(names(Path::new("/nowhere/Game.exe")).is_empty());
+    }
+
+    #[test]
+    fn a_starter_beside_the_engines_program_reads_the_engines_ini() {
+        let (folder, _) = game(b"[Game]\r\nRTP=RPGVXAce\r\n");
+        let starter = folder.path().join("Start.exe");
+        fs::write(&starter, "MZ").unwrap();
+        assert_eq!(names(&starter), [GameRuntime::RpgMakerVxAce]);
+
+        fs::write(folder.path().join("Start.ini"), b"[Start]\r\nRTP=\r\n").unwrap();
+        assert!(names(&starter).is_empty());
     }
 
     #[test]
