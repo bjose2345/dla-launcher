@@ -12,7 +12,7 @@ dla-domain.workspace = true
 encoding_rs.workspace = true
 hex.workspace = true
 image.workspace = true
-log = "=0.4.34"
+log = "=0.4.35"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

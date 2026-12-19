@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "https://specifications.freedesktop.org/PolicyKit/1.0/policyconfig.dtd">
+<policyconfig>
+  <vendor>DLA Project</vendor>
+  <icon_name>dla-launcher</icon_name>
+  <action id="org.dlaproject.launcher.install-update">
+    <description>Install a DLA Launcher update</description>
+    <description xml:lang="de">Ein DLA Launcher-Update installieren</description>
+    <description xml:lang="es">Instalar una actualización de DLA Launcher</description>
+    <description xml:lang="fr">Installer une mise à jour de DLA Launcher</description>
+    <description xml:lang="it">Installare un aggiornamento di DLA Launcher</description>
+    <description xml:lang="ja">DLA Launcher のアップデートをインストール</description>
+    <description xml:lang="pt">Instalar uma atualização do DLA Launcher</description>
+    <description xml:lang="ru">Установить обновление DLA Launcher</description>
+    <message>Authentication is required to install the DLA Launcher update</message>
+    <message xml:lang="de">Zum Installieren des DLA Launcher-Updates ist eine Authentifizierung erforderlich</message>
+    <message xml:lang="es">Se requiere autenticación para instalar la actualización de DLA Launcher</message>
+    <message xml:lang="fr">Une authentification est requise pour installer la mise à jour de DLA Launcher</message>
+    <message xml:lang="it">È richiesta l’autenticazione per installare l’aggiornamento di DLA Launcher</message>
+    <message xml:lang="ja">DLA Launcher のアップデートをインストールするには認証が必要です</message>
+    <message xml:lang="pt">É necessária autenticação para instalar a atualização do DLA Launcher</message>
+    <message xml:lang="ru">Для установки обновления DLA Launcher требуется аутентификация</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/dla-launcher</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">--install-launcher-update</annotate>
+  </action>
+</policyconfig>

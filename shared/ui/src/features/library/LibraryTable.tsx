@@ -8,7 +8,7 @@ import {
   useTable,
   type SortingState,
 } from "@tanstack/react-table";
-import { ChevronDown, ChevronUp, ChevronsUpDown, ListChecks, Play } from "lucide-react";
+import { ChevronDown, ChevronUp, ChevronsUpDown, FolderOpen, ListChecks, Play } from "lucide-react";
 
 import { usePresentation } from "../../preferences/PresentationProvider";
 import { ArchiveTranslationBadge } from "../translation/TranslatedWorks";
@@ -178,7 +178,9 @@ export function LibraryTable({
           ? t(mediaActionMessageKey(action))
           : action === "launch_executable"
             ? t("detail.play")
-            : t("library.setUp");
+            : entry.opensFolder
+              ? t("addon.openFolder")
+              : t("library.setUp");
         return (
           <span className="library-table-actions">
             <button
@@ -189,7 +191,9 @@ export function LibraryTable({
               disabled={collectionState(entry) === "running"}
               onClick={() => onActivate(entry)}
             >
-              {action ? <Play fill="currentColor" aria-hidden="true" /> : <ListChecks aria-hidden="true" />}
+              {action
+                ? <Play fill="currentColor" aria-hidden="true" />
+                : entry.opensFolder ? <FolderOpen aria-hidden="true" /> : <ListChecks aria-hidden="true" />}
             </button>
             <LibraryWorkMenu
               className="library-table-menu"

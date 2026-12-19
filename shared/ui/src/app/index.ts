@@ -7,7 +7,8 @@ export { installRenderWatchdog } from "./renderWatchdog";
 export { installRenderingCapabilities, renderingCapabilities } from "./renderingCapabilities";
 export { installVideoCapabilities, videoCapabilities } from "./videoCapabilities";
 export type { RenderingCapabilities } from "./renderingCapabilities";
-export { copyText, installClipboardWriter } from "./clipboard";
+export { copyText, installClipboardReader, installClipboardWriter } from "./clipboard";
+export { TextFieldMenu } from "./TextFieldMenu";
 export { markCoverSource, withCoverTransition } from "./coverTransition";
 export {
   installReadOnlyDeepLinkNavigation,

@@ -1,13 +1,13 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
 use dla_detection::{MultipartVolumeName, discover_package_source_set};
 use dla_domain::{
     CatalogRom,
-    installation::{Installation, InstallationId, ManualCatalogIdentity},
-    package::GameVersion,
+    installation::{Installation, InstallationId, InstallationStatus, ManualCatalogIdentity},
+    package::{GameVersion, PackageInspection, PackageSafety},
     scanner::{
         ScanEntry, ScanEntryId, ScanEntryKind, ScanEvidenceKind, ScanMatchConfidence,
         ScanMatchOutcome, ScanResult, ScanResultId, ScanRootId, ScanSessionId, ScanStatus,
@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    catalog::CatalogReader,
+    catalog::{CatalogError, CatalogReader},
+    delivery::newest_release,
     installation::{InstallationLibrary, InstallationLibraryError, InstallationStore},
     installation_from_scan::{
         CreateInstallationFromScanRequest, InstallationFromScanService,
@@ -203,6 +204,8 @@ pub enum ScanFindingRefusal {
     Mixed,
     Incomplete,
     Failed,
+    /// An add-on whose base the Library holds no entry of (ADR 0106).
+    NeedsBase,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -267,6 +270,97 @@ pub trait IgnoredScanFindingStore: Send + Sync {
     ) -> Result<(), InstallationScanSourceError>;
 }
 
+/// The base work an add-on needs, and whether the Library has it installed:
+/// an entry of it with its files in place, in any state (ADR 0106). Not
+/// installed, it may be being installed in either queue (ADR 0107).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AddonBase {
+    pub code: String,
+    pub installed: bool,
+    pub installing: bool,
+}
+
+/// Whether an install may unpack now, by the add-on rule (ADR 0107).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InstallTurn {
+    /// No add-on, or its base is installed.
+    Go,
+    /// Its base is being installed: it stays queued until that ends.
+    Wait,
+    /// Its base is not installed and nothing installs it.
+    NeedsBase,
+}
+
+/// The base work each add-on needs, from the catalog's relations (ADR 0106).
+pub trait AddonBases: Send + Sync {
+    /// The base each add-on among `work_codes` needs, by the add-on's code
+    /// in lower case. Works that are no add-on are left out.
+    fn bases_of(&self, work_codes: &[String]) -> Result<HashMap<String, AddonBase>, CatalogError>;
+
+    /// Whether an install of `work_code` may unpack now. A catalog that
+    /// cannot say which works are add-ons lets it go.
+    fn install_turn(&self, work_code: &str) -> InstallTurn {
+        match self
+            .bases_of(&[work_code.to_owned()])
+            .map(|mut bases| bases.remove(&work_code.trim().to_lowercase()))
+        {
+            Ok(Some(base)) if base.installing => InstallTurn::Wait,
+            Ok(Some(base)) if !base.installed => InstallTurn::NeedsBase,
+            _ => InstallTurn::Go,
+        }
+    }
+}
+
+/// What of a work can be installed from this PC without a download
+/// (ADR 0107).
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkOnThisPc {
+    /// The Library's entry of the work whose archive waits to be unpacked.
+    pub pending: Option<PendingInstall>,
+    /// The copy the newest scan found that the Library does not hold.
+    pub copy: Option<FoundCopy>,
+    /// The Archive's newest release, when the copy holds an older one.
+    pub archive_newer: Option<GameVersion>,
+}
+
+impl WorkOnThisPc {
+    pub fn pending_present(&self) -> bool {
+        self.pending.as_ref().is_some_and(|pending| pending.present)
+    }
+
+    /// Whether anything here can be installed without a download.
+    pub fn installable(&self) -> bool {
+        self.pending_present() || self.copy.is_some()
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingInstall {
+    pub installation_id: InstallationId,
+    /// Every file of its archive is still where it was added from.
+    pub present: bool,
+}
+
+/// A copy of a work that a scan found ready to add, whose files are still
+/// in place.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundCopy {
+    pub session_id: ScanSessionId,
+    pub key: String,
+    pub kind: ScanFindingKind,
+    /// The finding's path below the scan root, or the root's own name.
+    pub name: String,
+    pub file_count: u64,
+    pub size_bytes: u64,
+    pub volume_count: usize,
+    /// The release its archive holds, when the catalog knows the archive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release: Option<GameVersion>,
+}
+
 pub struct ScanFindingService {
     source: Arc<dyn InstallationScanSource>,
     ignored: Arc<dyn IgnoredScanFindingStore>,
@@ -274,6 +368,7 @@ pub struct ScanFindingService {
     installations: Arc<InstallationFromScanService>,
     review: Arc<InstallationReviewService>,
     versions: Option<Versions>,
+    addons: Option<Arc<dyn AddonBases>>,
 }
 
 /// What tells which release an archive holds and which one is unpacked.
@@ -297,7 +392,15 @@ impl ScanFindingService {
             installations,
             review,
             versions: None,
+            addons: None,
         }
+    }
+
+    /// With these, the Scanner refuses an add-on whose base the Library
+    /// lacks, and an add-on joins the Library ready without a program.
+    pub fn with_addons(mut self, addons: Arc<dyn AddonBases>) -> Self {
+        self.addons = Some(addons);
+        self
     }
 
     /// With these, a finding says which release its archive holds and
@@ -458,6 +561,339 @@ impl ScanFindingService {
         Ok(())
     }
 
+    /// Adds findings from the Scanner, as [`Self::add`] does, under the
+    /// add-on rule of ADR 0106: an add-on whose base is not installed is
+    /// refused, unless the same request adds that base. Such bases are added
+    /// first, whatever the order asked. A base added as a folder or file is
+    /// installed at once, so its add-ons follow; a base added as an archive
+    /// only waits to be installed, so only an add-on that is an archive
+    /// follows it, queued after it, and the install queue checks the base
+    /// again before it unpacks the add-on. An archive add-on whose base is
+    /// being installed already, downloaded or from this PC, is queued too
+    /// and waits for it (ADR 0107). The outcomes come in the order the works
+    /// were added. A catalog that cannot say which works are add-ons leaves
+    /// adding as it was, as Install does.
+    pub fn add_from_scanner(
+        &self,
+        request: AddScanFindingsRequest,
+        reviewed_at: &str,
+    ) -> Result<Vec<AddedScanFinding>, ScanFindingError> {
+        if self.addons.is_none() {
+            return self.add(request, reviewed_at);
+        }
+        let list = self.list(&request.session_id)?;
+        let by_key = list
+            .findings
+            .iter()
+            .map(|finding| (finding.key.as_str(), finding))
+            .collect::<HashMap<_, _>>();
+        let items = request.findings;
+        let works = items
+            .iter()
+            .map(|item| {
+                by_key
+                    .get(item.key.as_str())
+                    .and_then(|finding| work_to_add(finding, item))
+            })
+            .collect::<Vec<_>>();
+        let codes = works
+            .iter()
+            .flatten()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let bases = self.addon_bases(&codes);
+        let mut installed = bases
+            .values()
+            .filter(|base| base.installed)
+            .map(|base| base.code.to_lowercase())
+            .collect::<HashSet<_>>();
+        // Bases being installed from an archive, by this request or before.
+        let mut queued = bases
+            .values()
+            .filter(|base| base.installing)
+            .map(|base| base.code.to_lowercase())
+            .collect::<HashSet<_>>();
+        let base_of = |index: usize| {
+            works[index]
+                .as_ref()
+                .and_then(|code| bases.get(&code.to_lowercase()))
+                .map(|base| base.code.to_lowercase())
+        };
+        let is_archive = |index: usize| {
+            by_key
+                .get(items[index].key.as_str())
+                .is_some_and(|finding| finding.kind == ScanFindingKind::Archive)
+        };
+        let mut added = items.iter().map(|_| None).collect::<Vec<_>>();
+        let mut order = Vec::with_capacity(items.len());
+        let mut waiting = (0..items.len()).collect::<Vec<_>>();
+        while !waiting.is_empty() {
+            let mut later = Vec::new();
+            for &index in &waiting {
+                if let Some(base) = base_of(index)
+                    && !installed.contains(&base)
+                    && !(queued.contains(&base) && is_archive(index))
+                {
+                    let coming = (0..items.len()).any(|other| {
+                        other != index
+                            && added[other].is_none()
+                            && works[other]
+                                .as_ref()
+                                .is_some_and(|code| code.eq_ignore_ascii_case(&base))
+                    });
+                    if coming {
+                        later.push(index);
+                    } else {
+                        added[index] = Some(needs_base(&items[index]));
+                        order.push(index);
+                    }
+                    continue;
+                }
+                let outcome = self.add_one(
+                    &request.session_id,
+                    &list.root_id,
+                    by_key.get(items[index].key.as_str()).copied(),
+                    items[index].clone(),
+                    reviewed_at,
+                );
+                if let Some(code) = &works[index] {
+                    match outcome {
+                        AddedScanFinding::Added { .. } => {
+                            installed.insert(code.to_lowercase());
+                        }
+                        AddedScanFinding::NeedsInstall { .. } => {
+                            queued.insert(code.to_lowercase());
+                        }
+                        AddedScanFinding::AlreadyInLibrary { .. }
+                        | AddedScanFinding::Refused { .. } => {}
+                    }
+                }
+                added[index] = Some(outcome);
+                order.push(index);
+            }
+            // Add-ons that wait only on each other have no base to come.
+            if later.len() == waiting.len() {
+                for index in later {
+                    added[index] = Some(needs_base(&items[index]));
+                    order.push(index);
+                }
+                break;
+            }
+            waiting = later;
+        }
+        Ok(order
+            .into_iter()
+            .filter_map(|index| added[index].take())
+            .collect())
+    }
+
+    /// Whether the Library's "+ Add" may bring `finding` in as `item` asks,
+    /// checked before any of its files move, are copied or are unpacked
+    /// (ADR 0045): the catalog work is chosen, and an add-on's base is
+    /// installed (ADR 0106). A catalog or Library that cannot say which
+    /// works are add-ons leaves adding as it was.
+    pub fn check_before_adding(
+        &self,
+        finding: &ScanFinding,
+        item: &AddScanFinding,
+    ) -> Result<(), ScanFindingRefusal> {
+        chosen_identity(finding, item)?;
+        match work_to_add(finding, item) {
+            Some(work) => self.check_base_of(&work),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the install queue may unpack the archive of `installation_id`
+    /// now, asked when its turn comes and before anything is unpacked: an
+    /// add-on is installed only once its base is, and waits while its base
+    /// is being installed in either queue (ADR 0106, ADR 0107). `identity`
+    /// is the one the add chose, which the install will confirm; without one
+    /// the entry's own work counts, and a work added as unknown is held to
+    /// none.
+    pub fn install_turn(
+        &self,
+        installation_id: &InstallationId,
+        identity: Option<&ManualCatalogIdentity>,
+    ) -> InstallTurn {
+        let work = match identity {
+            Some(ManualCatalogIdentity::CatalogWork { work_code }) => Some(work_code.clone()),
+            Some(ManualCatalogIdentity::Unidentified) => None,
+            None => self
+                .library
+                .read(installation_id)
+                .ok()
+                .flatten()
+                .and_then(|installation| {
+                    installation
+                        .effective_catalog_work_code()
+                        .map(str::to_owned)
+                }),
+        };
+        match (work, &self.addons) {
+            (Some(work), Some(addons)) => addons.install_turn(&work),
+            _ => InstallTurn::Go,
+        }
+    }
+
+    /// What of `work_code` can be installed from this PC (ADR 0107): the
+    /// Library's entry whose archive waits to be unpacked, and the copy the
+    /// scan `session_id` found that suits best. A work the Library has
+    /// installed has nothing to install. Only files `exists` still finds,
+    /// by folder and path below it, count; a scan that has not completed
+    /// found nothing.
+    pub fn on_this_pc(
+        &self,
+        work_code: &str,
+        session_id: Option<&ScanSessionId>,
+        exists: &dyn Fn(&str, &str) -> bool,
+    ) -> Result<WorkOnThisPc, ScanFindingError> {
+        let code = work_code.trim();
+        if code.is_empty() {
+            return Ok(WorkOnThisPc::default());
+        }
+        let installations = self.library.list()?;
+        let entries = installations
+            .iter()
+            .filter(|installation| {
+                installation
+                    .effective_catalog_work_code()
+                    .is_some_and(|entry| entry.eq_ignore_ascii_case(code))
+            })
+            .collect::<Vec<_>>();
+        if entries
+            .iter()
+            .any(|entry| entry.detection.package_inspection.is_none())
+        {
+            return Ok(WorkOnThisPc::default());
+        }
+        let ids = entries
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect::<Vec<_>>();
+        let unpacked = match &self.versions {
+            Some(versions) if !ids.is_empty() => versions.prepared.read_prepared_packages(&ids)?,
+            _ => Vec::new(),
+        };
+        if !unpacked.is_empty() {
+            return Ok(WorkOnThisPc::default());
+        }
+        let pending = entries
+            .iter()
+            .filter_map(|entry| {
+                let inspection = entry.detection.package_inspection.as_ref()?;
+                (inspection.safety == PackageSafety::Safe).then(|| PendingInstall {
+                    installation_id: entry.id.clone(),
+                    present: archive_paths(inspection)
+                        .iter()
+                        .all(|path| exists(&entry.root_path, path)),
+                })
+            })
+            .reduce(|first, other| if first.present { first } else { other });
+
+        let Some(session_id) = session_id else {
+            return Ok(WorkOnThisPc {
+                pending,
+                ..WorkOnThisPc::default()
+            });
+        };
+        let list = match self.list(session_id) {
+            Ok(list) => list,
+            Err(ScanFindingError::SessionNotFound) => {
+                return Ok(WorkOnThisPc {
+                    pending,
+                    ..WorkOnThisPc::default()
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        let newest = self.newest_archive_release(code);
+        let copy = list
+            .findings
+            .iter()
+            .filter(|finding| {
+                finding.state == ScanFindingState::Ready
+                    && !finding.ignored
+                    && finding.in_library.is_none()
+                    && finding
+                        .work_code
+                        .as_deref()
+                        .is_some_and(|found| found.eq_ignore_ascii_case(code))
+                    && !finding.files.is_empty()
+                    && finding
+                        .files
+                        .iter()
+                        .all(|file| exists(&list.root_path, file))
+            })
+            .min_by_key(|finding| copy_rank(finding.release.as_ref(), newest.as_ref()))
+            .map(|finding| FoundCopy {
+                session_id: list.session_id.clone(),
+                key: finding.key.clone(),
+                kind: finding.kind,
+                name: if finding.relative_path.is_empty() {
+                    root_name(&list.root_path)
+                } else {
+                    finding.relative_path.clone()
+                },
+                file_count: finding.file_count,
+                size_bytes: finding.size_bytes,
+                volume_count: finding.volume_count,
+                release: finding.release.clone(),
+            });
+        let archive_newer = match (&copy, newest) {
+            (
+                Some(FoundCopy {
+                    release: Some(found),
+                    ..
+                }),
+                Some(newest),
+            ) if found.day < newest.day => Some(newest),
+            _ => None,
+        };
+        Ok(WorkOnThisPc {
+            pending,
+            copy,
+            archive_newer,
+        })
+    }
+
+    /// The newest release the Archive can give of a work: the catalog's
+    /// newest complete one.
+    fn newest_archive_release(&self, work_code: &str) -> Option<GameVersion> {
+        let detail = self.versions.as_ref()?.catalog.read(work_code).ok()??;
+        let release = newest_release(&detail.roms).ok()?;
+        let version = release.version.trim();
+        let found = GameVersion {
+            day: release.update_date.trim().get(..10)?.to_owned(),
+            version: (!version.is_empty()).then(|| version.to_owned()),
+        };
+        found.is_sound().then_some(found)
+    }
+
+    fn check_base_of(&self, work: &str) -> Result<(), ScanFindingRefusal> {
+        match self
+            .addon_bases(&[work.to_owned()])
+            .remove(&work.to_lowercase())
+        {
+            Some(base) if !base.installed => Err(ScanFindingRefusal::NeedsBase),
+            _ => Ok(()),
+        }
+    }
+
+    /// The base each add-on among `work_codes` needs, by the add-on's code in
+    /// lower case; none without the catalog's relations or when the catalog
+    /// cannot say.
+    pub fn addon_bases(&self, work_codes: &[String]) -> HashMap<String, AddonBase> {
+        match &self.addons {
+            Some(addons) if !work_codes.is_empty() => {
+                addons.bases_of(work_codes).unwrap_or_default()
+            }
+            _ => HashMap::new(),
+        }
+    }
+
     /// Adds findings in one step: a folder or file joins the Library at once
     /// with its recommended start action; an archive is created and waits to
     /// be installed.
@@ -576,10 +1012,12 @@ impl ScanFindingService {
                 .then(|| installation.detection.recommended_launch())
                 .flatten()
         });
+        let catalog_identity = identity.or_else(|| overrides.catalog_identity.clone());
+        self.ready_addon(installation, catalog_identity.as_ref(), reviewed_at)?;
         self.review.save(
             InstallationReviewRequest {
                 installation_id: installation.id.clone(),
-                catalog_identity: identity.or_else(|| overrides.catalog_identity.clone()),
+                catalog_identity,
                 custom_title: overrides.custom_title.clone(),
                 preferred_action,
                 content_items: overrides.content_items.clone(),
@@ -587,15 +1025,71 @@ impl ScanFindingService {
             reviewed_at.to_owned(),
         )
     }
+
+    /// An add-on starts nothing by itself (ADR 0106): one whose files hold
+    /// no program joins the Library ready, as a downloaded one does, and
+    /// does not wait for a review.
+    fn ready_addon(
+        &self,
+        installation: &Installation,
+        identity: Option<&ManualCatalogIdentity>,
+        updated_at: &str,
+    ) -> Result<(), InstallationLibraryError> {
+        let Some(addons) = &self.addons else {
+            return Ok(());
+        };
+        let work_code = match identity {
+            Some(ManualCatalogIdentity::CatalogWork { work_code }) => work_code.as_str(),
+            Some(ManualCatalogIdentity::Unidentified) => return Ok(()),
+            None => match &installation.detection.catalog_identity {
+                Some(detected) => detected.work_code.as_str(),
+                None => return Ok(()),
+            },
+        };
+        let addon = addons
+            .bases_of(&[work_code.to_owned()])
+            .is_ok_and(|bases| bases.contains_key(&work_code.trim().to_lowercase()));
+        if !addon {
+            return Ok(());
+        }
+        let Some(current) = self.library.read(&installation.id)? else {
+            return Ok(());
+        };
+        if current.detection.suggested_status == InstallationStatus::Ready {
+            return Ok(());
+        }
+        let mut detection = current.detection;
+        detection.suggested_status = InstallationStatus::Ready;
+        self.library
+            .replace_detection(&installation.id, detection, updated_at.to_owned())?;
+        Ok(())
+    }
 }
 
-/// The catalog identity adding a finding would save, or why it cannot be
-/// added, checked before anything is moved for it.
-pub fn identity_for_add(
-    finding: &ScanFinding,
-    item: &AddScanFinding,
-) -> Result<Option<ManualCatalogIdentity>, ScanFindingRefusal> {
-    chosen_identity(finding, item)
+/// The catalog work adding `item` would give the Library an entry of: none
+/// when the Library holds these files already, when the finding cannot be
+/// added as asked, or when it is added as an unknown work.
+pub fn work_to_add(finding: &ScanFinding, item: &AddScanFinding) -> Option<String> {
+    if finding
+        .in_library
+        .as_ref()
+        .is_some_and(|in_library| in_library.same_files)
+    {
+        return None;
+    }
+    match chosen_identity(finding, item).ok()? {
+        Some(ManualCatalogIdentity::CatalogWork { work_code }) => Some(work_code),
+        Some(ManualCatalogIdentity::Unidentified) => None,
+        None => finding.work_code.clone(),
+    }
+}
+
+fn needs_base(item: &AddScanFinding) -> AddedScanFinding {
+    AddedScanFinding::Refused {
+        key: item.key.clone(),
+        reason: ScanFindingRefusal::NeedsBase,
+        detail: String::new(),
+    }
 }
 
 fn found_update(list: &ScanFindingList, finding: &ScanFinding) -> Option<FoundUpdate> {
@@ -653,6 +1147,34 @@ fn release_of(roms: &[CatalogRom], archive: &ArchiveFacts) -> Option<GameVersion
         found = Some(release);
     }
     found
+}
+
+/// How well a found copy suits installing from this PC, the best first:
+/// the Archive's newest release or a later one, then a copy of a version
+/// the launcher cannot tell, then older releases, the newest first.
+fn copy_rank(
+    release: Option<&GameVersion>,
+    newest: Option<&GameVersion>,
+) -> (u8, std::cmp::Reverse<String>) {
+    match (release, newest) {
+        (Some(found), Some(newest)) if found.day < newest.day => {
+            (2, std::cmp::Reverse(found.day.clone()))
+        }
+        (Some(found), _) => (0, std::cmp::Reverse(found.day.clone())),
+        (None, _) => (1, std::cmp::Reverse(String::new())),
+    }
+}
+
+/// The paths below the entry's folder of every file of its archive.
+fn archive_paths(inspection: &PackageInspection) -> Vec<String> {
+    match &inspection.source_set {
+        Some(set) if !set.volumes.is_empty() => set
+            .volumes
+            .iter()
+            .map(|volume| volume.relative_path.as_str().to_owned())
+            .collect(),
+        _ => vec![inspection.source.relative_path.as_str().to_owned()],
+    }
 }
 
 fn root_name(root_path: &str) -> String {
@@ -1258,14 +1780,14 @@ mod tests {
     use std::sync::Mutex;
 
     use dla_domain::{
-        CatalogWork, CatalogWorkDetail,
+        CatalogRomContents, CatalogWork, CatalogWorkDetail,
         installation::{
             InstallationDetection, InstallationOverrides, InstallationPlatform, InstallationStatus,
-            LaunchActionKind, LaunchTarget,
+            LaunchActionKind, LaunchTarget, RelativePath,
         },
         package::{
-            ArchiveRetentionPolicy, PackageSourceSet, PackageSourceSetKind,
-            PreparedPackageInstallation,
+            ArchiveFormat, ArchiveRetentionPolicy, PackageManifest, PackageManifestEntry,
+            PackageSafety, PackageSourceSet, PackageSourceSetKind, PreparedPackageInstallation,
         },
         scanner::{
             ScanCounters, ScanEntryPresence, ScanMatchCandidate, ScanOptions, ScanRoot, ScanSession,
@@ -1278,6 +1800,7 @@ mod tests {
             ArchiveHash, CatalogArchiveIdentity, CatalogIdentityError, CatalogIdentityReader,
         },
         installation_from_scan::InstallationScanSelection,
+        package_inspection::{PackageManifestError, PackageManifestReader},
     };
 
     use super::*;
@@ -1408,12 +1931,18 @@ mod tests {
 
         fn replace_detection(
             &self,
-            _installation_id: &InstallationId,
-            _detection: &InstallationDetection,
+            installation_id: &InstallationId,
+            detection: &InstallationDetection,
             _status: InstallationStatus,
-            _updated_at: &str,
+            updated_at: &str,
         ) -> Result<(), InstallationLibraryError> {
-            unreachable!()
+            let mut installations = self.installations.lock().expect("installations");
+            let installation = installations
+                .iter_mut()
+                .find(|installation| &installation.id == installation_id)
+                .ok_or_else(|| InstallationLibraryError::NotFound(installation_id.0.clone()))?;
+            installation.replace_detection(detection.clone(), updated_at.to_owned())?;
+            Ok(())
         }
 
         fn replace_overrides(
@@ -1636,8 +2165,8 @@ mod tests {
     fn collection() -> InstallationScanSnapshot {
         snapshot(&[
             matched("RJ01000001.zip", "RJ01000001", ScanMatchConfidence::Exact),
-            file("KUNOICHI RED/Game.exe"),
-            file("KUNOICHI RED/data/map.dat"),
+            file("KUMQUAT MOTHS/Game.exe"),
+            file("KUMQUAT MOTHS/data/map.dat"),
             matched(
                 "RJ01000002 voice/01.mp3",
                 "RJ01000002",
@@ -1792,7 +2321,7 @@ mod tests {
                 ("bundle", ScanFindingKind::Folder, ScanFindingState::Mixed),
                 ("kanojo", ScanFindingKind::Folder, ScanFindingState::Choose),
                 (
-                    "KUNOICHI RED",
+                    "KUMQUAT MOTHS",
                     ScanFindingKind::Folder,
                     ScanFindingState::Unknown
                 ),
@@ -1856,7 +2385,7 @@ mod tests {
                 AddScanFindingsRequest {
                     session_id: session(),
                     findings: vec![AddScanFinding {
-                        key: "directory:kunoichi red".to_owned(),
+                        key: "directory:kumquat moths".to_owned(),
                         work_code: None,
                         unknown: true,
                     }],
@@ -1890,12 +2419,12 @@ mod tests {
         assert_eq!(preferred.action, LaunchActionKind::LaunchExecutable);
         assert!(matches!(
             preferred.target,
-            LaunchTarget::RelativePath(path) if path.as_str() == "KUNOICHI RED/Game.exe"
+            LaunchTarget::RelativePath(path) if path.as_str() == "KUMQUAT MOTHS/Game.exe"
         ));
 
         let listed = fixture.service.list(&session()).expect("findings");
         assert_eq!(
-            finding(&listed, "KUNOICHI RED").in_library,
+            finding(&listed, "KUMQUAT MOTHS").in_library,
             Some(ScanFindingInLibrary {
                 installation_id: installation.id.clone(),
                 same_files: true,
@@ -2038,13 +2567,685 @@ mod tests {
         );
     }
 
+    /// The catalog's add-on relations, each add-on with the base it needs.
+    /// A base is installed when the Library holds an entry of it with no
+    /// archive left to unpack, as the add-on service counts it.
+    struct Bases {
+        pairs: &'static [(&'static str, &'static str)],
+        store: Arc<MemoryStore>,
+        /// Bases being installed in a queue.
+        installing: &'static [&'static str],
+    }
+
+    impl AddonBases for Bases {
+        fn bases_of(
+            &self,
+            work_codes: &[String],
+        ) -> Result<HashMap<String, AddonBase>, CatalogError> {
+            let installed = self
+                .store
+                .list()
+                .expect("library")
+                .iter()
+                .filter(|installation| installation.detection.package_inspection.is_none())
+                .filter_map(|installation| installation.effective_catalog_work_code())
+                .map(str::to_lowercase)
+                .collect::<HashSet<_>>();
+            Ok(self
+                .pairs
+                .iter()
+                .filter(|(addon, _)| {
+                    work_codes
+                        .iter()
+                        .any(|code| code.eq_ignore_ascii_case(addon))
+                })
+                .map(|(addon, base)| {
+                    (
+                        addon.to_lowercase(),
+                        AddonBase {
+                            code: (*base).to_owned(),
+                            installed: installed.contains(&base.to_lowercase()),
+                            installing: !installed.contains(&base.to_lowercase())
+                                && self.installing.contains(base),
+                        },
+                    )
+                })
+                .collect())
+        }
+    }
+
+    struct Unreadable;
+
+    impl AddonBases for Unreadable {
+        fn bases_of(
+            &self,
+            _work_codes: &[String],
+        ) -> Result<HashMap<String, AddonBase>, CatalogError> {
+            Err(CatalogError::persistence("catalog closed"))
+        }
+    }
+
+    /// Archives that hold one file, so an added archive waits to be
+    /// installed.
+    struct OneFile;
+
+    impl PackageManifestReader for OneFile {
+        fn read_manifest(
+            &self,
+            _root_path: &str,
+            _source_set: &PackageSourceSet,
+        ) -> Result<PackageManifest, PackageManifestError> {
+            Ok(PackageManifest {
+                format: ArchiveFormat::Zip,
+                entries: vec![PackageManifestEntry {
+                    entry_index: 0,
+                    relative_path: Some(RelativePath::parse("data.dat").expect("path")),
+                    raw_name: "data.dat".to_owned(),
+                    is_directory: false,
+                    is_symlink: false,
+                    encrypted: false,
+                    compressed_size: 7,
+                    uncompressed_size: 7,
+                    crc32: 0,
+                }],
+                file_count: 1,
+                directory_count: 0,
+                total_compressed_bytes: 7,
+                total_uncompressed_bytes: 7,
+                common_root: None,
+                safety: PackageSafety::Safe,
+                issues: Vec::new(),
+            })
+        }
+    }
+
+    struct NoReleases;
+
+    impl CatalogReader for NoReleases {
+        fn browse(&self, _: &CatalogQuery) -> Result<CatalogPage, CatalogError> {
+            unimplemented!()
+        }
+        fn context(&self, _: &CatalogContextQuery) -> Result<CatalogContext, CatalogError> {
+            unimplemented!()
+        }
+        fn read(&self, _: &str) -> Result<Option<CatalogWorkDetail>, CatalogError> {
+            Ok(None)
+        }
+        fn read_rom_contents(
+            &self,
+            _: &str,
+            _: usize,
+        ) -> Result<Option<CatalogRomContents>, CatalogError> {
+            Ok(None)
+        }
+    }
+
+    /// A base with a program, add-ons that hold none, and a plain work.
+    fn shelf() -> InstallationScanSnapshot {
+        snapshot(&[
+            matched(
+                "RJ01000001 base/Game.exe",
+                "RJ01000001",
+                ScanMatchConfidence::Strong,
+            ),
+            matched(
+                "RJ01000002 dlc/data.dat",
+                "RJ01000002",
+                ScanMatchConfidence::Strong,
+            ),
+            matched(
+                "RJ01000003 dlc/data.dat",
+                "RJ01000003",
+                ScanMatchConfidence::Strong,
+            ),
+            matched(
+                "RJ01000004 plain/Game.exe",
+                "RJ01000004",
+                ScanMatchConfidence::Strong,
+            ),
+        ])
+    }
+
+    fn shelf_with(pairs: &'static [(&'static str, &'static str)]) -> Fixture {
+        with_bases(fixture(shelf()), pairs)
+    }
+
+    fn with_unreadable_catalog() -> Fixture {
+        let mut fixture = fixture(shelf());
+        fixture.service = fixture.service.with_addons(Arc::new(Unreadable));
+        fixture
+    }
+
+    fn with_bases(fixture: Fixture, pairs: &'static [(&'static str, &'static str)]) -> Fixture {
+        with_bases_installing(fixture, pairs, &[])
+    }
+
+    fn with_bases_installing(
+        mut fixture: Fixture,
+        pairs: &'static [(&'static str, &'static str)],
+        installing: &'static [&'static str],
+    ) -> Fixture {
+        let bases = Bases {
+            pairs,
+            store: Arc::clone(&fixture.store),
+            installing,
+        };
+        fixture.service = fixture.service.with_addons(Arc::new(bases));
+        fixture
+    }
+
+    /// As [`fixture`], with archives that wait to be installed once added.
+    fn fixture_with_archives(snapshot: InstallationScanSnapshot) -> Fixture {
+        let source: Arc<dyn InstallationScanSource> = Arc::new(MemorySource { snapshot });
+        let store = Arc::new(MemoryStore::default());
+        let ignored = Arc::new(MemoryIgnored::default());
+        let installations = Arc::new(InstallationFromScanService::with_package_inspection(
+            Arc::clone(&source),
+            store.clone(),
+            Arc::new(OneFile),
+            Arc::new(NoReleases),
+        ));
+        let review = Arc::new(InstallationReviewService::new(
+            Arc::new(MemoryCatalog),
+            store.clone(),
+        ));
+        Fixture {
+            service: ScanFindingService::new(
+                source,
+                ignored.clone(),
+                store.clone(),
+                installations,
+                review,
+            ),
+            store,
+            ignored,
+        }
+    }
+
+    /// An entry of `work_code` from an archive that is not unpacked.
+    fn not_unpacked(work_code: &str) -> Installation {
+        let (mut installation, _) = crate::start_program::tests::archive(&[]);
+        installation.id = InstallationId(format!("archive-{work_code}"));
+        installation.overrides.catalog_identity = Some(ManualCatalogIdentity::CatalogWork {
+            work_code: work_code.to_owned(),
+        });
+        installation
+    }
+
+    fn adding(keys: &[&str]) -> AddScanFindingsRequest {
+        AddScanFindingsRequest {
+            session_id: session(),
+            findings: keys
+                .iter()
+                .map(|key| AddScanFinding {
+                    key: format!("directory:{key}"),
+                    work_code: None,
+                    unknown: false,
+                })
+                .collect(),
+        }
+    }
+
+    fn refusals(added: &[AddedScanFinding]) -> Vec<Option<ScanFindingRefusal>> {
+        added
+            .iter()
+            .map(|added| match added {
+                AddedScanFinding::Refused { reason, .. } => Some(*reason),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn library_works(fixture: &Fixture) -> Vec<String> {
+        fixture
+            .store
+            .list()
+            .expect("list")
+            .iter()
+            .filter_map(|installation| {
+                installation
+                    .effective_catalog_work_code()
+                    .map(str::to_owned)
+            })
+            .collect()
+    }
+
+    fn held(work_code: &str, status: InstallationStatus) -> Installation {
+        Installation {
+            id: InstallationId(format!("installation-{work_code}")),
+            scan_root_id: None,
+            root_path: format!("/elsewhere/{work_code}"),
+            platform: InstallationPlatform::Linux,
+            status,
+            detection: InstallationDetection {
+                source_scan_session_id: None,
+                catalog_identity: None,
+                suggested_status: status,
+                content_items: Vec::new(),
+                launch_candidates: Vec::new(),
+                package_inspection: None,
+            },
+            overrides: InstallationOverrides {
+                catalog_identity: Some(ManualCatalogIdentity::CatalogWork {
+                    work_code: work_code.to_owned(),
+                }),
+                ..InstallationOverrides::default()
+            },
+            discovered_at: "2026-12-01T00:00:00Z".to_owned(),
+            updated_at: "2026-12-01T00:00:00Z".to_owned(),
+        }
+    }
+
+    const NOW: &str = "2026-12-18T00:00:00Z";
+
+    #[test]
+    fn the_scanner_refuses_an_add_on_whose_base_the_library_lacks() {
+        let fixture = shelf_with(&[("RJ01000003", "RJ01000009")]);
+
+        let added = fixture
+            .service
+            .add_from_scanner(adding(&["rj01000003 dlc", "rj01000004 plain"]), NOW)
+            .expect("add");
+
+        assert_eq!(
+            refusals(&added),
+            [Some(ScanFindingRefusal::NeedsBase), None]
+        );
+        assert_eq!(library_works(&fixture), ["RJ01000004"]);
+    }
+
+    #[test]
+    fn an_installed_base_in_any_state_lets_its_add_on_join_ready_without_a_program() {
+        let scanner = shelf_with(&[("RJ01000003", "RJ01000009")]);
+        scanner
+            .store
+            .create(&held("rj01000009", InstallationStatus::NeedsReview))
+            .expect("base");
+
+        let added = scanner
+            .service
+            .add_from_scanner(adding(&["rj01000003 dlc"]), NOW)
+            .expect("add");
+
+        let [
+            AddedScanFinding::Added {
+                installation_id, ..
+            },
+        ] = added.as_slice()
+        else {
+            panic!("unexpected outcome: {added:?}");
+        };
+        let addon = scanner
+            .store
+            .read(installation_id)
+            .expect("read")
+            .expect("add-on");
+        assert_eq!(addon.status, InstallationStatus::Ready);
+        assert_eq!(addon.overrides.preferred_action, None);
+
+        // The same folder of a work that is no add-on waits for a program.
+        let plain = fixture(shelf());
+        let added = plain
+            .service
+            .add(adding(&["rj01000003 dlc"]), NOW)
+            .expect("add");
+        let [
+            AddedScanFinding::Added {
+                installation_id, ..
+            },
+        ] = added.as_slice()
+        else {
+            panic!("unexpected outcome: {added:?}");
+        };
+        let folder = plain
+            .store
+            .read(installation_id)
+            .expect("read")
+            .expect("folder");
+        assert_eq!(folder.status, InstallationStatus::NeedsReview);
+    }
+
+    #[test]
+    fn a_base_added_with_its_add_ons_is_added_first_whatever_the_order_asked() {
+        let fixture = shelf_with(&[("RJ01000002", "RJ01000001"), ("RJ01000003", "RJ01000002")]);
+
+        let added = fixture
+            .service
+            .add_from_scanner(
+                adding(&[
+                    "rj01000003 dlc",
+                    "rj01000002 dlc",
+                    "rj01000004 plain",
+                    "rj01000001 base",
+                ]),
+                NOW,
+            )
+            .expect("add");
+
+        assert_eq!(refusals(&added), [None, None, None, None]);
+        // In the order added, so a base's archive would be queued first.
+        let key = |added: &AddedScanFinding| match added {
+            AddedScanFinding::Added { key, .. }
+            | AddedScanFinding::NeedsInstall { key, .. }
+            | AddedScanFinding::AlreadyInLibrary { key, .. }
+            | AddedScanFinding::Refused { key, .. } => key.clone(),
+        };
+        assert_eq!(
+            added.iter().map(key).collect::<Vec<_>>(),
+            [
+                "directory:rj01000004 plain",
+                "directory:rj01000001 base",
+                "directory:rj01000002 dlc",
+                "directory:rj01000003 dlc"
+            ]
+        );
+        assert_eq!(
+            library_works(&fixture),
+            ["RJ01000004", "RJ01000001", "RJ01000002", "RJ01000003"]
+        );
+        let ready = fixture
+            .store
+            .list()
+            .expect("list")
+            .iter()
+            .all(|installation| installation.status == InstallationStatus::Ready);
+        assert!(ready);
+    }
+
+    #[test]
+    fn add_ons_whose_base_is_not_coming_are_refused() {
+        let fixture = shelf_with(&[("RJ01000002", "RJ01000003"), ("RJ01000003", "RJ01000002")]);
+        let added = fixture
+            .service
+            .add_from_scanner(adding(&["rj01000002 dlc", "rj01000003 dlc"]), NOW)
+            .expect("add");
+        assert_eq!(
+            refusals(&added),
+            [
+                Some(ScanFindingRefusal::NeedsBase),
+                Some(ScanFindingRefusal::NeedsBase)
+            ]
+        );
+        assert!(library_works(&fixture).is_empty());
+
+        // The base's folder is added as another work.
+        let fixture = shelf_with(&[("RJ01000002", "RJ01000001")]);
+        let mut request = adding(&["rj01000002 dlc", "rj01000001 base"]);
+        request.findings[1].work_code = Some("RJ01000005".to_owned());
+        let added = fixture.service.add_from_scanner(request, NOW).expect("add");
+        assert_eq!(
+            refusals(&added),
+            [Some(ScanFindingRefusal::NeedsBase), None]
+        );
+        assert_eq!(library_works(&fixture), ["RJ01000005"]);
+    }
+
+    #[test]
+    fn a_work_picked_by_hand_is_held_to_its_base_and_an_unknown_one_to_none() {
+        let fixture = shelf_with(&[("RJ01000003", "RJ01000009")]);
+
+        let mut picked = adding(&["rj01000004 plain"]);
+        picked.findings[0].work_code = Some("rj01000003".to_owned());
+        let added = fixture.service.add_from_scanner(picked, NOW).expect("add");
+        assert_eq!(refusals(&added), [Some(ScanFindingRefusal::NeedsBase)]);
+
+        let mut unknown = adding(&["rj01000003 dlc"]);
+        unknown.findings[0].unknown = true;
+        let added = fixture.service.add_from_scanner(unknown, NOW).expect("add");
+        assert_eq!(refusals(&added), [None]);
+    }
+
+    #[test]
+    fn a_catalog_that_cannot_say_which_works_are_add_ons_leaves_adding_as_it_was() {
+        let fixture = with_unreadable_catalog();
+
+        let added = fixture
+            .service
+            .add_from_scanner(adding(&["rj01000003 dlc"]), NOW)
+            .expect("add");
+
+        assert_eq!(refusals(&added), [None]);
+        assert_eq!(library_works(&fixture), ["RJ01000003"]);
+    }
+
+    #[test]
+    fn plus_add_asks_for_the_base_of_an_add_on_before_anything_moves() {
+        let fixture = shelf_with(&[("RJ01000003", "RJ01000009")]);
+        let list = fixture.service.list(&session()).expect("findings");
+        let dlc = finding(&list, "RJ01000003 dlc");
+        let plain = finding(&list, "RJ01000004 plain");
+        let item = |key: &str| AddScanFinding {
+            key: key.to_owned(),
+            work_code: None,
+            unknown: false,
+        };
+
+        assert_eq!(
+            fixture.service.check_before_adding(dlc, &item(&dlc.key)),
+            Err(ScanFindingRefusal::NeedsBase)
+        );
+        assert_eq!(
+            fixture
+                .service
+                .check_before_adding(plain, &item(&plain.key)),
+            Ok(())
+        );
+        let mut picked = item(&plain.key);
+        picked.work_code = Some("rj01000003".to_owned());
+        assert_eq!(
+            fixture.service.check_before_adding(plain, &picked),
+            Err(ScanFindingRefusal::NeedsBase)
+        );
+        let mut unknown = item(&dlc.key);
+        unknown.unknown = true;
+        assert_eq!(fixture.service.check_before_adding(dlc, &unknown), Ok(()));
+        assert!(fixture.store.list().expect("list").is_empty());
+
+        // A base whose install failed or was cancelled before its archive
+        // was unpacked has an entry, but is not installed.
+        fixture
+            .store
+            .create(&not_unpacked("RJ01000009"))
+            .expect("base archive");
+        assert_eq!(
+            fixture.service.check_before_adding(dlc, &item(&dlc.key)),
+            Err(ScanFindingRefusal::NeedsBase)
+        );
+
+        fixture
+            .store
+            .create(&held("RJ01000009", InstallationStatus::Ready))
+            .expect("base");
+        assert_eq!(
+            fixture.service.check_before_adding(dlc, &item(&dlc.key)),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn the_scanner_refuses_an_add_on_whose_base_is_in_the_library_but_not_installed() {
+        let fixture = shelf_with(&[("RJ01000003", "RJ01000009")]);
+        fixture
+            .store
+            .create(&not_unpacked("RJ01000009"))
+            .expect("base archive");
+
+        let added = fixture
+            .service
+            .add_from_scanner(adding(&["rj01000003 dlc"]), NOW)
+            .expect("add");
+
+        assert_eq!(refusals(&added), [Some(ScanFindingRefusal::NeedsBase)]);
+        assert_eq!(library_works(&fixture), ["RJ01000009"]);
+    }
+
+    #[test]
+    fn an_archive_base_takes_along_only_add_ons_that_wait_in_the_install_queue_after_it() {
+        let fixture = with_bases(
+            fixture_with_archives(snapshot(&[
+                matched("RJ01000001.zip", "RJ01000001", ScanMatchConfidence::Exact),
+                matched("RJ01000002.zip", "RJ01000002", ScanMatchConfidence::Exact),
+                matched(
+                    "RJ01000003 dlc/data.dat",
+                    "RJ01000003",
+                    ScanMatchConfidence::Strong,
+                ),
+            ])),
+            &[("RJ01000002", "RJ01000001"), ("RJ01000003", "RJ01000001")],
+        );
+        let list = fixture.service.list(&session()).expect("findings");
+        let request = AddScanFindingsRequest {
+            session_id: session(),
+            findings: ["RJ01000002.zip", "RJ01000003 dlc", "RJ01000001.zip"]
+                .iter()
+                .map(|path| AddScanFinding {
+                    key: finding(&list, path).key.clone(),
+                    work_code: None,
+                    unknown: false,
+                })
+                .collect(),
+        };
+
+        let added = fixture.service.add_from_scanner(request, NOW).expect("add");
+
+        // The base is queued first and its archive add-on after it; the
+        // folder add-on cannot wait for an install and is refused untouched.
+        assert_eq!(
+            refusals(&added),
+            [None, None, Some(ScanFindingRefusal::NeedsBase)]
+        );
+        let queued = added
+            .iter()
+            .filter_map(|added| match added {
+                AddedScanFinding::NeedsInstall {
+                    installation_id,
+                    work_code,
+                    ..
+                } => Some((installation_id.clone(), work_code.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            queued
+                .iter()
+                .map(|(_, code)| code.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("RJ01000001"), Some("RJ01000002")]
+        );
+        assert_eq!(library_works(&fixture), ["RJ01000001", "RJ01000002"]);
+
+        // When the add-on's turn comes, the queue asks again before it
+        // unpacks anything: a base whose install failed or was cancelled
+        // refuses it, a work queued as unknown is held to none.
+        let addon = &queued[1].0;
+        assert_eq!(
+            fixture.service.install_turn(addon, None),
+            InstallTurn::NeedsBase
+        );
+        assert_eq!(
+            fixture
+                .service
+                .install_turn(addon, Some(&ManualCatalogIdentity::Unidentified)),
+            InstallTurn::Go
+        );
+        let picked = ManualCatalogIdentity::CatalogWork {
+            work_code: "RJ01000003".to_owned(),
+        };
+        assert_eq!(
+            fixture.service.install_turn(addon, Some(&picked)),
+            InstallTurn::NeedsBase
+        );
+
+        // Once the base is installed, the add-on goes on.
+        fixture
+            .store
+            .create(&held("RJ01000001", InstallationStatus::Ready))
+            .expect("installed base");
+        assert_eq!(fixture.service.install_turn(addon, None), InstallTurn::Go);
+    }
+
+    #[test]
+    fn an_archive_add_on_waits_for_a_base_another_queue_installs() {
+        let fixture = with_bases_installing(
+            fixture_with_archives(snapshot(&[
+                matched("RJ01000002.zip", "RJ01000002", ScanMatchConfidence::Exact),
+                matched(
+                    "RJ01000003 dlc/data.dat",
+                    "RJ01000003",
+                    ScanMatchConfidence::Strong,
+                ),
+            ])),
+            &[("RJ01000002", "RJ01000001"), ("RJ01000003", "RJ01000001")],
+            &["RJ01000001"],
+        );
+        let list = fixture.service.list(&session()).expect("findings");
+        let request = AddScanFindingsRequest {
+            session_id: session(),
+            findings: ["RJ01000002.zip", "RJ01000003 dlc"]
+                .iter()
+                .map(|path| AddScanFinding {
+                    key: finding(&list, path).key.clone(),
+                    work_code: None,
+                    unknown: false,
+                })
+                .collect(),
+        };
+
+        let added = fixture.service.add_from_scanner(request, NOW).expect("add");
+
+        // The archive waits in the queue for the base being downloaded; the
+        // folder would be in place at once and is refused.
+        assert_eq!(
+            refusals(&added),
+            [None, Some(ScanFindingRefusal::NeedsBase)]
+        );
+        let AddedScanFinding::NeedsInstall {
+            installation_id, ..
+        } = &added[0]
+        else {
+            panic!("queued: {added:?}");
+        };
+        assert_eq!(
+            fixture.service.install_turn(installation_id, None),
+            InstallTurn::Wait
+        );
+    }
+
+    #[test]
+    fn plus_add_still_asks_for_a_choice_and_adds_as_before_when_the_catalog_cannot_answer() {
+        let fixture = fixture(collection());
+        let list = fixture.service.list(&session()).expect("findings");
+        let to_choose = finding(&list, "kanojo");
+        assert_eq!(
+            fixture.service.check_before_adding(
+                to_choose,
+                &AddScanFinding {
+                    key: to_choose.key.clone(),
+                    work_code: None,
+                    unknown: false,
+                },
+            ),
+            Err(ScanFindingRefusal::ChooseWork)
+        );
+
+        let unreadable = with_unreadable_catalog();
+        let list = unreadable.service.list(&session()).expect("findings");
+        let dlc = finding(&list, "RJ01000003 dlc");
+        let item = AddScanFinding {
+            key: dlc.key.clone(),
+            work_code: None,
+            unknown: false,
+        };
+        assert_eq!(unreadable.service.check_before_adding(dlc, &item), Ok(()));
+    }
+
     #[test]
     fn ignoring_a_finding_is_remembered_for_its_root() {
         let fixture = fixture(collection());
         let root_id = ScanRootId("root-1".to_owned());
         fixture
             .service
-            .set_ignored(&root_id, "directory:kunoichi red", true, "now")
+            .set_ignored(&root_id, "directory:kumquat moths", true, "now")
             .expect("ignore");
         assert!(
             fixture
@@ -2054,7 +3255,7 @@ mod tests {
         );
 
         let list = fixture.service.list(&session()).expect("findings");
-        assert!(finding(&list, "KUNOICHI RED").ignored);
+        assert!(finding(&list, "KUMQUAT MOTHS").ignored);
         assert!(!finding(&list, "kanojo").ignored);
         assert_eq!(fixture.ignored.keys.lock().expect("keys").len(), 1);
     }
@@ -2076,6 +3277,7 @@ mod tests {
                 file_formats: Vec::new(),
                 supported_languages: Vec::new(),
                 miscellanies: Vec::new(),
+                voice_actors: Vec::new(),
                 roms: self.0.clone(),
                 related_works: Vec::new(),
                 rating: None,
@@ -2263,6 +3465,123 @@ mod tests {
                 Err(ScanFindingError::NotAnUpdate)
             ));
         }
+    }
+
+    #[test]
+    fn a_work_on_this_pc_is_its_best_copy_and_an_older_one_names_the_newer_release() {
+        let mut fixture = fixture(snapshot(&[
+            matched("first.zip", "RJ01000001", ScanMatchConfidence::Exact),
+            matched("second.zip", "RJ01000001", ScanMatchConfidence::Exact),
+            matched("unlisted.zip", "RJ01000001", ScanMatchConfidence::Exact),
+            matched("other.zip", "RJ01000002", ScanMatchConfidence::Exact),
+        ]));
+        let mut first = release("first.zip", "2026-01-10", "1.0");
+        first.sha256 = "a".repeat(64);
+        let mut second = release("second.zip", "2026-02-20", "");
+        second.sha256 = "b".repeat(64);
+        fixture.service = fixture.service.with_versions(
+            Arc::new(Releases(vec![first, second])),
+            Arc::new(Unpacked(Vec::new())),
+        );
+        let newest = GameVersion {
+            day: "2026-02-20".to_owned(),
+            version: None,
+        };
+        let found = |present: &[&str]| {
+            let present = present.to_vec();
+            fixture
+                .service
+                .on_this_pc("RJ01000001", Some(&session()), &|_, path| {
+                    present.contains(&path)
+                })
+                .expect("looked")
+        };
+
+        let all = found(&["first.zip", "second.zip", "unlisted.zip"]);
+        let copy = all.copy.expect("a copy");
+        assert_eq!(
+            (copy.name.as_str(), copy.release),
+            ("second.zip", Some(newest.clone()))
+        );
+        assert_eq!(all.archive_newer, None);
+
+        let unknown = found(&["first.zip", "unlisted.zip"]);
+        let copy = unknown.copy.expect("a copy");
+        assert_eq!((copy.name.as_str(), copy.release), ("unlisted.zip", None));
+        assert_eq!(unknown.archive_newer, None);
+
+        let older = found(&["first.zip"]);
+        assert_eq!(older.copy.expect("a copy").name, "first.zip");
+        assert_eq!(older.archive_newer, Some(newest));
+
+        assert_eq!(found(&[]), WorkOnThisPc::default());
+        assert_eq!(
+            fixture
+                .service
+                .on_this_pc("RJ01000001", None, &|_, _| true)
+                .expect("looked"),
+            WorkOnThisPc::default()
+        );
+    }
+
+    #[test]
+    fn an_entry_waiting_to_be_installed_is_on_this_pc_while_its_archive_is_there() {
+        let fixture = fixture_with_archives(snapshot(&[matched(
+            "RJ01000001.zip",
+            "RJ01000001",
+            ScanMatchConfidence::Exact,
+        )]));
+        let list = fixture.service.list(&session()).expect("findings");
+        let added = fixture
+            .service
+            .add(
+                AddScanFindingsRequest {
+                    session_id: session(),
+                    findings: vec![AddScanFinding {
+                        key: finding(&list, "RJ01000001.zip").key.clone(),
+                        work_code: None,
+                        unknown: false,
+                    }],
+                },
+                NOW,
+            )
+            .expect("add");
+        let AddedScanFinding::NeedsInstall {
+            installation_id, ..
+        } = &added[0]
+        else {
+            panic!("waits to be installed: {added:?}");
+        };
+
+        let here = fixture
+            .service
+            .on_this_pc("RJ01000001", None, &|_, _| true)
+            .expect("looked");
+        assert_eq!(
+            here.pending,
+            Some(PendingInstall {
+                installation_id: installation_id.clone(),
+                present: true,
+            })
+        );
+        assert!(here.installable());
+        let gone = fixture
+            .service
+            .on_this_pc("RJ01000001", None, &|_, _| false)
+            .expect("looked");
+        assert!(!gone.installable());
+
+        fixture
+            .store
+            .create(&held("RJ01000001", InstallationStatus::Ready))
+            .expect("installed as a folder");
+        assert_eq!(
+            fixture
+                .service
+                .on_this_pc("RJ01000001", None, &|_, _| true)
+                .expect("looked"),
+            WorkOnThisPc::default()
+        );
     }
 
     #[test]

@@ -416,7 +416,13 @@ fn checked_entries(
         let entry = archive
             .by_index_raw(index)
             .map_err(|error| format!("an entry that cannot be read ({error})"))?;
-        let name = shift_jis_name(entry.name_raw()).unwrap_or_else(|| entry.name().to_owned());
+        let name = match shift_jis_name(entry.name_raw()) {
+            Some(name) => name,
+            None => entry
+                .name()
+                .map_err(|error| format!("an entry that cannot be read ({error})"))?
+                .into_owned(),
+        };
         let (path, folder) = match name.strip_suffix('/') {
             Some(path) => (path.to_owned(), true),
             None => (name.clone(), false),
@@ -772,7 +778,13 @@ mod tests {
             patched(whole.clone(), b"fixed program", b"fixed PROGRAM"),
             "cannot be unpacked",
         ));
-        cases.push((central(whole, 24, |size| size - 1), "not the size"));
+        // The zip crate refuses an entry longer than its header says while
+        // it is read; the copy finds one that is shorter.
+        cases.push((
+            central(whole.clone(), 24, |size| size - 1),
+            "larger than its declared uncompressed size",
+        ));
+        cases.push((central(whole, 24, |size| size + 1), "not the size"));
 
         for (zip, expected) in cases {
             let refusal = refused(&zip);

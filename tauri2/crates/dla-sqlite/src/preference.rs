@@ -118,17 +118,17 @@ mod tests {
             let store = SqliteLibraryStore::open(&path).expect("library store");
             let favorite = store
                 .replace_work_preference(
-                    "rj01326398",
+                    "rj00000104",
                     Some(WorkPreferenceKind::Favorite),
                     "2026-08-09T10:00:00Z",
                 )
                 .expect("favorite")
                 .expect("stored favorite");
-            assert_eq!(favorite.work_code, "rj01326398");
+            assert_eq!(favorite.work_code, "rj00000104");
             assert_eq!(favorite.preference, WorkPreferenceKind::Favorite);
             store
                 .replace_work_preference(
-                    "RJ01326398",
+                    "RJ00000104",
                     Some(WorkPreferenceKind::NotInterested),
                     "2026-08-09T11:00:00Z",
                 )
@@ -137,14 +137,14 @@ mod tests {
 
         let store = SqliteLibraryStore::open(&path).expect("reopened library store");
         let stored = store
-            .read_work_preference("RJ01326398")
+            .read_work_preference("RJ00000104")
             .expect("read preference")
             .expect("stored preference");
         assert_eq!(stored.preference, WorkPreferenceKind::NotInterested);
         assert_eq!(store.list_work_preferences().expect("list").len(), 1);
         assert!(
             store
-                .replace_work_preference("RJ01326398", None, "2026-08-09T12:00:00Z")
+                .replace_work_preference("RJ00000104", None, "2026-08-09T12:00:00Z")
                 .expect("clear")
                 .is_none()
         );

@@ -2,6 +2,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type CSSProperties, type Ref } from "react";
 import {
   AlertTriangle,
+  FileText,
+  FolderOpen,
   Square,
   Gamepad2,
   Grid3X3,
@@ -25,6 +27,7 @@ import type { AndroidAppGateway, AndroidAppRuntimeState, AndroidAppView } from "
 import type { CatalogDetailGateway, CatalogWork } from "../catalog";
 import { catalogKeys } from "../catalog/catalogQueryKeys";
 import { localizedName, workTitle } from "../catalog/localizedNames";
+import { relationFamily } from "../catalog/RelatedWorks";
 import type { ScanInstallGateway } from "../scanner/types";
 import type { SearchGateway } from "../search/types";
 import { GameUpdateNotice } from "../delivery/GameUpdateNotice";
@@ -48,6 +51,8 @@ import { LibraryManageDrawer, type ManageTab } from "./LibraryManageDrawer";
 import { LibraryCoverFlags } from "./LibraryCoverFlags";
 import { LibraryWorkMenu } from "./LibraryWorkMenu";
 import { GameFixNotice, useGameFix } from "./GameFixNotice";
+import { AddonNotice, InstalledAddonsRow, RequiredBaseRow } from "./AddonParts";
+import { addonPrimaryAction, addonTypeKey, useInstallationReadme, useLibraryAddons, useWorkAddons } from "./addons";
 import { useMediaPlayback } from "./MediaPlaybackProvider";
 import { isReaderAction, useReader } from "./ReaderProvider";
 import { mediaItemName } from "./mediaSession";
@@ -81,6 +86,7 @@ import type {
   InstallationHealthReport,
   LaunchActionKind,
   LaunchActivity,
+  LibraryAddon,
   LibraryGateway,
   MediaPlayerKind,
   LocalPersonalization,
@@ -124,7 +130,7 @@ export function LibraryPage({
   addGateway?: LibraryAddGateway;
   /** Game translation, where the launcher can start games. */
   translationGateway?: TranslationGateway;
-  /** Signs in to DLA for the Archive's translations, where downloads work. */
+  /** Updates a game from the Archive, where downloads work. */
   deliveryGateway?: DeliveryGateway;
   /** The work whose Manage panel is open over the Library. */
   manage?: { installationId: string; tab?: ManageTab; field?: "start" };
@@ -237,12 +243,20 @@ export function LibraryPage({
     (installationHealth.data ?? []).map((report) => [report.installationId, report]),
   );
   const totalsByInstallation = launchTotalsByInstallation(shelves.data?.launchTotals ?? []);
+  const libraryAddons = useLibraryAddons(gateway);
+  const addonInstallations = new Set(libraryAddons.keys());
   const collectionEntries: LibraryCollectionEntry[] = installations.map((installation) => {
     const code = effectiveIdentity(installation);
+    const addon = libraryAddons.has(installation.id);
+    const action = addon
+      ? addonPrimaryAction(installation)
+      : installationPrimaryAction(installation, preparedByInstallation.get(installation.id));
     return {
       installation,
       work: code ? workByCode.get(code) : undefined,
-      action: installationPrimaryAction(installation, preparedByInstallation.get(installation.id)),
+      action,
+      opensFolder: addon && action === null && installation.status === "ready"
+        && Boolean(gateway.openInstallationFolder),
       resume: shelves.data ? resumeForInstallation(shelves.data, installation.id) : null,
       latestLaunch: launches.data?.find((activity) => activity.installationId === installation.id) ?? null,
       launchTotals: totalsByInstallation.get(installation.id) ?? null,
@@ -414,7 +428,9 @@ export function LibraryPage({
     entry: LibraryCollectionEntry,
     requestedAction: LaunchActionKind | null = entry.action,
   ) => {
-    if (!requestedAction) {
+    if (!requestedAction && entry.opensFolder && browse) {
+      browse(entry.installation.id);
+    } else if (!requestedAction) {
       void onManage(entry.installation.id);
     } else if (requestedAction === "play_audio" || requestedAction === "play_video") {
       const kind = requestedAction === "play_audio" ? "audio" : "video";
@@ -575,10 +591,26 @@ export function LibraryPage({
                   ? () => void onOpenWork(shownFeature.work!.code)
                   : onOpenOwnWork ? () => onOpenOwnWork(shownFeature.installation.id) : undefined}
                 onBrowse={browse ? () => browse(shownFeature.installation.id) : undefined}
+                addon={libraryAddons.get(shownFeature.installation.id) ?? null}
+                onOpenEntry={(installationId) => {
+                  if (!inLens(installationId)) setLens("all");
+                  select(installationId);
+                }}
+                onOpenBase={(code) => void onOpenWork(code)}
+                onShowBase={(code) => {
+                  const base = installations.find((installation) => (
+                    effectiveIdentity(installation)?.toLocaleLowerCase() === code.toLocaleLowerCase()
+                  ));
+                  if (!base) {
+                    void onOpenWork(code);
+                    return;
+                  }
+                  if (!inLens(base.id)) setLens("all");
+                  select(base.id);
+                }}
                 deliveryGateway={deliveryGateway}
                 installs={installs}
                 onFindUpdateOnThisPc={onFindUpdateOnThisPc}
-                onOpenExternal={onOpenExternal}
               />
             ) : null}
 
@@ -612,6 +644,7 @@ export function LibraryPage({
                     preparedByInstallation={preparedByInstallation}
                     inLens={inLens}
                     blockedExecutableInstallations={blockedExecutableInstallations}
+                    addonInstallations={addonInstallations}
                     selectedId={featured?.installation.id ?? null}
                     onSelect={select}
                     onActivate={(installationId, action) => {
@@ -655,7 +688,6 @@ export function LibraryPage({
             searchGateway={searchGateway}
             installs={installs}
             translationGateway={translationGateway}
-            deliveryGateway={deliveryGateway}
             onClose={() => onCloseManage?.()}
             onOpenWork={(code) => void onOpenWork(code)}
             onOpenTranslationSettings={onOpenTranslationSettings}
@@ -668,6 +700,7 @@ export function LibraryPage({
           view={adding}
           gateway={addGateway}
           installs={installs}
+          addons={gateway}
           catalogGateway={catalogGateway}
           searchGateway={searchGateway}
           onHide={() => setAddOpen(false)}
@@ -882,20 +915,29 @@ function LibraryFeature({
   onManage,
   onOpenWork,
   onBrowse,
+  addon,
+  onOpenEntry,
+  onOpenBase,
+  onShowBase,
   deliveryGateway,
   installs,
   onFindUpdateOnThisPc,
-  onOpenExternal,
 }: {
   ref?: Ref<HTMLElement>;
   entry: LibraryCollectionEntry;
   gateway: LibraryGateway;
+  /** The work is an add-on: what it needs, and the notice in place of Play (ADR 0106). */
+  addon: LibraryAddon | null;
+  /** Shows another Library entry here, such as an installed add-on of this work. */
+  onOpenEntry: (installationId: string) => void;
+  onOpenBase: (workCode: string) => void;
+  /** Brings the base of an add-on here when the Library has it, else opens the base's page. */
+  onShowBase: (workCode: string) => void;
   /** Updates a game from the Archive, where downloads work. */
   deliveryGateway?: DeliveryGateway;
   /** Updates a game from an archive on this computer. */
   installs?: ScanInstallGateway;
   onFindUpdateOnThisPc?: () => void;
-  onOpenExternal?: (url: string) => Promise<void>;
   preferEnglish: boolean;
   /** Its text waits, hidden, for answers that would move it. */
   settling?: boolean;
@@ -942,6 +984,11 @@ function LibraryFeature({
   const { installation, work, action, resume } = entry;
   // Never part of the card's wait: the notice and chip come when the read is in.
   const fix = useGameFix(gateway, action === "launch_executable" ? installation.id : null);
+  const addons = useWorkAddons(gateway, effectiveIdentity(installation));
+  const hasReadme = useInstallationReadme(gateway, addon ? installation.id : null);
+  const openReadme = gateway.openInstallationReadme
+    ? () => void gateway.openInstallationReadme!(installation.id).catch(() => onBrowse?.())
+    : undefined;
   const fixApplied = Boolean(fix.view?.applied) && !fix.view?.unfinished;
   const own = useOwnWork();
   const details = own.details(installation.id);
@@ -1012,6 +1059,11 @@ function LibraryFeature({
         {creator ? <p>{creator}</p> : null}
         <div className="library-feature-meta">
           {code ? <span className="library-feature-code"><code>{code}</code></span> : null}
+          {addon ? (
+            <span className="library-feature-relation relation-tinted" data-family={relationFamily(addon.base.relationType)}>
+              {t(addonTypeKey(addon.base.relationType))}
+            </span>
+          ) : null}
           {work?.categories.map((category) => (
             <span key={category.code}>
               {localizedName(category.name, category.nameEnglish, preferEnglish)}
@@ -1037,6 +1089,8 @@ function LibraryFeature({
             </span>
           ) : null}
         </div>
+        {addon ? <RequiredBaseRow base={addon.base} onOpen={onShowBase} /> : null}
+        <InstalledAddonsRow addons={addons.installedAddons} onOpen={onOpenEntry} />
         <LibraryFeatureUpNext
           items={featureItems.data ?? []}
           enabled={action === "play_audio"}
@@ -1076,21 +1130,36 @@ function LibraryFeature({
           </div>
         ) : null}
         <div className="library-feature-actions">
-          <button
-            className={`library-feature-primary${running ? " is-running" : ""}`}
-            type="button"
-            disabled={busy || stopping}
-            onClick={running ? onStop : onActivate}
-          >
-            {running
-              ? <Square fill="currentColor" aria-hidden="true" />
-              : action ? <Play fill="currentColor" aria-hidden="true" /> : <ListChecks aria-hidden="true" />}
-            {busy
-              ? t("detail.launching")
-              : running
-                ? t("library.stopLaunch")
-                : actionLabel}
-          </button>
+          {entry.opensFolder && !running ? (
+            <>
+              <button className="library-feature-primary" type="button" onClick={onBrowse}>
+                <FolderOpen aria-hidden="true" />
+                {t("addon.openFolder")}
+              </button>
+              {hasReadme && openReadme ? (
+                <button className="app-button addon-readme" type="button" onClick={openReadme}>
+                  <FileText aria-hidden="true" />
+                  {t("addon.readme")}
+                </button>
+              ) : null}
+            </>
+          ) : (
+            <button
+              className={`library-feature-primary${running ? " is-running" : ""}`}
+              type="button"
+              disabled={busy || stopping}
+              onClick={running ? onStop : onActivate}
+            >
+              {running
+                ? <Square fill="currentColor" aria-hidden="true" />
+                : action ? <Play fill="currentColor" aria-hidden="true" /> : <ListChecks aria-hidden="true" />}
+              {busy
+                ? t("detail.launching")
+                : running
+                  ? t("library.stopLaunch")
+                  : actionLabel}
+            </button>
+          )}
           <LibraryWorkMenu
             className="library-feature-menu"
             title={title}
@@ -1136,10 +1205,10 @@ function LibraryFeature({
             deliveryGateway={deliveryGateway}
             installs={installs}
             onFindOnThisPc={onFindUpdateOnThisPc}
-            onOpenExternal={onOpenExternal}
           />
         ) : null}
         <GameFixNotice fix={fix} />
+        {addon ? <AddonNotice base={addon.base} hasReadme={hasReadme} onOpenBase={onOpenBase} /> : null}
       </div>
     </section>
   );

@@ -21,7 +21,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   COREPACK_ENABLE_DOWNLOAD_PROMPT: 0
-  TAURI_CLI_VERSION: 2.12.4
+  TAURI_CLI_VERSION: 2.13.1
   # The CEF distribution the Chromium build (tauri3/) runs on: the project's
   # own build with the H.264 and AAC decoders (tauri3/cef-build/README.md).
   CEF_ARCHIVE: cef_binary_154.0.34+g14c5a08+chromium-154.0.8037.98_linux64_minimal.tar.bz2

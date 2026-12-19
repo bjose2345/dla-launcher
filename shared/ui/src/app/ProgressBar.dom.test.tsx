@@ -9,8 +9,8 @@ afterEach(cleanup);
 
 describe("ProgressBar", () => {
   it("fills to the percent and tells screen readers how far it got", () => {
-    render(<ProgressBar percent={41.6} label="Download of RJ01678657" />);
-    const bar = screen.getByRole("progressbar", { name: "Download of RJ01678657" });
+    render(<ProgressBar percent={41.6} label="Download of RJ00000109" />);
+    const bar = screen.getByRole("progressbar", { name: "Download of RJ00000109" });
     expect(bar.getAttribute("aria-valuenow")).toBe("42");
     expect(bar.className).toBe("app-progress is-card is-running");
     expect(bar.querySelector("i")?.style.width).toBe("41.6%");

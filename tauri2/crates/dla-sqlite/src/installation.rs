@@ -244,7 +244,7 @@ fn replace_overrides_in_transaction(
     insert_overrides(transaction, installation_id, overrides, updated_at)
 }
 
-fn read_full_installation(
+pub(crate) fn read_full_installation(
     connection: &rusqlite::Connection,
     installation_id: &InstallationId,
 ) -> rusqlite::Result<Option<Installation>> {
@@ -1057,7 +1057,7 @@ mod tests {
         InstallationDetection {
             source_scan_session_id: None,
             catalog_identity: Some(CatalogIdentity {
-                work_code: "RJ01326398".to_owned(),
+                work_code: "RJ00000104".to_owned(),
                 confidence: ScanMatchConfidence::Strong,
                 reason_codes: vec!["code_in_directory_name".to_owned()],
             }),
@@ -1092,7 +1092,7 @@ mod tests {
             source: SourceArtifact {
                 scan_entry_id: ScanEntryId("entry-package".to_owned()),
                 kind: SourceArtifactKind::Archive,
-                relative_path: path("RJ01326398.zip"),
+                relative_path: path("RJ00000104.zip"),
                 size_bytes: Some(128),
                 sha256: Some("fixture-sha256".to_owned()),
             },
@@ -1134,7 +1134,7 @@ mod tests {
                 .expect("library store"),
         );
         let library = InstallationLibrary::new(store);
-        let mut detected = detection(&["RJ01326398.zip"]);
+        let mut detected = detection(&["RJ00000104.zip"]);
         detected.package_inspection = Some(package_inspection());
         let installation = Installation {
             id: InstallationId("installation-package".to_owned()),
@@ -1168,7 +1168,7 @@ mod tests {
                 .expect("library store"),
         );
         let library = InstallationLibrary::new(store);
-        let mut packaged = detection(&["RJ01326398.zip"]);
+        let mut packaged = detection(&["RJ00000104.zip"]);
         packaged.package_inspection = Some(package_inspection());
         let older = Installation {
             id: InstallationId("installation-older".to_owned()),
@@ -1228,7 +1228,7 @@ mod tests {
         let installation = Installation {
             id: InstallationId("installation-1".to_owned()),
             scan_root_id: None,
-            root_path: "/synthetic/library/RJ01326398".to_owned(),
+            root_path: "/synthetic/library/RJ00000104".to_owned(),
             platform: InstallationPlatform::Windows,
             status: InstallationStatus::Ready,
             detection: detection(&["Game.exe"]),
@@ -1284,7 +1284,7 @@ mod tests {
         let installation = Installation {
             id: InstallationId("installation-independent".to_owned()),
             scan_root_id: None,
-            root_path: "/synthetic/library/RJ01326398".to_owned(),
+            root_path: "/synthetic/library/RJ00000104".to_owned(),
             platform: InstallationPlatform::Linux,
             status: InstallationStatus::Ready,
             detection: detection(&[]),
@@ -1331,7 +1331,7 @@ mod tests {
             .expect("detected identity")
             .work_code = "RJ09999999".to_owned();
         reassigned.overrides.catalog_identity = Some(ManualCatalogIdentity::CatalogWork {
-            work_code: "RJ01326398".to_owned(),
+            work_code: "RJ00000104".to_owned(),
         });
         reassigned.updated_at = "2026-08-09T01:00:00Z".to_owned();
         let mut unidentified = base.clone();
@@ -1349,7 +1349,7 @@ mod tests {
             .expect("unidentified installation");
 
         let matches = library
-            .find_by_work_code("rj01326398")
+            .find_by_work_code("rj00000104")
             .expect("work installations");
         assert_eq!(
             matches

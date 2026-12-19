@@ -13,15 +13,16 @@ name so the launcher can search it without an index:
 
 - kinds: s for a surname, g for a given name, u for a name of either kind,
   and f for a name written in katakana, usually from another language;
-- spellings: for a Japanese name, its readings written out in romaji
+- spellings: for a Japanese name, all its readings written out in romaji
   (long vowels doubled, no hyphens: Onozuka, Yuuka, Ijuuin); for a katakana
   name, the English forms JMnedict gives (Marsha, Siegfried), in its order.
   JMnedict does not say which reading of a name is common, so a Japanese
   name's readings go in this order: first a reading whose entry is of more
   kinds (a surname that is also a place name), then one more names share
   (はせがわ is the reading of dozens of names, させがわ of one). Of 50 common
-  names, 43 come out with their usual reading first and 48 within the four
-  kept.
+  names, 43 come out with their usual reading first and 48 within the first
+  four, which are all the translator is given. Search reads every reading:
+  the usual one is sometimes far down (Tomoko is the seventh of 智子).
 """
 
 import gzip
@@ -36,7 +37,6 @@ PERSON = {
     "given name or forename, gender not specified": "g",
     "unclassified name": "u",
 }
-MOST_SPELLINGS = 4
 
 DIGRAPHS = {
     "きゃ": "kya", "きゅ": "kyu", "きょ": "kyo", "しゃ": "sha", "しゅ": "shu", "しょ": "sho",
@@ -145,7 +145,7 @@ def main(source, target):
 
         spellings = sorted(record["spellings"], key=likelier)
         kinds = "".join(k for k in "sguf" if k in record["kinds"])
-        lines.append(f"{name}\t{kinds}\t{'|'.join(spellings[:MOST_SPELLINGS])}\n")
+        lines.append(f"{name}\t{kinds}\t{'|'.join(spellings)}\n")
     data = "".join(lines).encode("utf-8")
     # The same input always gives the same bytes: no time or file name inside.
     buffer = io.BytesIO()

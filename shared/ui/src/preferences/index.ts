@@ -18,6 +18,7 @@ export {
   type CoverCacheRetention,
   type CoverCacheSummary,
 } from "./coverCache";
+export type { LauncherUpdateGateway, LauncherUpdateView } from "./launcherUpdate";
 export { clampWindowSize, windowPresets } from "./windowSizing";
 export type { WindowGateway, WindowMetrics, WindowPreset, WindowSize } from "./windowSizing";
 export { developers } from "./developers";

@@ -372,7 +372,7 @@ mod tests {
         CatalogPackageRelease {
             rom_position: 0,
             rom_count: 1,
-            name: "RJ01641149 (2026-11-12).zip".to_owned(),
+            name: "RJ00000107 (2026-11-12).zip".to_owned(),
             version: version.to_owned(),
             update_date: update_date.to_owned(),
         }

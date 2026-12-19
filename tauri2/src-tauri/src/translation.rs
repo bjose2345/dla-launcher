@@ -307,9 +307,9 @@ mod archive {
     pub fn file_error(error: DeliveryError) -> FileError {
         match &error {
             DeliveryError::Problem { problem, .. } => match problem {
-                DeliveryProblem::SignInRequired | DeliveryProblem::Credentials => {
-                    FileError::SignedOut
-                }
+                DeliveryProblem::SignInRequired
+                | DeliveryProblem::Credentials
+                | DeliveryProblem::SignInEnded => FileError::SignedOut,
                 DeliveryProblem::Forbidden => FileError::Forbidden,
                 DeliveryProblem::NotInArchive => FileError::NotFound,
                 _ => FileError::Other(error.to_string()),
@@ -667,6 +667,7 @@ mod tests {
             answer(DeliveryProblem::SignInRequired),
             FileError::SignedOut
         );
+        assert_eq!(answer(DeliveryProblem::SignInEnded), FileError::SignedOut);
         assert_eq!(
             answer(DeliveryProblem::Unreachable),
             FileError::Other("detail".to_owned())

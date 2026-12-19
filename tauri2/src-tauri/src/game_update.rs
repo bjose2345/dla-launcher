@@ -19,7 +19,7 @@ use dla_domain::{
 
 use crate::{
     file_jobs::{FileHold, FileJob, FileJobs},
-    package_preparation::PackagePreparationController,
+    package_preparation::PrepareNow,
 };
 
 /// What bringing an installed work to its newer release needs beside an
@@ -71,7 +71,7 @@ impl GameUpdates {
     /// them would.
     pub fn update<Stopped>(
         &self,
-        preparation: &PackagePreparationController,
+        preparation: &dyn PrepareNow,
         id: &InstallationId,
         release: NewRelease<'_>,
         read: impl FnOnce() -> Result<Installation, NotRead<Stopped>>,

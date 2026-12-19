@@ -5,9 +5,10 @@
 //! name its usual reading (涼子 is Ryouko). JMnedict knows many more names,
 //! katakana ones from other languages among them, but not which reading is
 //! usual, and lists many words as names too (天使, "angel", as Yukari), so its
-//! readings only go to the translator as hints.
+//! readings go to the translator only as hints, the four likeliest of each
+//! name. Search reads them all as keys of voice actor names (ADR 0098).
 //!
-//! `data/names.tsv.gz` is a trimmed copy of JMnedict, the property of the
+//! `data/names.tsv.gz` holds JMnedict's person names, the property of the
 //! Electronic Dictionary Research and Development Group, used under its
 //! licence (CC BY-SA 4.0, <https://www.edrdg.org/edrdg/licence.html>).
 //! `scripts/build-name-list.py` makes it; each line is
@@ -15,7 +16,11 @@
 
 use std::{borrow::Cow, io::Read, ops::Range, sync::OnceLock};
 
-use dla_application::translation::{NameReading, NameReadings};
+use dla_application::{
+    search::NameDictionary,
+    translation::{NameReading, NameReadings},
+};
+use dla_domain::kana::romaji;
 use flate2::read::GzDecoder;
 use lindera::{
     dictionary::{DictionaryKind, load_embedded_dictionary},
@@ -63,6 +68,9 @@ const NOT_GIVEN_NAMES: [&str; 30] = [
 const LONGEST_PART: usize = 4;
 // Spellings of a full name from JMnedict: the two likeliest of each part.
 const FULL_NAME_SPELLINGS: usize = 2;
+// Spellings of a name the translator is given as a hint: the four likeliest.
+// The list holds every reading, for search (ADR 0098).
+const HINT_SPELLINGS: usize = 4;
 
 /// Both dictionaries, each read on first use and kept: IPADIC is built in
 /// (about 7 MB), the name list about 12 MB.
@@ -102,6 +110,7 @@ impl Entry<'_> {
             spellings: self
                 .spellings
                 .iter()
+                .take(HINT_SPELLINGS)
                 .map(|&spelling| spelling.to_owned())
                 .collect(),
             certain: false,
@@ -386,6 +395,31 @@ impl NameReadings for NameList {
     }
 }
 
+/// Voice actor names for Latin search: the name list's spellings for a
+/// name or a part of one, and IPADIC's reading as one more guess.
+impl NameDictionary for NameList {
+    fn spellings(&self, name: &str) -> Vec<String> {
+        self.entry(name)
+            .filter(|entry| !entry.foreign())
+            .map(|entry| {
+                entry
+                    .spellings
+                    .iter()
+                    .map(|&spelling| spelling.to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn reading(&self, text: &str) -> Option<String> {
+        let words = self.words(text);
+        if words.is_empty() {
+            return None;
+        }
+        words.into_iter().map(|word| word.reading).collect()
+    }
+}
+
 /// A person's name from IPADIC's readings, given name first.
 fn person_spelling(words: &[Word]) -> Option<String> {
     let mut given = Vec::new();
@@ -443,151 +477,6 @@ fn is_katakana(text: &str) -> bool {
 
 fn is_kanji(c: char) -> bool {
     matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '々')
-}
-
-/// Kana in Hepburn without macrons, as the name list writes names: long
-/// vowels as written (Satou, Ookubo), っ doubling the next consonant.
-fn romaji(kana: &str) -> Option<String> {
-    let kana = kana
-        .chars()
-        .map(|c| match c {
-            'ァ'..='ヶ' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
-            _ => c,
-        })
-        .collect::<Vec<_>>();
-    let mut out = String::new();
-    let mut double = false;
-    let mut index = 0;
-    while index < kana.len() {
-        let syllable = if let Some(syllable) = kana
-            .get(index + 1)
-            .and_then(|&next| digraph(kana[index], next))
-        {
-            index += 2;
-            syllable.to_owned()
-        } else if kana[index] == 'っ' {
-            double = true;
-            index += 1;
-            continue;
-        } else if kana[index] == 'ー' {
-            index += 1;
-            out.chars().last()?.to_string()
-        } else {
-            index += 1;
-            monograph(kana[index - 1])?.to_owned()
-        };
-        if double {
-            let first = if syllable.starts_with("ch") {
-                't'
-            } else {
-                syllable.chars().next()?
-            };
-            out.push(first);
-            double = false;
-        }
-        out.push_str(&syllable);
-    }
-    let mut chars = out.chars();
-    let first = chars.next()?;
-    Some(first.to_uppercase().chain(chars).collect())
-}
-
-fn digraph(first: char, second: char) -> Option<&'static str> {
-    let row = match first {
-        'き' => ["kya", "kyu", "kyo"],
-        'し' => ["sha", "shu", "sho"],
-        'ち' => ["cha", "chu", "cho"],
-        'に' => ["nya", "nyu", "nyo"],
-        'ひ' => ["hya", "hyu", "hyo"],
-        'み' => ["mya", "myu", "myo"],
-        'り' => ["rya", "ryu", "ryo"],
-        'ぎ' => ["gya", "gyu", "gyo"],
-        'じ' | 'ぢ' => ["ja", "ju", "jo"],
-        'び' => ["bya", "byu", "byo"],
-        'ぴ' => ["pya", "pyu", "pyo"],
-        _ => return None,
-    };
-    match second {
-        'ゃ' => Some(row[0]),
-        'ゅ' => Some(row[1]),
-        'ょ' => Some(row[2]),
-        _ => None,
-    }
-}
-
-fn monograph(c: char) -> Option<&'static str> {
-    Some(match c {
-        'あ' | 'ぁ' => "a",
-        'い' | 'ぃ' | 'ゐ' => "i",
-        'う' | 'ぅ' => "u",
-        'え' | 'ぇ' | 'ゑ' => "e",
-        'お' | 'ぉ' | 'を' => "o",
-        'か' => "ka",
-        'き' => "ki",
-        'く' => "ku",
-        'け' => "ke",
-        'こ' => "ko",
-        'さ' => "sa",
-        'し' => "shi",
-        'す' => "su",
-        'せ' => "se",
-        'そ' => "so",
-        'た' => "ta",
-        'ち' => "chi",
-        'つ' => "tsu",
-        'て' => "te",
-        'と' => "to",
-        'な' => "na",
-        'に' => "ni",
-        'ぬ' => "nu",
-        'ね' => "ne",
-        'の' => "no",
-        'は' => "ha",
-        'ひ' => "hi",
-        'ふ' => "fu",
-        'へ' => "he",
-        'ほ' => "ho",
-        'ま' => "ma",
-        'み' => "mi",
-        'む' => "mu",
-        'め' => "me",
-        'も' => "mo",
-        'や' | 'ゃ' => "ya",
-        'ゆ' | 'ゅ' => "yu",
-        'よ' | 'ょ' => "yo",
-        'ら' => "ra",
-        'り' => "ri",
-        'る' => "ru",
-        'れ' => "re",
-        'ろ' => "ro",
-        'わ' | 'ゎ' => "wa",
-        'ん' => "n",
-        'が' => "ga",
-        'ぎ' => "gi",
-        'ぐ' => "gu",
-        'げ' => "ge",
-        'ご' => "go",
-        'ざ' => "za",
-        'じ' | 'ぢ' => "ji",
-        'ず' | 'づ' => "zu",
-        'ぜ' => "ze",
-        'ぞ' => "zo",
-        'だ' => "da",
-        'で' => "de",
-        'ど' => "do",
-        'ば' => "ba",
-        'び' => "bi",
-        'ぶ' => "bu",
-        'べ' => "be",
-        'ぼ' => "bo",
-        'ぱ' => "pa",
-        'ぴ' => "pi",
-        'ぷ' => "pu",
-        'ぺ' => "pe",
-        'ぽ' => "po",
-        'ゔ' => "vu",
-        _ => return None,
-    })
 }
 
 #[cfg(test)]
@@ -682,17 +571,60 @@ mod tests {
     }
 
     #[test]
-    fn writes_kana_in_romaji() {
-        for (kana, romaji_text) in [
-            ("オノヅカ", "Onozuka"),
-            ("イジュウイン", "Ijuuin"),
-            ("サトウ", "Satou"),
-            ("キッチョウ", "Kitchou"),
-            ("ハットリ", "Hattori"),
-            ("シンイチ", "Shinichi"),
-        ] {
-            assert_eq!(romaji(kana).as_deref(), Some(romaji_text), "{kana}");
+    fn reads_voice_actor_names_for_latin_search() {
+        use dla_application::search::voice_actor_keys;
+
+        let names = NameList::new();
+        let keys = |name: &str| voice_actor_keys(name, Some(&names));
+        let kanji = keys("智代");
+        for key in ["tomoyo", "tiyo", "satoyo", "teruyo"] {
+            assert!(kanji.contains(&key.to_owned()), "{key} in {kanji:?}");
         }
-        assert_eq!(romaji("A"), None);
+        let tomoko = keys("智子");
+        assert!(
+            tomoko.contains(&"tomoko".to_owned()),
+            "the list's seventh reading"
+        );
+        assert!(tomoko.contains(&"satoko".to_owned()), "IPADIC's reading");
+        for name in ["高橋 ひなた", "高橋ひなた"] {
+            let both = keys(name);
+            for key in ["takahasihinata", "hinatatakahasi", "takahasi", "hinata"] {
+                assert!(both.contains(&key.to_owned()), "{name}: {key} in {both:?}");
+            }
+        }
+        assert_eq!(keys("モモ"), ["momo"]);
+        assert!(
+            names.spellings("モモ").is_empty(),
+            "katakana from other languages"
+        );
+    }
+
+    #[test]
+    fn translator_hints_keep_the_four_likeliest_readings() {
+        let names = NameList::new();
+        let entry = names.entry("智子").expect("in the name list");
+        assert_eq!(entry.spellings.len(), 10);
+        assert_eq!(
+            entry.hint().spellings,
+            ["Akiko", "Tomomi", "Noriko", "Michiko"],
+            "the four the list held before it kept every reading"
+        );
+        assert_eq!(names.spellings("智子").len(), 10);
+
+        let mut hinted = 0;
+        for line in names.lines().text.lines() {
+            if line.matches('|').count() < HINT_SPELLINGS {
+                continue;
+            }
+            let name = &line[..line.find('\t').expect("a name and its kinds")];
+            let spellings = names.entry(name).expect("listed").spellings;
+            if let Some(reading) = names.look_up(name)
+                && !reading.certain
+            {
+                assert_eq!(reading.spellings, spellings[..HINT_SPELLINGS], "{name}");
+                hinted += 1;
+            }
+        }
+        assert!(hinted > 100, "{hinted} names with more readings are hinted");
     }
 }

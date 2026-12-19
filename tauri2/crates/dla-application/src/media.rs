@@ -1882,7 +1882,7 @@ mod tests {
         let installation_id = installation.id.clone();
         let prepared = PreparedPackageInstallation {
             installation_id: installation_id.clone(),
-            destination_root: "/synthetic/prepared/RJ01678999".to_owned(),
+            destination_root: "/synthetic/prepared/RJ00000110".to_owned(),
             content_root: None,
             preferred_action: None,
             source_set: PackageSourceSet {
@@ -1959,7 +1959,7 @@ mod tests {
         let installation_id = installation.id.clone();
         let prepared = PreparedPackageInstallation {
             installation_id: installation_id.clone(),
-            destination_root: "/synthetic/prepared/RJ01393380".to_owned(),
+            destination_root: "/synthetic/prepared/RJ00000105".to_owned(),
             content_root: Some(RelativePath::parse("Work/main").expect("content root")),
             preferred_action: Some(PackageLaunchCandidate {
                 action: LaunchActionKind::ReadImages,
@@ -2083,7 +2083,7 @@ mod tests {
     fn manual_pdf_package(reason_codes: &[&str]) -> PreparedPackageInstallation {
         PreparedPackageInstallation {
             installation_id: installation_fixture().id,
-            destination_root: "/synthetic/prepared/RJ01393380".to_owned(),
+            destination_root: "/synthetic/prepared/RJ00000105".to_owned(),
             content_root: Some(RelativePath::parse("Work").expect("content root")),
             preferred_action: Some(PackageLaunchCandidate {
                 action: LaunchActionKind::OpenDocument,

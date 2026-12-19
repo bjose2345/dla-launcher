@@ -14,10 +14,13 @@ export const catalogFacetGroups = [
   "ages",
   "languages",
   "categories",
+  "sites",
   "genres",
   "fileTypes",
   "miscellanies",
+  "drms",
   "circles",
+  "voiceActors",
 ] as const;
 
 export type CatalogFacetGroup = (typeof catalogFacetGroups)[number];
@@ -165,6 +168,8 @@ export interface CatalogWorkDetail extends CatalogWork {
   fileFormats: CatalogCategory[];
   supportedLanguages: CatalogCategory[];
   miscellanies: CatalogCategory[];
+  /** Credited voice actors as the catalog names them, in billing order. */
+  voiceActors: string[];
   roms: CatalogRom[];
   relatedWorks: CatalogRelatedWork[];
   rating: CatalogRating | null;
@@ -241,7 +246,6 @@ export interface CatalogContext {
   maxMonth: string;
   defaultMonth: string;
   months: CatalogMonthBucket[];
-  facets: CatalogFacetCatalog;
   snapshot: CatalogSnapshot;
 }
 
@@ -262,6 +266,8 @@ export interface CatalogBrowsePage {
 export interface CatalogGateway {
   browse(request: CatalogBrowseRequest): Promise<CatalogBrowsePage>;
   context?(request: CatalogContextRequest): Promise<CatalogContext>;
+  /** Every value of each filter group with its works in the whole catalog. */
+  facets?(): Promise<CatalogFacetCatalog>;
 }
 
 export interface CatalogDetailGateway {

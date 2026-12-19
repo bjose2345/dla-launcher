@@ -16,10 +16,13 @@ export function emptyCatalogFacetFilters(): CatalogFacetFilters {
     ages: empty(),
     languages: empty(),
     categories: empty(),
+    sites: empty(),
     genres: empty(),
     fileTypes: empty(),
     miscellanies: empty(),
+    drms: empty(),
     circles: empty(),
+    voiceActors: empty(),
   };
 }
 
@@ -28,11 +31,19 @@ export function emptyCatalogFacetCatalog(): CatalogFacetCatalog {
     ages: [],
     languages: [],
     categories: [],
+    sites: [],
     genres: [],
     fileTypes: [],
     miscellanies: [],
+    drms: [],
     circles: [],
+    voiceActors: [],
   };
+}
+
+/** The website also finds AIx as "AI x" and "AI adult" while they are typed. */
+export function catalogSiteAliases(site: string): readonly string[] {
+  return site.toLowerCase() === "aix" ? ["ai x", "ai adult"] : [];
 }
 
 export function catalogFacetState(

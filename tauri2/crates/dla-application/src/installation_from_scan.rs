@@ -858,7 +858,7 @@ mod tests {
                 .catalog_identity
                 .as_ref()
                 .map(|identity| identity.work_code.as_str()),
-            Some("RJ01326398")
+            Some("RJ00000104")
         );
         assert_eq!(*store.writes.lock().expect("writes"), 1);
     }
@@ -901,7 +901,7 @@ mod tests {
         selection.entries.push(other_entry);
         selection.result_scopes.push(InstallationScanResultScope {
             candidate_entry_id: ScanEntryId("entry-2".to_owned()),
-            matched_work_code: Some("RJ01653537".to_owned()),
+            matched_work_code: Some("RJ00000108".to_owned()),
         });
         let store = Arc::new(MemoryStore::default());
         let expected_id = installation_id_for_scan_scope(&selection.root, "entry:entry-1");
@@ -932,7 +932,7 @@ mod tests {
         selection.entries.push(other_entry);
         selection.result_scopes.push(InstallationScanResultScope {
             candidate_entry_id: ScanEntryId("entry-2".to_owned()),
-            matched_work_code: Some("RJ01653537".to_owned()),
+            matched_work_code: Some("RJ00000108".to_owned()),
         });
         let store = Arc::new(MemoryStore::default());
         let error = service(selection, store.clone())
@@ -1159,11 +1159,11 @@ mod tests {
                 session_id: session_id.clone(),
                 candidate_entry_id: Some(entry_id.clone()),
                 outcome,
-                selected_work_code: matched.then(|| "RJ01326398".to_owned()),
+                selected_work_code: matched.then(|| "RJ00000104".to_owned()),
                 confidence: matched.then_some(ScanMatchConfidence::Exact),
                 candidates: if matched {
                     vec![ScanMatchCandidate {
-                        work_code: "RJ01326398".to_owned(),
+                        work_code: "RJ00000104".to_owned(),
                         confidence: ScanMatchConfidence::Exact,
                         reason_codes: vec!["archive_sha256_match".to_owned()],
                         rank: 1,
@@ -1192,7 +1192,7 @@ mod tests {
             }],
             result_scopes: vec![InstallationScanResultScope {
                 candidate_entry_id: ScanEntryId("entry-1".to_owned()),
-                matched_work_code: matched.then(|| "RJ01326398".to_owned()),
+                matched_work_code: matched.then(|| "RJ00000104".to_owned()),
             }],
         }
     }

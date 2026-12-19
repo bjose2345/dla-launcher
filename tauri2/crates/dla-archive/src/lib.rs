@@ -146,7 +146,13 @@ impl PackageManifestReader for ZipPackageManifestReader {
                 .by_index(index)
                 .map_err(|error| PackageManifestError::Inspection(error.to_string()))?;
             let japanese = shift_jis_name(entry.name_raw());
-            let raw_name = japanese.clone().unwrap_or_else(|| entry.name().to_owned());
+            let raw_name = match &japanese {
+                Some(name) => name.clone(),
+                None => entry
+                    .name()
+                    .map_err(|error| PackageManifestError::Inspection(error.to_string()))?
+                    .into_owned(),
+            };
             let relative_path = match &japanese {
                 Some(name) => decoded_relative_path(name),
                 None => entry
@@ -470,6 +476,27 @@ mod tests {
                 .as_ref()
                 .map(RelativePath::as_str),
             Some("Work/café.txt")
+        );
+    }
+
+    #[test]
+    fn reads_utf8_names_without_the_utf8_flag_as_utf8() {
+        let directory = tempdir().expect("temporary directory");
+        zip_with_raw_names(
+            &directory.path().join("RJ000004.zip"),
+            &["作品/タイトル画面.png".as_bytes().to_vec()],
+            &[],
+        );
+
+        let manifest = read_manifest(directory.path(), "RJ000004.zip");
+
+        assert_eq!(manifest.entries[0].raw_name, "作品/タイトル画面.png");
+        assert_eq!(
+            manifest.entries[0]
+                .relative_path
+                .as_ref()
+                .map(RelativePath::as_str),
+            Some("作品/タイトル画面.png")
         );
     }
 

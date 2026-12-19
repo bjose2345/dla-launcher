@@ -1,0 +1,229 @@
+The X11 window keeps the keyboard in its browser. Whenever the window manager focuses the
+toplevel, GTK 4 puts the X11 input focus on its own focus proxy, a 1x1 child of the toplevel
+beside the CEF host, and drops the keys it gets there. Clicks still reach the page, so a field
+shows its focus and takes no typing or pasting; whether it worked depended on Chromium taking
+the X focus itself at start, and clicking again did not help. While the window counts as
+focused and GTK holds the X focus (the toplevel or a child of it other than the CEF host, and
+no GTK widget of the window is focused), the browser on top gets CEF's focus and the X input
+focus; the check runs at most every 30 ms from about_to_wait and at once after a focus event.
+Applied by scripts/prepare-runtime-cef.sh.
+Upstream: tauri-apps/tauri#16251 (open); PR #16352 (open) only calls set_focus on a focus
+event, which its testers found not enough at start. Drop the patch when a released runtime
+keeps the keyboard in the browser on X11.
+
+diff -ruN a/src/platform/linux/webview.rs b/src/platform/linux/webview.rs
+--- a/src/platform/linux/webview.rs	2006-07-24 03:21:28.000000000 +0200
++++ b/src/platform/linux/webview.rs	2026-12-17 19:45:29.974762935 +0100
+@@ -54,6 +54,24 @@
+     })
+   }
+ 
++  /// Gives this browser the X11 input focus as well as CEF's own, which alone moves the focus
++  /// only inside Chromium.
++  pub(crate) fn take_keyboard_focus(&self) {
++    self.host.set_focus(1);
++    let xid = self.host.window_handle();
++    if xid == 0 {
++      return;
++    }
++    with_cef_display((), |xlib, display| unsafe {
++      (xlib.XSetInputFocus)(
++        display,
++        xid as xlib::Window,
++        xlib::RevertToParent,
++        xlib::CurrentTime,
++      );
++    });
++  }
++
+   fn xid(&self) -> xlib::Window {
+     let xid = self.host.window_handle();
+     assert_ne!(xid, 0, "failed to get XID");
+diff -ruN a/src/platform/linux/window.rs b/src/platform/linux/window.rs
+--- a/src/platform/linux/window.rs	2026-12-10 19:10:58.697706263 +0100
++++ b/src/platform/linux/window.rs	2026-12-17 19:57:42.414557292 +0100
+@@ -7,6 +7,7 @@
+   cell::{Cell, RefCell},
+   os::raw::c_ulong,
+   rc::Rc,
++  time::{Duration, Instant},
+ };
+ use tauri_runtime::ProgressBarState;
+ use tauri_runtime::dpi::PhysicalSize;
+@@ -44,8 +45,13 @@
+   background_color_provider: RefCell<Option<gtk::CssProvider>>,
+   /// Whether the host is mapped; created mapped, unmapped while it only hosts offscreen webviews.
+   mapped: Cell<bool>,
++  /// When [`AppWindow::keep_keyboard_in_browser`] last asked the X server where the focus is.
++  keyboard_checked: Cell<Option<Instant>>,
+ }
+ 
++/// How often a focused window checks that the keyboard still goes to its browser.
++const KEYBOARD_CHECK_INTERVAL: Duration = Duration::from_millis(30);
++
+ /// Geometry of the X11 host, shared with the GTK `layout` handler that keeps it up to date.
+ #[derive(Default)]
+ struct HostGeometry {
+@@ -182,6 +188,7 @@
+       geometry,
+       background_color_provider: RefCell::new(None),
+       mapped: Cell::new(true),
++      keyboard_checked: Cell::new(None),
+     })
+   }
+ 
+@@ -217,6 +224,11 @@
+     self.geometry.needs_relayout.replace(false)
+   }
+ 
++  /// Makes the next [`AppWindow::keep_keyboard_in_browser`] check at once.
++  pub(crate) fn recheck_keyboard(&self) {
++    self.keyboard_checked.set(None);
++  }
++
+   fn take_background_color_provider(&self) -> Option<gtk::CssProvider> {
+     self.background_color_provider.borrow_mut().take()
+   }
+@@ -255,6 +267,86 @@
+     super::utils::activate_window(self.xid());
+   }
+ 
++  /// Hands the X11 keyboard focus to the browser on top whenever GTK holds it in a focused
++  /// window.
++  ///
++  /// The window manager focuses the GTK toplevel, and GTK 4 then puts the X11 input focus on
++  /// its focus proxy, a 1x1 child of the toplevel beside the CEF host. Key events go to the
++  /// focus window, so GTK gets them and drops them; they do not follow the pointer into the
++  /// browser either, because the browser's window is not inside the focus window. Clicks still
++  /// reach the page and Chromium still counts itself focused, so a field shows its focus and
++  /// takes no typing until Chromium happens to take the focus itself, which it does at start
++  /// in some runs only. GTK takes the focus back whenever the window manager focuses the
++  /// toplevel again, on some clicks too, and not always with a focus change GTK reports, so
++  /// the focus is checked for as long as the window counts as focused. A GTK widget that has
++  /// the focus, such as a menu bar, keeps it.
++  pub(crate) fn keep_keyboard_in_browser(&self) {
++    use gtk::prelude::GtkWindowExt;
++
++    if !self.window.has_focus() {
++      return;
++    }
++    let now = Instant::now();
++    if self
++      .cef_host
++      .keyboard_checked
++      .get()
++      .is_some_and(|checked| now < checked + KEYBOARD_CHECK_INTERVAL)
++    {
++      return;
++    }
++    self.cef_host.keyboard_checked.set(Some(now));
++    if self
++      .window
++      .gtk_window()
++      .is_some_and(|window| window.focus().is_some())
++    {
++      return;
++    }
++
++    let toplevel = self.xid();
++    let host = self.cef_host.xid;
++    let gtk_has_keyboard = super::utils::with_cef_display(false, |xlib, display| unsafe {
++      let mut focus = 0;
++      let mut revert_to = 0;
++      (xlib.XGetInputFocus)(display, &mut focus, &mut revert_to);
++      if focus == toplevel {
++        return true;
++      }
++      // None and PointerRoot.
++      if focus <= 1 {
++        return false;
++      }
++      let mut root = 0;
++      let mut parent = 0;
++      let mut children = std::ptr::null_mut();
++      let mut count = 0;
++      let status = (xlib.XQueryTree)(
++        display,
++        focus,
++        &mut root,
++        &mut parent,
++        &mut children,
++        &mut count,
++      );
++      if !children.is_null() {
++        (xlib.XFree)(children.cast());
++      }
++      status != 0 && parent == toplevel && focus != host
++    });
++    if !gtk_has_keyboard {
++      return;
++    }
++    if let Some(browser) = self
++      .children
++      .iter()
++      .rev()
++      .find(|child| child.offscreen.is_none() && child.native_visible() == Some(true))
++    {
++      browser.take_keyboard_focus();
++    }
++  }
++
+   /// Applies the transient parent recorded by the window builder, if any.
+   pub(crate) fn apply_transient_for(&self) {
+     use gtk::prelude::GtkWindowExt;
+diff -ruN a/src/runtime.rs b/src/runtime.rs
+--- a/src/runtime.rs	2006-07-24 03:21:28.000000000 +0200
++++ b/src/runtime.rs	2026-12-17 19:45:29.979215539 +0100
+@@ -2333,7 +2333,10 @@
+       target_os = "netbsd",
+       target_os = "openbsd"
+     ))]
+-    self.apply_pending_host_layouts();
++    {
++      self.apply_pending_host_layouts();
++      self.keep_keyboard_in_browsers();
++    }
+     self.run_callback(RunEvent::MainEventsCleared);
+   }
+ 
+@@ -2403,6 +2406,16 @@
+         );
+       }
+       WinitWindowEvent::Focused(focused) => {
++        #[cfg(any(
++          target_os = "linux",
++          target_os = "dragonfly",
++          target_os = "freebsd",
++          target_os = "netbsd",
++          target_os = "openbsd"
++        ))]
++        if focused {
++          appwindow.cef_host.recheck_keyboard();
++        }
+         self.emit_window_event(window_id, WindowEvent::Focused(focused));
+       }
+       WinitWindowEvent::ThemeChanged(theme) => {
+diff -ruN a/src/window.rs b/src/window.rs
+--- a/src/window.rs	2006-07-24 03:21:28.000000000 +0200
++++ b/src/window.rs	2026-12-17 19:45:29.975515873 +0100
+@@ -976,6 +976,20 @@
+     }
+   }
+ 
++  /// See [`AppWindow::keep_keyboard_in_browser`].
++  #[cfg(any(
++    target_os = "linux",
++    target_os = "dragonfly",
++    target_os = "freebsd",
++    target_os = "netbsd",
++    target_os = "openbsd"
++  ))]
++  pub(crate) fn keep_keyboard_in_browsers(&mut self) {
++    for appwindow in self.state.windows.values() {
++      appwindow.keep_keyboard_in_browser();
++    }
++  }
++
+   pub(crate) fn handle_window_message(
+     &mut self,
+     event_loop: &dyn ActiveEventLoop,

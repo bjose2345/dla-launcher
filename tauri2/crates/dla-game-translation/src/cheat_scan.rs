@@ -1080,7 +1080,7 @@ mod tests {
 
     #[test]
     fn finds_a_version_in_a_title() {
-        assert_eq!(version("ホロウワルド ver.1.11").as_deref(), Some("1.11"));
+        assert_eq!(version("ガラスノフネ ver.1.11").as_deref(), Some("1.11"));
         assert_eq!(version("Game Ver 2.0.").as_deref(), Some("2.0"));
         assert_eq!(version("Game version1.3").as_deref(), Some("1.3"));
         assert_eq!(version("とある冒険"), None);

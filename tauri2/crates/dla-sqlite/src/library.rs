@@ -81,6 +81,9 @@ pub(crate) const LIBRARY_MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!(
         "../migrations/library/0042_add_start_chooser.sql"
     )),
+    M::up(include_str!(
+        "../migrations/library/0043_forget_cancelled_downloads.sql"
+    )),
 ];
 const LIBRARY_MIGRATIONS: Migrations<'static> = Migrations::from_slice(LIBRARY_MIGRATION_LIST);
 const STATEMENT_CACHE_CAPACITY: usize = 64;

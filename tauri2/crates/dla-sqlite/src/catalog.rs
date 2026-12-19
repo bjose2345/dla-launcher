@@ -7,6 +7,7 @@ use std::{
     },
 };
 
+use dla_application::addons::WorkRelationReader;
 use dla_application::catalog::{
     CatalogContext, CatalogContextQuery, CatalogDayBucket, CatalogError, CatalogFacet,
     CatalogFacetFilters, CatalogFacetSelection, CatalogFacets, CatalogMonthBucket, CatalogPage,
@@ -21,14 +22,13 @@ use dla_application::recommendation::{
     RecommendationFacetFrequency,
 };
 use dla_application::search::{
-    CatalogIndexSource, CatalogSearchDocument, CatalogSearchReader, SearchError, SearchShortcut,
-    SearchShortcutKind,
+    CatalogIndexSource, CatalogSearchDocument, SearchCatalogFields, SearchError,
 };
 use dla_catalog::CatalogFixture;
 use dla_domain::{
     CatalogDescriptionVersion, CatalogDescriptions, CatalogRanking, CatalogRating,
-    CatalogRelatedWork, CatalogRelationDirection, CatalogRom, CatalogRomContents, CatalogRomEntry,
-    CatalogWork, CatalogWorkDetail, CatalogWorkUpdate, Category, NamedReference,
+    CatalogRelatedWork, CatalogRelation, CatalogRelationDirection, CatalogRom, CatalogRomContents,
+    CatalogRomEntry, CatalogWork, CatalogWorkDetail, CatalogWorkUpdate, Category, NamedReference,
 };
 use rusqlite::{
     Connection, OptionalExtension, Row, Transaction, params, params_from_iter,
@@ -48,6 +48,10 @@ const CATALOG_MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!(
         "../migrations/catalog/0012_add_voice_actors.sql"
     )),
+    M::up(include_str!(
+        "../migrations/catalog/0013_add_site_index.sql"
+    )),
+    M::up(include_str!("../migrations/catalog/0014_add_drm_index.sql")),
 ];
 pub(crate) const CATALOG_MIGRATIONS: Migrations<'static> =
     Migrations::from_slice(CATALOG_MIGRATION_LIST);
@@ -59,13 +63,15 @@ const STATEMENT_CACHE_CAPACITY: usize = 64;
 const CONTEXT_CACHE_CAPACITY: usize = 16;
 
 /// A catalog generation is read-only once open, so every query borrows one of
-/// a few WAL reader connections instead of waiting on a single mutex, and a
-/// month context can be kept for the next identical request.
+/// a few WAL reader connections instead of waiting on a single mutex, a month
+/// context can be kept for the next identical request, and the filter lists
+/// are read once.
 pub struct SqliteCatalogStore {
     path: PathBuf,
     readers: Vec<Mutex<Connection>>,
     next_reader: AtomicUsize,
     contexts: Mutex<HashMap<String, CatalogContext>>,
+    facets: Mutex<Option<CatalogFacets>>,
 }
 
 impl SqliteCatalogStore {
@@ -108,6 +114,7 @@ impl SqliteCatalogStore {
             readers,
             next_reader: AtomicUsize::new(0),
             contexts: Mutex::new(HashMap::new()),
+            facets: Mutex::new(None),
         })
     }
 
@@ -177,6 +184,10 @@ impl CatalogReader for ReloadableCatalogStore {
         self.current()?.context(query)
     }
 
+    fn facets(&self) -> Result<CatalogFacets, CatalogError> {
+        self.current()?.facets()
+    }
+
     fn read(&self, code: &str) -> Result<Option<CatalogWorkDetail>, CatalogError> {
         self.current()?.read(code)
     }
@@ -191,6 +202,15 @@ impl CatalogReader for ReloadableCatalogStore {
         rom_position: usize,
     ) -> Result<Option<CatalogRomContents>, CatalogError> {
         self.current()?.read_rom_contents(work_code, rom_position)
+    }
+}
+
+impl WorkRelationReader for ReloadableCatalogStore {
+    fn read_work_relations(
+        &self,
+        work_codes: &[String],
+    ) -> Result<Vec<CatalogRelation>, CatalogError> {
+        self.current()?.read_work_relations(work_codes)
     }
 }
 
@@ -220,17 +240,11 @@ impl CatalogIndexSource for ReloadableCatalogStore {
             .map_err(SearchError::source)?
             .read_search_batch(after_work_code, limit)
     }
-}
 
-impl CatalogSearchReader for ReloadableCatalogStore {
-    fn search_shortcuts(
-        &self,
-        text: &str,
-        limit: usize,
-    ) -> Result<Vec<SearchShortcut>, SearchError> {
+    fn catalog_fields(&self) -> Result<SearchCatalogFields, SearchError> {
         self.current()
             .map_err(SearchError::source)?
-            .search_shortcuts(text, limit)
+            .catalog_fields()
     }
 }
 
@@ -269,15 +283,15 @@ impl CatalogReader for SqliteCatalogStore {
         if !query.search.is_empty() {
             return Err(CatalogError::TextSearchRequiresIndex);
         }
+        let facets = if query.offset == 0 && query.month.is_none() {
+            self.facets()?
+        } else {
+            CatalogFacets::default()
+        };
         self.with_connection(|connection| {
             let total = count_works(connection, query)?;
             let unfiltered_total = count_unfiltered_scope(connection, query)?;
             let items = browse_works(connection, query)?;
-            let facets = if query.offset == 0 && query.month.is_none() {
-                read_facets(connection, query)?
-            } else {
-                CatalogFacets::default()
-            };
             let day_buckets = read_day_buckets(connection, query)?;
             let categories = facets.categories.clone();
             let tags = facets.genres.clone();
@@ -319,6 +333,16 @@ impl CatalogReader for SqliteCatalogStore {
         Ok(context)
     }
 
+    fn facets(&self) -> Result<CatalogFacets, CatalogError> {
+        let mut cached = self.facets.lock().map_err(CatalogError::persistence)?;
+        if let Some(facets) = cached.as_ref() {
+            return Ok(facets.clone());
+        }
+        let facets = self.with_connection(read_facets)?;
+        cached.replace(facets.clone());
+        Ok(facets)
+    }
+
     fn read(&self, code: &str) -> Result<Option<CatalogWorkDetail>, CatalogError> {
         self.with_connection(|connection| read_work_detail(connection, code))
     }
@@ -333,6 +357,15 @@ impl CatalogReader for SqliteCatalogStore {
         rom_position: usize,
     ) -> Result<Option<CatalogRomContents>, CatalogError> {
         self.with_connection(|connection| read_rom_contents(connection, work_code, rom_position))
+    }
+}
+
+impl WorkRelationReader for SqliteCatalogStore {
+    fn read_work_relations(
+        &self,
+        work_codes: &[String],
+    ) -> Result<Vec<CatalogRelation>, CatalogError> {
+        self.with_connection(|connection| read_work_relations(connection, work_codes))
     }
 }
 
@@ -370,15 +403,9 @@ impl CatalogIndexSource for SqliteCatalogStore {
         })
         .map_err(SearchError::source)
     }
-}
 
-impl CatalogSearchReader for SqliteCatalogStore {
-    fn search_shortcuts(
-        &self,
-        text: &str,
-        limit: usize,
-    ) -> Result<Vec<SearchShortcut>, SearchError> {
-        self.with_connection(|connection| read_search_shortcuts(connection, text, limit))
+    fn catalog_fields(&self) -> Result<SearchCatalogFields, SearchError> {
+        self.with_connection(read_search_catalog_fields)
             .map_err(SearchError::source)
     }
 }
@@ -725,7 +752,7 @@ fn upsert_named_reference(
 }
 
 fn count_works(connection: &Connection, query: &CatalogQuery) -> rusqlite::Result<usize> {
-    let predicate = build_predicate(query, None);
+    let predicate = build_predicate(query);
     connection.query_row(
         &format!(
             "SELECT count(*) FROM catalog_work work WHERE {}",
@@ -748,7 +775,6 @@ fn count_unfiltered_scope(
         query.timeline,
         query.month.as_ref(),
         query.day.as_ref(),
-        None,
     );
     connection.query_row(
         &format!(
@@ -764,7 +790,7 @@ fn browse_works(
     connection: &Connection,
     query: &CatalogQuery,
 ) -> rusqlite::Result<Vec<CatalogWork>> {
-    let mut predicate = build_predicate(query, None);
+    let mut predicate = build_predicate(query);
     predicate.values.push(Value::Integer(query.limit as i64));
     predicate.values.push(Value::Integer(query.offset as i64));
     let sql = format!(
@@ -801,7 +827,7 @@ fn read_catalog_context(
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
     )?;
 
-    let mut predicate = build_facet_predicate(&query.facets, None);
+    let mut predicate = build_facet_predicate(&query.facets);
     predicate.sql.push_str(&format!(" AND {on_timeline}"));
     let mut statement = connection.prepare_cached(&format!(
         "SELECT substr({column}, 1, 7), count(*)
@@ -820,23 +846,12 @@ fn read_catalog_context(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let default_month = max_month.clone();
-    let facet_query = CatalogQuery {
-        search: String::new(),
-        facets: query.facets.clone(),
-        sort: "release_desc".to_owned(),
-        timeline: query.timeline,
-        month: None,
-        day: None,
-        limit: 1,
-        offset: 0,
-    };
 
     Ok(CatalogContext {
         min_month,
         max_month,
         default_month,
         months,
-        facets: read_facets(connection, &facet_query)?,
         snapshot: read_snapshot(connection)?,
     })
 }
@@ -851,7 +866,7 @@ fn read_day_buckets(
     if query.day.is_some() {
         return Ok(Vec::new());
     }
-    let predicate = build_predicate(query, None);
+    let predicate = build_predicate(query);
     let column = query.timeline.date_column();
     let mut statement = connection.prepare_cached(&format!(
         "SELECT substr({column}, 1, 10), count(*)
@@ -953,102 +968,6 @@ fn read_archive_candidates_by_size(
     rows.collect()
 }
 
-fn read_search_shortcuts(
-    connection: &Connection,
-    text: &str,
-    limit: usize,
-) -> rusqlite::Result<Vec<SearchShortcut>> {
-    let pattern = format!("%{}%", escape_like(text));
-    let prefix = format!("{}%", escape_like(text));
-    let mut shortcuts = read_named_shortcuts(
-        connection,
-        NamedShortcutSource {
-            value_table: "catalog_tag",
-            work_table: "catalog_work_tag",
-            id_column: "tag_id",
-            kind: SearchShortcutKind::Genre,
-        },
-        text,
-        &pattern,
-        &prefix,
-        limit,
-    )?;
-    shortcuts.extend(read_named_shortcuts(
-        connection,
-        NamedShortcutSource {
-            value_table: "catalog_circle",
-            work_table: "catalog_work_circle",
-            id_column: "circle_id",
-            kind: SearchShortcutKind::Circle,
-        },
-        text,
-        &pattern,
-        &prefix,
-        limit,
-    )?);
-    Ok(shortcuts)
-}
-
-#[derive(Clone, Copy)]
-struct NamedShortcutSource {
-    value_table: &'static str,
-    work_table: &'static str,
-    id_column: &'static str,
-    kind: SearchShortcutKind,
-}
-
-fn read_named_shortcuts(
-    connection: &Connection,
-    source: NamedShortcutSource,
-    text: &str,
-    pattern: &str,
-    prefix: &str,
-    limit: usize,
-) -> rusqlite::Result<Vec<SearchShortcut>> {
-    let NamedShortcutSource {
-        value_table,
-        work_table,
-        id_column,
-        kind,
-    } = source;
-    let mut statement = connection.prepare_cached(&format!(
-        "SELECT value.name, value.name_english, count(DISTINCT work_value.work_code)
-         FROM {value_table} value
-         JOIN {work_table} work_value USING ({id_column})
-         WHERE value.name LIKE ?1 ESCAPE '\\' COLLATE NOCASE
-            OR value.name_english LIKE ?1 ESCAPE '\\' COLLATE NOCASE
-         GROUP BY value.{id_column}, value.name, value.name_english
-         ORDER BY
-           CASE
-             WHEN value.name = ?2 COLLATE NOCASE OR value.name_english = ?2 COLLATE NOCASE THEN 0
-             WHEN value.name LIKE ?3 ESCAPE '\\' COLLATE NOCASE
-               OR value.name_english LIKE ?3 ESCAPE '\\' COLLATE NOCASE THEN 1
-             ELSE 2
-           END,
-           count(DISTINCT work_value.work_code) DESC,
-           value.name COLLATE NOCASE
-         LIMIT ?4"
-    ))?;
-    let rows = statement.query_map(params![pattern, text, prefix, limit as i64], |row| {
-        let label = row.get::<_, String>(0)?;
-        Ok(SearchShortcut {
-            kind,
-            key: label.clone(),
-            label,
-            label_english: row.get(1)?,
-            count: row.get::<_, i64>(2)? as usize,
-        })
-    })?;
-    rows.collect()
-}
-
-fn escape_like(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
-}
-
 fn read_work_detail(
     connection: &Connection,
     code: &str,
@@ -1116,6 +1035,7 @@ fn read_work_detail(
             "miscellany_code",
             &work.code,
         )?,
+        voice_actors: read_voice_actors(connection, &work.code)?,
         roms: read_roms(connection, &work.code)?,
         related_works: read_related_works(connection, &work.code)?,
         sample_image_urls,
@@ -1357,6 +1277,18 @@ fn read_categories(
     rows.collect()
 }
 
+fn read_voice_actors(connection: &Connection, work_code: &str) -> rusqlite::Result<Vec<String>> {
+    let mut statement = connection.prepare_cached(
+        "SELECT actor.name
+         FROM catalog_work_voice_actor credit
+         JOIN catalog_voice_actor actor USING (voice_actor_id)
+         WHERE credit.work_code = ?1
+         ORDER BY credit.position",
+    )?;
+    let rows = statement.query_map(params![work_code], |row| row.get(0))?;
+    rows.collect()
+}
+
 fn read_roms(connection: &Connection, work_code: &str) -> rusqlite::Result<Vec<CatalogRom>> {
     let mut statement = connection.prepare_cached(
         "SELECT name, size, crc, md5, sha1, sha256, file_count, update_date, version
@@ -1497,6 +1429,39 @@ fn read_related_works(
     Ok(related)
 }
 
+fn read_work_relations(
+    connection: &Connection,
+    work_codes: &[String],
+) -> rusqlite::Result<Vec<CatalogRelation>> {
+    if work_codes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let codes = (1..=work_codes.len())
+        .map(|position| format!("?{position}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut statement = connection.prepare(&format!(
+        "SELECT relation.parent_work_code, relation.child_work_code,
+                relation.relation_type_code, COALESCE(relation_type.label, '')
+         FROM catalog_work_relation relation
+         LEFT JOIN catalog_relation_type relation_type
+           ON relation_type.relation_type_code = relation.relation_type_code
+         WHERE relation.parent_work_code COLLATE NOCASE IN ({codes})
+            OR relation.child_work_code COLLATE NOCASE IN ({codes})
+         ORDER BY relation.parent_work_code, relation.child_work_code,
+                  relation.relation_type_code"
+    ))?;
+    let rows = statement.query_map(params_from_iter(work_codes.iter()), |row| {
+        Ok(CatalogRelation {
+            parent_work_code: row.get(0)?,
+            child_work_code: row.get(1)?,
+            relation_type_code: row.get(2)?,
+            relation_type_label: row.get(3)?,
+        })
+    })?;
+    rows.collect()
+}
+
 /// Ordered JSON arrays of a work's circles, categories, and tags, shared by
 /// the browse projection and the search-document export so both agree.
 const WORK_CIRCLES_JSON: &str = "COALESCE((
@@ -1605,82 +1570,82 @@ fn decode_json<T: serde::de::DeserializeOwned>(
     })
 }
 
-fn read_facets(connection: &Connection, query: &CatalogQuery) -> rusqlite::Result<CatalogFacets> {
+/// Every value of each group with its works in the whole catalog. The filter
+/// lists do not follow the chosen filters or the timeline (ADR 0104), so a
+/// generation reads them once.
+fn read_facets(connection: &Connection) -> rusqlite::Result<CatalogFacets> {
     Ok(CatalogFacets {
-        ages: age_facets(connection, query)?,
+        ages: age_facets(connection)?,
         languages: association_facets(
             connection,
-            query,
-            FacetGroup::Languages,
             "catalog_language",
             "catalog_work_language",
             "language_code",
             "language_code",
+            "value.name_english",
         )?,
         categories: association_facets(
             connection,
-            query,
-            FacetGroup::Categories,
             "catalog_category",
             "catalog_work_category",
             "category_code",
             "category_code",
+            "value.name_english",
         )?,
+        sites: site_facets(connection)?,
         genres: association_facets(
             connection,
-            query,
-            FacetGroup::Genres,
             "catalog_tag",
             "catalog_work_tag",
             "tag_id",
             "name",
+            "value.name_english",
         )?,
         file_types: association_facets(
             connection,
-            query,
-            FacetGroup::FileTypes,
             "catalog_file_format",
             "catalog_work_file_format",
             "file_format_code",
             "file_format_code",
+            "value.name_english",
         )?,
         miscellanies: association_facets(
             connection,
-            query,
-            FacetGroup::Miscellanies,
             "catalog_miscellany",
             "catalog_work_miscellany",
             "miscellany_code",
             "miscellany_code",
+            "value.name_english",
         )?,
+        drms: drm_facets(connection)?,
         circles: association_facets(
             connection,
-            query,
-            FacetGroup::Circles,
             "catalog_circle",
             "catalog_work_circle",
             "circle_id",
             "name",
+            "value.name_english",
+        )?,
+        // Voice actors are named only in Japanese, on every screen.
+        voice_actors: association_facets(
+            connection,
+            "catalog_voice_actor",
+            "catalog_work_voice_actor",
+            "voice_actor_id",
+            "name",
+            "value.name",
         )?,
     })
 }
 
-fn age_facets(
-    connection: &Connection,
-    query: &CatalogQuery,
-) -> rusqlite::Result<Vec<CatalogFacet>> {
-    let predicate = build_predicate(query, Some(FacetGroup::Ages));
+fn age_facets(connection: &Connection) -> rusqlite::Result<Vec<CatalogFacet>> {
     let mut facets = scan_facets(
         connection,
-        &format!(
-            "SELECT work.age_rating, work.age_rating, work.age_rating, count(*)
-             FROM catalog_work work
-             WHERE work.age_rating <> '' AND {}
-             GROUP BY work.age_rating
-             ORDER BY count(*) DESC, work.age_rating",
-            predicate.sql
-        ),
-        &predicate.values,
+        "SELECT age_rating, age_rating, age_rating, count(*)
+         FROM catalog_work
+         WHERE age_rating <> ''
+         GROUP BY age_rating
+         ORDER BY count(*) DESC, age_rating",
     )?;
     for facet in &mut facets {
         let label = match facet.key.as_str() {
@@ -1697,49 +1662,55 @@ fn age_facets(
 
 fn association_facets(
     connection: &Connection,
-    query: &CatalogQuery,
-    group: FacetGroup,
     value_table: &str,
     join_table: &str,
     join_key: &str,
     filter_key: &str,
+    label_english: &str,
 ) -> rusqlite::Result<Vec<CatalogFacet>> {
-    let predicate = counting_predicate(query, group);
-    // The association table stands in as `work`; catalog_work is joined only
-    // when a date scope or the timeline's own rule reads its columns. Each
-    // work has one row per value, so count(*) is the distinct work count.
-    let reads_work =
-        query.month.is_some() || query.day.is_some() || query.timeline.membership().is_some();
-    let works = if reads_work {
-        format!(
-            "JOIN {join_table} work_value ON work_value.{join_key} = value.{join_key}
-             JOIN catalog_work work ON work.work_code = work_value.work_code"
-        )
-    } else {
-        format!("JOIN {join_table} work ON work.{join_key} = value.{join_key}")
-    };
+    // Each work has one row per value, so count(*) is the distinct work count.
     scan_facets(
         connection,
         &format!(
-            "SELECT value.{filter_key}, value.name, value.name_english, count(*)
+            "SELECT value.{filter_key}, value.name, {label_english}, count(*)
              FROM {value_table} value
-             {works}
-             WHERE {}
+             JOIN {join_table} work_value ON work_value.{join_key} = value.{join_key}
              GROUP BY value.{join_key}
-             ORDER BY count(*) DESC, value.name COLLATE NOCASE, value.{filter_key}",
-            predicate.sql
+             ORDER BY count(*) DESC, value.name COLLATE NOCASE, value.{filter_key}"
         ),
-        &predicate.values,
     )
 }
 
-fn scan_facets(
-    connection: &Connection,
-    sql: &str,
-    values: &[Value],
-) -> rusqlite::Result<Vec<CatalogFacet>> {
+/// A package may leave the site out (ADR 0011): such a work is counted under
+/// no site. The narrow site index answers the counts without reading the wide
+/// enrichment rows.
+fn site_facets(connection: &Connection) -> rusqlite::Result<Vec<CatalogFacet>> {
+    scan_facets(connection, SITE_FACETS)
+}
+
+const SITE_FACETS: &str = "SELECT min(site_name), min(site_name), min(site_name), count(*)
+     FROM catalog_work_enrichment
+     WHERE site_name <> ''
+     GROUP BY site_name COLLATE NOCASE
+     ORDER BY count(*) DESC, site_name COLLATE NOCASE";
+
+/// A work lists no DRM, one or several; a package without `work.drm` lists
+/// none (ADR 0104). The few works that list one are read through the partial
+/// DRM index instead of the wide enrichment rows.
+fn drm_facets(connection: &Connection) -> rusqlite::Result<Vec<CatalogFacet>> {
+    scan_facets(connection, DRM_FACETS)
+}
+
+const DRM_FACETS: &str =
+    "SELECT min(drm.value), min(drm.value), min(drm.value), count(DISTINCT listed.work_code)
+     FROM catalog_work_enrichment listed, json_each(listed.drm_values) drm
+     WHERE listed.drm_values <> '[]' AND drm.type = 'text' AND drm.value <> ''
+     GROUP BY drm.value COLLATE NOCASE
+     ORDER BY count(DISTINCT listed.work_code) DESC, drm.value COLLATE NOCASE";
+
+fn scan_facets(connection: &Connection, sql: &str) -> rusqlite::Result<Vec<CatalogFacet>> {
     let mut statement = connection.prepare_cached(sql)?;
-    let rows = statement.query_map(params_from_iter(values.iter()), |row| {
+    let rows = statement.query_map([], |row| {
         Ok(CatalogFacet {
             key: row.get(0)?,
             label: row.get(1)?,
@@ -1811,8 +1782,24 @@ fn read_search_documents(
                     WHERE work_miscellany.work_code = work.work_code
                     ORDER BY work_miscellany.position
                 ) ordered
-            ), '[]')
+            ), '[]'),
+            COALESCE((
+                SELECT json_group_array(ordered.name)
+                FROM (
+                    SELECT actor.name
+                    FROM catalog_work_voice_actor credit
+                    JOIN catalog_voice_actor actor USING (voice_actor_id)
+                    WHERE credit.work_code = work.work_code
+                    ORDER BY credit.position
+                ) ordered
+            ), '[]'),
+            work.is_synthetic,
+            enrichment.favorites_count,
+            json_array_length(enrichment.drm_values) > 0,
+            COALESCE(enrichment.site_name, ''),
+            COALESCE(enrichment.drm_values, '[]')
          FROM catalog_work work
+         LEFT JOIN catalog_work_enrichment enrichment ON enrichment.work_code = work.work_code
          WHERE work.work_code > ?1 COLLATE NOCASE
          ORDER BY work.work_code COLLATE NOCASE
          LIMIT ?2",
@@ -1833,9 +1820,33 @@ fn read_search_documents(
             file_formats: decode_json(row.get(11)?, 11)?,
             supported_languages: decode_json(row.get(12)?, 12)?,
             miscellanies: decode_json(row.get(13)?, 13)?,
+            voice_actors: decode_json(row.get(14)?, 14)?,
+            voice_actor_keys: Vec::new(),
+            synthetic: row.get(15)?,
+            favorites: row
+                .get::<_, Option<i64>>(16)?
+                .and_then(|count| u64::try_from(count).ok()),
+            drm: row.get(17)?,
+            site: row.get(18)?,
+            drms: decode_json(row.get(19)?, 19)?,
         })
     })?;
     rows.collect()
+}
+
+fn read_search_catalog_fields(connection: &Connection) -> rusqlite::Result<SearchCatalogFields> {
+    connection.query_row(
+        "SELECT
+           EXISTS(SELECT 1 FROM catalog_field_presence WHERE field_id = 'work.rating.favorites'),
+           EXISTS(SELECT 1 FROM catalog_field_presence WHERE field_id = 'work.drm')",
+        [],
+        |row| {
+            Ok(SearchCatalogFields {
+                favorites: row.get(0)?,
+                drm: row.get(1)?,
+            })
+        },
+    )
 }
 
 struct Predicate {
@@ -1843,56 +1854,12 @@ struct Predicate {
     values: Vec<Value>,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum FacetGroup {
-    Ages,
-    Languages,
-    Categories,
-    Genres,
-    FileTypes,
-    Miscellanies,
-    Circles,
-}
-
-impl FacetGroup {
-    fn requires_every_value(self) -> bool {
-        matches!(self, Self::Genres | Self::Miscellanies)
-    }
-
-    fn selection_mut(self, facets: &mut CatalogFacetFilters) -> &mut CatalogFacetSelection {
-        match self {
-            Self::Ages => &mut facets.ages,
-            Self::Languages => &mut facets.languages,
-            Self::Categories => &mut facets.categories,
-            Self::Genres => &mut facets.genres,
-            Self::FileTypes => &mut facets.file_types,
-            Self::Miscellanies => &mut facets.miscellanies,
-            Self::Circles => &mut facets.circles,
-        }
-    }
-}
-
-/// The works a group's values are counted over. An any-value group leaves its
-/// own selection out, so each count is what picking that value would give. In
-/// an every-value group each pick narrows the rest, so its picks stay and only
-/// its exclusions are left out, letting an excluded value show what picking it
-/// instead would give.
-fn counting_predicate(query: &CatalogQuery, group: FacetGroup) -> Predicate {
-    if !group.requires_every_value() {
-        return build_predicate(query, Some(group));
-    }
-    let mut counted = query.clone();
-    group.selection_mut(&mut counted.facets).exclude.clear();
-    build_predicate(&counted, None)
-}
-
-fn build_predicate(query: &CatalogQuery, omitted_group: Option<FacetGroup>) -> Predicate {
+fn build_predicate(query: &CatalogQuery) -> Predicate {
     build_scoped_predicate(
         &query.facets,
         query.timeline,
         query.month.as_ref(),
         query.day.as_ref(),
-        omitted_group,
     )
 }
 
@@ -1901,9 +1868,8 @@ fn build_scoped_predicate(
     timeline: CatalogTimeline,
     month: Option<&dla_application::catalog::CatalogMonth>,
     day: Option<&dla_application::catalog::CatalogDay>,
-    omitted_group: Option<FacetGroup>,
 ) -> Predicate {
-    let mut predicate = build_facet_predicate(facets, omitted_group);
+    let mut predicate = build_facet_predicate(facets);
     let column = timeline.date_column();
     if let Some(membership) = timeline.membership() {
         predicate.sql.push_str(&format!(" AND {membership}"));
@@ -1924,87 +1890,81 @@ fn build_scoped_predicate(
     predicate
 }
 
-fn build_facet_predicate(
-    facets: &CatalogFacetFilters,
-    omitted_group: Option<FacetGroup>,
-) -> Predicate {
+fn build_facet_predicate(facets: &CatalogFacetFilters) -> Predicate {
     let mut conditions = vec!["1 = 1".to_owned()];
     let mut values = Vec::new();
 
-    if omitted_group != Some(FacetGroup::Ages) {
-        add_direct_filter(
-            &mut conditions,
-            &mut values,
-            "work.age_rating",
-            &facets.ages,
-        );
-    }
-    if omitted_group != Some(FacetGroup::Languages) {
-        add_association_filter(
-            &mut conditions,
-            &mut values,
-            "catalog_work_language",
-            "catalog_language",
-            "language_code",
-            "language_code",
-            &facets.languages,
-        );
-    }
-    if omitted_group != Some(FacetGroup::Categories) {
-        add_association_filter(
-            &mut conditions,
-            &mut values,
-            "catalog_work_category",
-            "catalog_category",
-            "category_code",
-            "category_code",
-            &facets.categories,
-        );
-    }
-    if omitted_group != Some(FacetGroup::Genres) {
-        add_every_value_filter(
-            &mut conditions,
-            &mut values,
-            "catalog_work_tag",
-            "catalog_tag",
-            "tag_id",
-            "name",
-            &facets.genres,
-        );
-    }
-    if omitted_group != Some(FacetGroup::FileTypes) {
-        add_association_filter(
-            &mut conditions,
-            &mut values,
-            "catalog_work_file_format",
-            "catalog_file_format",
-            "file_format_code",
-            "file_format_code",
-            &facets.file_types,
-        );
-    }
-    if omitted_group != Some(FacetGroup::Miscellanies) {
-        add_every_value_filter(
-            &mut conditions,
-            &mut values,
-            "catalog_work_miscellany",
-            "catalog_miscellany",
-            "miscellany_code",
-            "miscellany_code",
-            &facets.miscellanies,
-        );
-    }
-    if omitted_group != Some(FacetGroup::Circles) {
-        add_association_filter(
-            &mut conditions,
-            &mut values,
-            "catalog_work_circle",
-            "catalog_circle",
-            "circle_id",
-            "name",
-            &facets.circles,
-        );
-    }
+    add_direct_filter(
+        &mut conditions,
+        &mut values,
+        "work.age_rating",
+        &facets.ages,
+    );
+    add_association_filter(
+        &mut conditions,
+        &mut values,
+        "catalog_work_language",
+        "catalog_language",
+        "language_code",
+        "language_code",
+        &facets.languages,
+    );
+    add_association_filter(
+        &mut conditions,
+        &mut values,
+        "catalog_work_category",
+        "catalog_category",
+        "category_code",
+        "category_code",
+        &facets.categories,
+    );
+    add_site_filter(&mut conditions, &mut values, &facets.sites);
+    add_every_value_filter(
+        &mut conditions,
+        &mut values,
+        "catalog_work_tag",
+        "catalog_tag",
+        "tag_id",
+        "name",
+        &facets.genres,
+    );
+    add_association_filter(
+        &mut conditions,
+        &mut values,
+        "catalog_work_file_format",
+        "catalog_file_format",
+        "file_format_code",
+        "file_format_code",
+        &facets.file_types,
+    );
+    add_every_value_filter(
+        &mut conditions,
+        &mut values,
+        "catalog_work_miscellany",
+        "catalog_miscellany",
+        "miscellany_code",
+        "miscellany_code",
+        &facets.miscellanies,
+    );
+    add_drm_filter(&mut conditions, &mut values, &facets.drms);
+    add_association_filter(
+        &mut conditions,
+        &mut values,
+        "catalog_work_circle",
+        "catalog_circle",
+        "circle_id",
+        "name",
+        &facets.circles,
+    );
+    add_association_filter(
+        &mut conditions,
+        &mut values,
+        "catalog_work_voice_actor",
+        "catalog_voice_actor",
+        "voice_actor_id",
+        "name",
+        &facets.voice_actors,
+    );
 
     Predicate {
         sql: conditions.join(" AND "),
@@ -2037,6 +1997,49 @@ fn add_direct_filter(
         );
         conditions.push(condition);
         values.extend(selection.exclude.iter().cloned().map(Value::Text));
+    }
+}
+
+fn add_site_filter(
+    conditions: &mut Vec<String>,
+    values: &mut Vec<Value>,
+    selection: &CatalogFacetSelection,
+) {
+    for (operator, sites) in [("IN", &selection.include), ("NOT IN", &selection.exclude)] {
+        if sites.is_empty() {
+            continue;
+        }
+        conditions.push(format!(
+            "work.work_code {operator} (
+                SELECT site.work_code FROM catalog_work_enrichment site
+                WHERE site.site_name COLLATE NOCASE IN ({})
+            )",
+            placeholders(sites.len())
+        ));
+        values.extend(sites.iter().cloned().map(Value::Text));
+    }
+}
+
+/// A work matches an included DRM when it lists any of them, and drops out
+/// when it lists any excluded one, as on the website (ADR 0104).
+fn add_drm_filter(
+    conditions: &mut Vec<String>,
+    values: &mut Vec<Value>,
+    selection: &CatalogFacetSelection,
+) {
+    for (operator, drms) in [("IN", &selection.include), ("NOT IN", &selection.exclude)] {
+        if drms.is_empty() {
+            continue;
+        }
+        conditions.push(format!(
+            "work.work_code {operator} (
+                SELECT listed.work_code
+                FROM catalog_work_enrichment listed, json_each(listed.drm_values) drm
+                WHERE listed.drm_values <> '[]' AND drm.value COLLATE NOCASE IN ({})
+            )",
+            placeholders(drms.len())
+        ));
+        values.extend(drms.iter().cloned().map(Value::Text));
     }
 }
 
@@ -2225,6 +2228,7 @@ mod tests {
         assert!(!page.facets.file_types.is_empty());
         assert!(!page.facets.miscellanies.is_empty());
         assert!(!page.facets.circles.is_empty());
+        assert!(page.facets.voice_actors.is_empty());
         assert!(!page.has_more);
         assert!(!page.items[0].synthetic);
 
@@ -2301,6 +2305,9 @@ mod tests {
                     include: vec![circle],
                     exclude: Vec::new(),
                 },
+                sites: CatalogFacetSelection::default(),
+                drms: CatalogFacetSelection::default(),
+                voice_actors: CatalogFacetSelection::default(),
             },
         );
         assert!(combined.total > 0);
@@ -2447,15 +2454,19 @@ mod tests {
                 .iter()
                 .all(|tag| work.tags.iter().any(|value| &&value.name == tag))
         }));
-        // A tag's count is what picking it as well would give.
-        assert_eq!(genre_count(&one, &second), Some(both.total));
-        assert_eq!(genre_count(&both, &first), Some(both.total));
-        // An excluded tag shows what picking it instead would give.
         let without = browse_with_filters(&service, genres(&[&first], &[&second]));
         assert_eq!(without.total, one.total - both.total);
-        assert_eq!(genre_count(&without, &second), Some(both.total));
 
         let unfiltered = browse(&service, "", "", "code_asc", "release", 1, 0);
+        // A tag's count is its works in the whole catalog, whatever is chosen.
+        for page in [&one, &both, &without] {
+            assert_eq!(
+                genre_count(page, &second),
+                genre_count(&unfiltered, &second)
+            );
+            assert_eq!(page.facets, unfiltered.facets);
+        }
+        assert!(genre_count(&unfiltered, &second) >= Some(both.total));
         let left = unfiltered.facets.categories[0].key.clone();
         let right = unfiltered.facets.categories[1].key.clone();
         let categories = |include: Vec<String>| CatalogFacetFilters {
@@ -2698,7 +2709,13 @@ mod tests {
             context.months.first().expect("earliest month").month
         );
         assert_eq!(context.max_month, context.default_month);
-        assert!(!context.facets.categories.is_empty());
+        assert!(
+            !service
+                .facets()
+                .expect("catalog facets")
+                .categories
+                .is_empty()
+        );
 
         let page = service
             .browse(BrowseRequest {
@@ -3033,6 +3050,504 @@ mod tests {
             .collect::<rusqlite::Result<Vec<_>>>()
             .expect("query plan details")
             .join("\n")
+    }
+
+    #[test]
+    fn filters_and_counts_sites_with_the_other_groups() {
+        let directory = tempdir().expect("temporary directory");
+        let mut fixture = production_test_fixture();
+        let unchanged = &mut fixture
+            .works
+            .iter_mut()
+            .find(|detail| detail.work.code == "DLA-SYNTH-0012")
+            .expect("a work to keep off the Updated timeline")
+            .work;
+        unchanged.updated_date = unchanged.added_date.clone();
+        let store = Arc::new(
+            SqliteCatalogStore::open(&directory.path().join("catalog.sqlite"), &fixture)
+                .expect("catalog store"),
+        );
+        let (released, release_date) = {
+            let connection = store.connection().lock().expect("catalog connection");
+            let (released, release_date) = connection
+                .query_row(
+                    "SELECT work_code, release_date FROM catalog_work
+                     WHERE is_synthetic = 0 AND release_date <> ''
+                       AND substr(updated_date, 1, 10) <= substr(added_date, 1, 10)
+                     ORDER BY work_code LIMIT 1",
+                    [],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .expect("a released work off the Updated timeline");
+            for (code, site) in [
+                ("DLA-SYNTH-0001", "AI"),
+                ("DLA-SYNTH-0002", "AIx"),
+                ("DLA-SYNTH-0003", ""),
+                ("DLA-SYNTH-0004", "AIx"),
+                ("DLA-SYNTH-0005", "Maniax"),
+                (released.as_str(), "Books"),
+            ] {
+                connection
+                    .execute(
+                        "INSERT INTO catalog_work_enrichment (work_code, site_name) VALUES (?1, ?2)
+                         ON CONFLICT(work_code) DO UPDATE SET site_name = excluded.site_name",
+                        params![code, site],
+                    )
+                    .expect("site");
+            }
+            for code in ["DLA-SYNTH-0002", "DLA-SYNTH-0005"] {
+                connection
+                    .execute(
+                        "INSERT INTO catalog_voice_actor (name) VALUES ('モモ')
+                         ON CONFLICT(name) DO NOTHING",
+                        [],
+                    )
+                    .expect("voice actor");
+                connection
+                    .execute(
+                        "INSERT INTO catalog_work_voice_actor (work_code, voice_actor_id, position)
+                         SELECT ?1, voice_actor_id, 0 FROM catalog_voice_actor WHERE name = 'モモ'",
+                        params![code],
+                    )
+                    .expect("credit");
+            }
+            (released, release_date)
+        };
+        let service = CatalogService::new(store.clone());
+        let sites = |include: &[&str], exclude: &[&str]| CatalogFacetFilters {
+            sites: CatalogFacetSelection {
+                include: include.iter().map(|&name| name.to_owned()).collect(),
+                exclude: exclude.iter().map(|&name| name.to_owned()).collect(),
+            },
+            ..CatalogFacetFilters::default()
+        };
+        let codes = |page: &CatalogPage| {
+            page.items
+                .iter()
+                .map(|work| work.code.clone())
+                .collect::<Vec<_>>()
+        };
+        let counts = |facets: &[CatalogFacet]| {
+            facets
+                .iter()
+                .map(|facet| (facet.key.clone(), facet.count))
+                .collect::<Vec<_>>()
+        };
+        let owned = |pairs: &[(&str, usize)]| {
+            pairs
+                .iter()
+                .map(|&(key, count)| (key.to_owned(), count))
+                .collect::<Vec<_>>()
+        };
+
+        let everything = browse(&service, "", "", "code_asc", "release", 60, 0);
+        assert_eq!(
+            everything
+                .facets
+                .sites
+                .iter()
+                .map(|facet| (
+                    facet.key.as_str(),
+                    facet.label.as_str(),
+                    facet.label_english.as_str(),
+                    facet.count
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("AIx", "AIx", "AIx", 2),
+                ("AI", "AI", "AI", 1),
+                ("Books", "Books", "Books", 1),
+                ("Maniax", "Maniax", "Maniax", 1)
+            ]
+        );
+
+        let aix = browse_with_filters(&service, sites(&["aix"], &[]));
+        assert_eq!(codes(&aix), ["DLA-SYNTH-0002", "DLA-SYNTH-0004"]);
+        assert_eq!(
+            counts(&aix.facets.sites),
+            owned(&[("AIx", 2), ("AI", 1), ("Books", 1), ("Maniax", 1)])
+        );
+        let either = browse_with_filters(&service, sites(&["AI", "AIx"], &[]));
+        assert_eq!(
+            codes(&either),
+            ["DLA-SYNTH-0001", "DLA-SYNTH-0002", "DLA-SYNTH-0004"]
+        );
+        let without = browse_with_filters(&service, sites(&[], &["AI", "AIx"]));
+        assert_eq!(
+            without.total,
+            everything.total - 3,
+            "a work without a site stays under an excluded site"
+        );
+
+        let mut momo_on_aix = sites(&["AIx"], &[]);
+        momo_on_aix.voice_actors.include.push("モモ".to_owned());
+        let both = browse_with_filters(&service, momo_on_aix);
+        assert_eq!(codes(&both), ["DLA-SYNTH-0002"]);
+        assert_eq!(both.facets, everything.facets);
+        assert_eq!(counts(&both.facets.voice_actors), owned(&[("モモ", 2)]));
+
+        let month = &release_date[..7];
+        let books = service
+            .context(CatalogContextRequest {
+                facets: sites(&["Books"], &[]),
+                timeline: "release".to_owned(),
+                ..CatalogContextRequest::default()
+            })
+            .expect("release context");
+        assert_eq!(
+            books
+                .months
+                .iter()
+                .map(|bucket| (bucket.month.as_str(), bucket.count))
+                .collect::<Vec<_>>(),
+            [(month, 1)]
+        );
+        let books_month = service
+            .browse(BrowseRequest {
+                facets: sites(&["Books"], &[]),
+                sort: "release_desc".to_owned(),
+                timeline: "release".to_owned(),
+                month: month.to_owned(),
+                limit: 24,
+                ..BrowseRequest::default()
+            })
+            .expect("month page");
+        assert_eq!(codes(&books_month), std::slice::from_ref(&released));
+        assert_eq!(
+            books_month
+                .day_buckets
+                .iter()
+                .map(|bucket| bucket.count)
+                .sum::<usize>(),
+            1
+        );
+        let updated = service
+            .context(CatalogContextRequest {
+                facets: sites(&["AI", "AIx"], &[]),
+                timeline: "updated".to_owned(),
+                ..CatalogContextRequest::default()
+            })
+            .expect("updated context");
+        assert_eq!(service.facets().expect("catalog facets"), everything.facets);
+        assert!(updated.months.iter().all(|bucket| bucket.count > 0));
+
+        let documents = CatalogIndexSource::read_search_batch(store.as_ref(), None, 2000)
+            .expect("search documents");
+        let site = |code: &str| {
+            documents
+                .iter()
+                .find(|document| document.work_code == code)
+                .map(|document| document.site.as_str())
+                .expect("document")
+        };
+        assert_eq!(site("DLA-SYNTH-0004"), "AIx");
+        assert_eq!(site("DLA-SYNTH-0003"), "");
+        assert_eq!(site("DLA-SYNTH-0009"), "");
+
+        let connection = store.connection().lock().expect("catalog connection");
+        let filtered = CatalogQuery {
+            search: String::new(),
+            facets: sites(&["AI", "AIx"], &["Home"]),
+            sort: "release_desc".to_owned(),
+            timeline: CatalogTimeline::Activity,
+            month: None,
+            day: None,
+            limit: 1,
+            offset: 0,
+        };
+        let predicate = build_predicate(&filtered);
+        let filter_plan = bound_query_plan(
+            &connection,
+            &format!(
+                "SELECT count(*) FROM catalog_work work WHERE {}",
+                predicate.sql
+            ),
+            &predicate.values,
+        );
+        assert!(
+            filter_plan.contains("USING COVERING INDEX catalog_work_enrichment_site"),
+            "{filter_plan}"
+        );
+        let site_plan = bound_query_plan(&connection, SITE_FACETS, &[]);
+        assert!(
+            site_plan.contains("USING COVERING INDEX catalog_work_enrichment_site"),
+            "{site_plan}"
+        );
+    }
+
+    #[test]
+    fn a_catalog_without_sites_lists_none_and_filters_without_error() {
+        let directory = tempdir().expect("temporary directory");
+        let fixture = production_test_fixture();
+        let store = Arc::new(
+            SqliteCatalogStore::open(&directory.path().join("catalog.sqlite"), &fixture)
+                .expect("catalog store"),
+        );
+        let service = CatalogService::new(store);
+        let everything = browse(&service, "", "", "code_asc", "release", 60, 0);
+        assert!(everything.facets.sites.is_empty());
+
+        let chosen = |include: Vec<String>, exclude: Vec<String>| CatalogFacetFilters {
+            sites: CatalogFacetSelection { include, exclude },
+            ..CatalogFacetFilters::default()
+        };
+        let included = browse_with_filters(&service, chosen(vec!["AIx".to_owned()], Vec::new()));
+        assert_eq!(included.total, 0);
+        let excluded = browse_with_filters(&service, chosen(Vec::new(), vec!["AIx".to_owned()]));
+        assert_eq!(excluded.total, everything.total);
+    }
+
+    #[test]
+    fn lists_and_filters_drm_as_the_website_does() {
+        let directory = tempdir().expect("temporary directory");
+        let fixture = production_test_fixture();
+        let store = Arc::new(
+            SqliteCatalogStore::open(&directory.path().join("catalog.sqlite"), &fixture)
+                .expect("catalog store"),
+        );
+        let service = CatalogService::new(store.clone());
+        assert!(service.facets().expect("catalog facets").drms.is_empty());
+
+        let directory = tempdir().expect("temporary directory");
+        let store = Arc::new(
+            SqliteCatalogStore::open(&directory.path().join("catalog.sqlite"), &fixture)
+                .expect("catalog store"),
+        );
+        {
+            let connection = store.connection().lock().expect("catalog connection");
+            for (code, drms, site) in [
+                ("DLA-SYNTH-0001", r#"["PlayDRM"]"#, "Maniax"),
+                ("DLA-SYNTH-0002", r#"["PlayDRM","Serial"]"#, "AIx"),
+                ("DLA-SYNTH-0003", r#"["serial","Serial"]"#, "Maniax"),
+                ("DLA-SYNTH-0004", "[]", "Maniax"),
+            ] {
+                connection
+                    .execute(
+                        "INSERT INTO catalog_work_enrichment (work_code, site_name, drm_values)
+                         VALUES (?1, ?3, ?2)
+                         ON CONFLICT(work_code) DO UPDATE
+                         SET drm_values = excluded.drm_values, site_name = excluded.site_name",
+                        params![code, drms, site],
+                    )
+                    .expect("DRM");
+            }
+        }
+        let service = CatalogService::new(store.clone());
+        let drms = |include: &[&str], exclude: &[&str]| CatalogFacetFilters {
+            drms: CatalogFacetSelection {
+                include: include.iter().map(|&name| name.to_owned()).collect(),
+                exclude: exclude.iter().map(|&name| name.to_owned()).collect(),
+            },
+            ..CatalogFacetFilters::default()
+        };
+        let codes = |page: &CatalogPage| {
+            let mut codes = page
+                .items
+                .iter()
+                .map(|work| work.code.clone())
+                .collect::<Vec<_>>();
+            codes.sort();
+            codes
+        };
+
+        let everything = browse(&service, "", "", "code_asc", "release", 60, 0);
+        assert_eq!(
+            everything
+                .facets
+                .drms
+                .iter()
+                .map(|facet| (facet.key.as_str(), facet.count))
+                .collect::<Vec<_>>(),
+            [("PlayDRM", 2), ("Serial", 2)],
+            "a work counts once under a name it lists twice"
+        );
+        assert_eq!(
+            codes(&browse_with_filters(&service, drms(&["serial"], &[]))),
+            ["DLA-SYNTH-0002", "DLA-SYNTH-0003"]
+        );
+        assert_eq!(
+            codes(&browse_with_filters(
+                &service,
+                drms(&["PlayDRM", "Serial"], &[])
+            )),
+            ["DLA-SYNTH-0001", "DLA-SYNTH-0002", "DLA-SYNTH-0003"]
+        );
+        assert_eq!(
+            browse_with_filters(&service, drms(&[], &["PlayDRM"])).total,
+            everything.total - 2,
+            "a work listing an excluded DRM drops out, whatever else it lists"
+        );
+        let mut on_maniax = drms(&["PlayDRM"], &[]);
+        on_maniax.sites.include.push("Maniax".to_owned());
+        assert_eq!(
+            codes(&browse_with_filters(&service, on_maniax)),
+            ["DLA-SYNTH-0001"]
+        );
+
+        let connection = store.connection().lock().expect("catalog connection");
+        let predicate = build_predicate(&CatalogQuery {
+            search: String::new(),
+            facets: drms(&["PlayDRM"], &["Serial"]),
+            sort: "release_desc".to_owned(),
+            timeline: CatalogTimeline::Activity,
+            month: None,
+            day: None,
+            limit: 1,
+            offset: 0,
+        });
+        let plan = bound_query_plan(
+            &connection,
+            &format!(
+                "SELECT count(*) FROM catalog_work work WHERE {}",
+                predicate.sql
+            ),
+            &predicate.values,
+        );
+        assert_eq!(
+            plan.matches("USING COVERING INDEX catalog_work_enrichment_drm")
+                .count(),
+            2,
+            "{plan}"
+        );
+        let facet_plan = bound_query_plan(&connection, DRM_FACETS, &[]);
+        assert!(
+            facet_plan.contains("USING COVERING INDEX catalog_work_enrichment_drm"),
+            "{facet_plan}"
+        );
+    }
+
+    fn bound_query_plan(connection: &Connection, sql: &str, values: &[Value]) -> String {
+        let mut statement = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("query plan");
+        statement
+            .query_map(params_from_iter(values.iter()), |row| {
+                row.get::<_, String>(3)
+            })
+            .expect("query plan rows")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("query plan details")
+            .join("\n")
+    }
+
+    #[test]
+    fn filters_counts_and_reads_voice_actors_in_billing_order() {
+        let directory = tempdir().expect("temporary directory");
+        let fixture = production_test_fixture();
+        let store = Arc::new(
+            SqliteCatalogStore::open(&directory.path().join("catalog.sqlite"), &fixture)
+                .expect("catalog store"),
+        );
+        {
+            let connection = store.connection().lock().expect("catalog connection");
+            for (code, names) in [
+                ("DLA-SYNTH-0002", &["モモ"][..]),
+                ("DLA-SYNTH-0004", &["こやまはな"][..]),
+                ("DLA-SYNTH-0005", &["智代", "モモ"][..]),
+            ] {
+                for (position, name) in names.iter().enumerate() {
+                    connection
+                        .execute(
+                            "INSERT INTO catalog_voice_actor (name) VALUES (?1)
+                             ON CONFLICT(name) DO NOTHING",
+                            params![name],
+                        )
+                        .expect("voice actor");
+                    connection
+                        .execute(
+                            "INSERT INTO catalog_work_voice_actor (work_code, voice_actor_id, position)
+                             SELECT ?1, voice_actor_id, ?3 FROM catalog_voice_actor WHERE name = ?2",
+                            params![code, name, position as i64],
+                        )
+                        .expect("credit");
+                }
+            }
+        }
+        let service = CatalogService::new(store.clone());
+        let voice_actors = |include: &[&str], exclude: &[&str]| CatalogFacetFilters {
+            voice_actors: CatalogFacetSelection {
+                include: include.iter().map(|&name| name.to_owned()).collect(),
+                exclude: exclude.iter().map(|&name| name.to_owned()).collect(),
+            },
+            ..CatalogFacetFilters::default()
+        };
+        let codes = |page: &CatalogPage| {
+            let mut codes = page
+                .items
+                .iter()
+                .map(|work| work.code.clone())
+                .collect::<Vec<_>>();
+            codes.sort();
+            codes
+        };
+
+        let everything = browse(&service, "", "", "code_asc", "release", 60, 0);
+        assert_eq!(
+            everything
+                .facets
+                .voice_actors
+                .iter()
+                .map(|facet| (
+                    facet.key.as_str(),
+                    facet.label.as_str(),
+                    facet.label_english.as_str(),
+                    facet.count
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("モモ", "モモ", "モモ", 2),
+                ("こやまはな", "こやまはな", "こやまはな", 1),
+                ("智代", "智代", "智代", 1),
+            ]
+        );
+
+        let one = browse_with_filters(&service, voice_actors(&["モモ"], &[]));
+        assert_eq!(codes(&one), ["DLA-SYNTH-0002", "DLA-SYNTH-0005"]);
+        assert_eq!(one.total, 2);
+        let either = browse_with_filters(&service, voice_actors(&["モモ", "こやまはな"], &[]));
+        assert_eq!(
+            codes(&either),
+            ["DLA-SYNTH-0002", "DLA-SYNTH-0004", "DLA-SYNTH-0005"]
+        );
+        let narrowed = either
+            .facets
+            .voice_actors
+            .iter()
+            .map(|facet| (facet.key.as_str(), facet.count))
+            .collect::<Vec<_>>();
+        assert!(narrowed.contains(&("智代", 1)), "{narrowed:?}");
+        let without = browse_with_filters(&service, voice_actors(&[], &["モモ"]));
+        assert_eq!(without.total, everything.total - 2);
+
+        assert_eq!(
+            service
+                .read("DLA-SYNTH-0005")
+                .expect("credited work")
+                .voice_actors,
+            ["智代", "モモ"]
+        );
+        assert!(
+            service
+                .read("DLA-SYNTH-0001")
+                .expect("uncredited work")
+                .voice_actors
+                .is_empty()
+        );
+        let documents = CatalogIndexSource::read_search_batch(store.as_ref(), None, 2000)
+            .expect("search documents");
+        let credited = documents
+            .iter()
+            .find(|document| document.work_code == "DLA-SYNTH-0005")
+            .expect("credited document");
+        assert_eq!(credited.voice_actors, ["智代", "モモ"]);
+        assert!(credited.voice_actor_keys.is_empty());
+        assert_eq!(
+            documents
+                .iter()
+                .filter(|document| !document.voice_actors.is_empty())
+                .count(),
+            3
+        );
     }
 
     fn recommendation_query_plan(
@@ -3418,7 +3933,17 @@ mod tests {
         let version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("version");
-        assert_eq!(version, 3);
+        assert_eq!(version, CATALOG_MIGRATION_LIST.len() as i64);
+        let indexes: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_master
+                 WHERE type = 'index'
+                   AND name IN ('catalog_work_enrichment_site', 'catalog_work_enrichment_drm')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("site and DRM indexes");
+        assert_eq!(indexes, 2);
         let mut after = table_counts(&connection);
         assert_eq!(after.remove("catalog_voice_actor"), Some(0));
         assert_eq!(after.remove("catalog_work_voice_actor"), Some(0));
@@ -3437,5 +3962,98 @@ mod tests {
             (read.work.code, read.work.title),
             (work.code.clone(), work.title.clone())
         );
+    }
+
+    #[test]
+    fn search_documents_carry_what_the_search_window_sorts_and_filters_by() {
+        let directory = tempdir().expect("temporary directory");
+        let mut fixture = production_test_fixture();
+        fixture
+            .works
+            .iter_mut()
+            .find(|detail| detail.work.code == "DLA-SYNTH-0001")
+            .expect("synthetic work")
+            .work
+            .synthetic = true;
+        let store = SqliteCatalogStore::open(&directory.path().join("catalog.sqlite"), &fixture)
+            .expect("catalog store");
+        assert_eq!(
+            CatalogIndexSource::catalog_fields(&store).expect("catalog fields"),
+            SearchCatalogFields::default()
+        );
+        store
+            .connection()
+            .lock()
+            .expect("catalog connection")
+            .execute_batch(
+                "INSERT INTO catalog_field_presence (field_id)
+                 VALUES ('work.drm'), ('work.rating.favorites');
+                 INSERT INTO catalog_work_enrichment (work_code, favorites_count, drm_values)
+                 VALUES ('DLA-SYNTH-0008', 120, '[]'), ('DLA-SYNTH-0011', NULL, '[\"PlayDRM\"]')
+                 ON CONFLICT(work_code) DO UPDATE SET
+                   favorites_count = excluded.favorites_count,
+                   drm_values = excluded.drm_values;",
+            )
+            .expect("enrichment");
+
+        assert_eq!(
+            CatalogIndexSource::catalog_fields(&store).expect("catalog fields"),
+            SearchCatalogFields {
+                favorites: true,
+                drm: true
+            }
+        );
+        let documents =
+            CatalogIndexSource::read_search_batch(&store, None, 2000).expect("search documents");
+        let read = |code: &str| {
+            let document = documents
+                .iter()
+                .find(|document| document.work_code == code)
+                .unwrap_or_else(|| panic!("{code}"));
+            (document.favorites, document.drm, document.synthetic)
+        };
+        assert_eq!(read("DLA-SYNTH-0008"), (Some(120), Some(false), false));
+        assert_eq!(read("DLA-SYNTH-0011"), (None, Some(true), false));
+        assert_eq!(read("DLA-SYNTH-0002"), (None, None, false));
+        assert_eq!(read("DLA-SYNTH-0001"), (None, None, true));
+    }
+
+    #[test]
+    fn reads_every_relation_of_the_asked_works_as_parent_or_child() {
+        let directory = tempdir().expect("temporary directory");
+        let fixture = production_test_fixture();
+        let store = SqliteCatalogStore::open(&directory.path().join("catalog.sqlite"), &fixture)
+            .expect("catalog store");
+        let first = fixture.relations.first().expect("a fixture relation");
+        let rows = |relations: &mut dyn Iterator<Item = &CatalogRelation>| {
+            let mut rows = relations
+                .map(|relation| {
+                    (
+                        relation.parent_work_code.clone(),
+                        relation.child_work_code.clone(),
+                        relation.relation_type_code.clone(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            rows.sort();
+            rows
+        };
+        for code in [&first.parent_work_code, &first.child_work_code] {
+            let read = store
+                .read_work_relations(&[code.to_lowercase()])
+                .expect("relations");
+            assert_eq!(
+                rows(&mut read.iter()),
+                rows(&mut fixture.relations.iter().filter(|relation| {
+                    relation.parent_work_code.eq_ignore_ascii_case(code)
+                        || relation.child_work_code.eq_ignore_ascii_case(code)
+                })),
+            );
+            assert!(
+                read.iter()
+                    .all(|relation| !relation.relation_type_label.is_empty())
+            );
+        }
+        assert!(store.read_work_relations(&[]).expect("no codes").is_empty());
     }
 }

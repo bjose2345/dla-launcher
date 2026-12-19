@@ -390,7 +390,7 @@ mod tests {
             detection: InstallationDetection {
                 source_scan_session_id: None,
                 catalog_identity: Some(CatalogIdentity {
-                    work_code: "RJ01326398".to_owned(),
+                    work_code: "RJ00000104".to_owned(),
                     confidence: ScanMatchConfidence::Strong,
                     reason_codes: vec!["code_in_directory_name".to_owned()],
                 }),

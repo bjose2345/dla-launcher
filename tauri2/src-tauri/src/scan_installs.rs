@@ -15,7 +15,7 @@ use dla_application::{
         PackageDestinationConflictPolicy, PackageDestinationState, PackagePreparationError,
     },
     scan_findings::{
-        AddScanFindingsRequest, AddedScanFinding, FoundUpdate, ScanFindingError,
+        AddScanFindingsRequest, AddedScanFinding, FoundUpdate, InstallTurn, ScanFindingError,
         ScanFindingRefusal, ScanFindingService,
     },
 };
@@ -29,6 +29,8 @@ use tauri::{AppHandle, Emitter};
 
 use crate::{
     game_update::{GameUpdates, NewRelease, NotRead, Updated},
+    install_queues::InstallQueues,
+    library_add::refusal_text,
     package_preparation::PackagePreparationController,
 };
 
@@ -60,10 +62,17 @@ pub struct ScanInstall {
     pub status: ScanInstallStatus,
     pub detail: Option<String>,
     pub conflict: Option<ScanInstallConflict>,
+    /// Why the install was refused when its turn came, such as an add-on
+    /// whose base is not installed (ADR 0106).
+    pub refusal: Option<ScanFindingRefusal>,
     /// The identity the add chose, which the install confirms. Kept so an
     /// install queued again for the work confirms it too.
     #[serde(skip)]
     pub identity: Option<ManualCatalogIdentity>,
+    /// The add that queued the install made the Library entry, so a refusal
+    /// takes the entry away again, as Undo does.
+    #[serde(skip)]
+    pub made_entry: bool,
 }
 
 /// The folder an install would unpack into, already there in the install
@@ -116,6 +125,7 @@ pub struct ScanAddResponse {
 struct Queued {
     installation_id: InstallationId,
     identity: Option<ManualCatalogIdentity>,
+    made_entry: bool,
     retention: ArchiveRetentionPolicy,
     policy: PackageDestinationConflictPolicy,
     /// Set when the archive is a newer release of the installed work
@@ -160,6 +170,7 @@ impl State {
         self.queue.push_back(Queued {
             installation_id: install.installation_id.clone(),
             identity: install.identity.clone(),
+            made_entry: install.made_entry,
             retention,
             policy,
             update,
@@ -202,7 +213,9 @@ impl State {
             status: ScanInstallStatus::Queued,
             detail: None,
             conflict: None,
+            refusal: None,
             identity: saved_identity.or(identity),
+            made_entry: false,
         }
     }
 }
@@ -217,6 +230,7 @@ pub struct ScanInstallController {
     maintenance: Arc<LibraryMaintenanceService>,
     folders: Arc<dyn InstallFolderStore>,
     updates: Option<Arc<GameUpdates>>,
+    queues: Option<Arc<InstallQueues>>,
     app: AppHandle,
     state: Mutex<State>,
     worker: AtomicBool,
@@ -243,6 +257,7 @@ impl ScanInstallController {
             maintenance,
             folders,
             updates: None,
+            queues: None,
             app,
             state: Mutex::new(State::default()),
             worker: AtomicBool::new(false),
@@ -255,6 +270,47 @@ impl ScanInstallController {
     pub fn with_updates(mut self, updates: Arc<GameUpdates>) -> Self {
         self.updates = Some(updates);
         self
+    }
+
+    /// With these, an add-on here waits for a base the downloads install,
+    /// and the downloads hear when an install here ends (ADR 0107).
+    pub fn with_queues(mut self, queues: Arc<InstallQueues>) -> Self {
+        self.queues = Some(queues);
+        self
+    }
+
+    /// Whether found archives are being installed now.
+    pub fn busy(&self) -> bool {
+        self.worker.load(Ordering::SeqCst)
+    }
+
+    /// Whether an install of the work is queued or running here.
+    pub fn installing(&self, work_code: &str) -> bool {
+        self.state.lock().is_ok_and(|state| {
+            state.installs.iter().any(|install| {
+                matches!(
+                    install.status,
+                    ScanInstallStatus::Queued | ScanInstallStatus::Installing
+                ) && install
+                    .work_code
+                    .as_deref()
+                    .is_some_and(|code| code.eq_ignore_ascii_case(work_code.trim()))
+            })
+        })
+    }
+
+    /// Looks at the queue again, as when a download an add-on here waits
+    /// for has ended.
+    pub fn wake(self: &Arc<Self>) {
+        if self.state.lock().is_ok_and(|state| !state.queue.is_empty()) {
+            self.kick();
+        }
+    }
+
+    fn queues_changed(&self) {
+        if let Some(queues) = &self.queues {
+            queues.scanner_changed();
+        }
     }
 
     pub fn view(&self) -> ScanInstallView {
@@ -291,7 +347,7 @@ impl ScanInstallController {
     ) -> Result<ScanAddResponse, ScanFindingError> {
         let added = self
             .findings
-            .add(request, &dla_sqlite::current_timestamp())?;
+            .add_from_scanner(request, &dla_sqlite::current_timestamp())?;
         let mut queued_any = false;
         let results = added
             .into_iter()
@@ -345,7 +401,9 @@ impl ScanInstallController {
                             status: ScanInstallStatus::Queued,
                             detail: None,
                             conflict: None,
+                            refusal: None,
                             identity,
+                            made_entry: true,
                         },
                         ArchiveRetentionPolicy::Keep,
                         PackageDestinationConflictPolicy::Refuse,
@@ -440,7 +498,9 @@ impl ScanInstallController {
             status: ScanInstallStatus::Queued,
             detail: None,
             conflict: None,
+            refusal: None,
             identity: None,
+            made_entry: false,
         };
         if self.enqueue(
             install,
@@ -519,6 +579,7 @@ impl ScanInstallController {
                 self.forget(installation_id);
             }
             self.changed();
+            self.queues_changed();
         }
         self.view()
     }
@@ -544,11 +605,7 @@ impl ScanInstallController {
                     controller.install(next);
                 }
                 controller.worker.store(false, Ordering::SeqCst);
-                let more = controller
-                    .state
-                    .lock()
-                    .map(|state| !state.queue.is_empty())
-                    .unwrap_or(false);
+                let more = controller.ready().is_some();
                 if !more || controller.worker.swap(true, Ordering::SeqCst) {
                     break;
                 }
@@ -556,9 +613,40 @@ impl ScanInstallController {
         });
     }
 
+    /// The first queued install whose turn has come: an add-on whose base
+    /// is being installed in either queue waits (ADR 0107). Asked with the
+    /// queue let go, since the answer reads the queue too.
+    fn ready(&self) -> Option<InstallationId> {
+        let queued = self
+            .state
+            .lock()
+            .ok()?
+            .queue
+            .iter()
+            .map(|item| {
+                (
+                    item.installation_id.clone(),
+                    item.identity.clone(),
+                    item.update.is_some(),
+                )
+            })
+            .collect::<Vec<_>>();
+        queued
+            .into_iter()
+            .find(|(id, identity, update)| {
+                *update || self.findings.install_turn(id, identity.as_ref()) != InstallTurn::Wait
+            })
+            .map(|(id, ..)| id)
+    }
+
     fn next(&self) -> Option<(Queued, CancellationToken)> {
+        let ready = self.ready()?;
         let mut state = self.state.lock().ok()?;
-        let next = state.queue.pop_front()?;
+        let position = state
+            .queue
+            .iter()
+            .position(|item| item.installation_id == ready)?;
+        let next = state.queue.remove(position)?;
         let cancel = CancellationToken::default();
         state
             .cancels
@@ -577,22 +665,51 @@ impl ScanInstallController {
     fn install(&self, (queued, cancel): (Queued, CancellationToken)) {
         let id = queued.installation_id.clone();
         let updating = queued.update.is_some();
-        let conflict = (!updating && queued.policy == PackageDestinationConflictPolicy::Refuse)
-            .then(|| self.conflict(&id))
-            .flatten();
-        let (status, detail) = match &conflict {
-            Some(conflict) => (
-                ScanInstallStatus::Failed,
-                Some(format!(
-                    "the install folder already has a folder named {}",
-                    conflict.folder_name
-                )),
-            ),
-            None if updating => self.update_installed(queued, &cancel),
-            None => self.prepare_and_confirm(queued, &cancel),
+        let made_entry = queued.made_entry;
+        // Asked when the install's turn comes, so an add-on queued behind its
+        // base finds out how the base's install ended. An update brings an
+        // installed work to a newer release and is not asked.
+        let turn = if updating {
+            InstallTurn::Go
+        } else {
+            self.findings.install_turn(&id, queued.identity.as_ref())
         };
-        // An update that stopped leaves the installed work as it was.
-        if status == ScanInstallStatus::Cancelled && !updating {
+        if turn == InstallTurn::Wait {
+            if let Ok(mut state) = self.state.lock() {
+                state.cancels.remove(&id);
+                set_status(&mut state, &id, ScanInstallStatus::Queued, None);
+                state.queue.push_back(queued);
+            }
+            self.changed();
+            return;
+        }
+        let admitted = match turn {
+            InstallTurn::NeedsBase => Err(ScanFindingRefusal::NeedsBase),
+            InstallTurn::Go | InstallTurn::Wait => Ok(()),
+        };
+        let mut conflict = None;
+        let (status, detail, refusal) = install_admitted(admitted, || {
+            conflict = (!updating && queued.policy == PackageDestinationConflictPolicy::Refuse)
+                .then(|| self.conflict(&id))
+                .flatten();
+            match &conflict {
+                Some(conflict) => (
+                    ScanInstallStatus::Failed,
+                    Some(format!(
+                        "the install folder already has a folder named {}",
+                        conflict.folder_name
+                    )),
+                ),
+                None if updating => self.update_installed(queued, &cancel),
+                None => self.prepare_and_confirm(queued, &cancel),
+            }
+        });
+        // A cancelled install forgets the work, as Undo does, and so does a
+        // refused one whose entry the add made. An update that stopped leaves
+        // the installed work as it was.
+        if (status == ScanInstallStatus::Cancelled && !updating)
+            || (refusal.is_some() && made_entry)
+        {
             self.forget(&id);
         }
         log::info!(
@@ -609,9 +726,11 @@ impl ScanInstallController {
                 .find(|install| install.installation_id == id)
             {
                 install.conflict = conflict;
+                install.refusal = refusal;
             }
         }
         self.changed();
+        self.queues_changed();
     }
 
     /// The folder already standing where this archive would unpack, if any.
@@ -651,7 +770,7 @@ impl ScanInstallController {
         };
         let cancelled = || cancel.is_cancelled();
         let outcome = updates.update(
-            &self.preparation,
+            self.preparation.as_ref(),
             &queued.installation_id,
             NewRelease {
                 folder: &update.found.folder,
@@ -746,6 +865,29 @@ fn unpack_and_confirm(
     }
 }
 
+/// Runs an install only when its work may join the Library now: a refused
+/// one is not unpacked and fails with the reason (ADR 0106).
+fn install_admitted(
+    admitted: Result<(), ScanFindingRefusal>,
+    install: impl FnOnce() -> (ScanInstallStatus, Option<String>),
+) -> (
+    ScanInstallStatus,
+    Option<String>,
+    Option<ScanFindingRefusal>,
+) {
+    match admitted {
+        Ok(()) => {
+            let (status, detail) = install();
+            (status, detail, None)
+        }
+        Err(reason) => (
+            ScanInstallStatus::Failed,
+            Some(refusal_text(reason, "")),
+            Some(reason),
+        ),
+    }
+}
+
 fn set_status(
     state: &mut State,
     installation_id: &InstallationId,
@@ -811,6 +953,55 @@ mod tests {
         assert!(!confirmed.get());
     }
 
+    #[test]
+    fn an_install_refused_when_its_turn_comes_unpacks_nothing() {
+        let unpacked = Cell::new(false);
+        let unpack = || {
+            unpacked.set(true);
+            (ScanInstallStatus::Installed, None)
+        };
+
+        let refused = install_admitted(Err(ScanFindingRefusal::NeedsBase), unpack);
+
+        assert_eq!(
+            refused,
+            (
+                ScanInstallStatus::Failed,
+                Some("add the work this one needs first".to_owned()),
+                Some(ScanFindingRefusal::NeedsBase),
+            )
+        );
+        assert!(!unpacked.get());
+        assert_eq!(
+            install_admitted(Ok(()), unpack),
+            (ScanInstallStatus::Installed, None, None)
+        );
+        assert!(unpacked.get());
+    }
+
+    #[test]
+    fn installs_run_one_at_a_time_in_the_order_they_were_queued() {
+        let mut state = State::default();
+        for work in ["base", "dlc"] {
+            let install = state.recorded_install(
+                InstallationId(format!("installation-{work}")),
+                format!("{work}.zip"),
+                None,
+                None,
+            );
+            assert!(enqueue(&mut state, install));
+        }
+        let first = state.queue.pop_front().expect("first");
+        assert_eq!(first.installation_id.0, "installation-base");
+        assert_eq!(
+            state
+                .queue
+                .front()
+                .map(|next| next.installation_id.0.as_str()),
+            Some("installation-dlc")
+        );
+    }
+
     fn enqueue(state: &mut State, install: ScanInstall) -> bool {
         state.enqueue(
             install,
@@ -835,7 +1026,9 @@ mod tests {
                 status: ScanInstallStatus::Queued,
                 detail: None,
                 conflict: None,
+                refusal: None,
                 identity: Some(ManualCatalogIdentity::Unidentified),
+                made_entry: true,
             },
         ));
         let listed = serde_json::to_value(&state.installs).expect("install list");

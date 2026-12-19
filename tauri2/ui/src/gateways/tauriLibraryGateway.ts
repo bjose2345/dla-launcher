@@ -1,4 +1,5 @@
 import type {
+  AddonNeed,
   ArchiveRetentionPolicy,
   AudioWaveform,
   FileNameReport,
@@ -15,6 +16,7 @@ import type {
   LaunchOptions,
   LaunchOptionsRequest,
   MediaPlayerKind,
+  LibraryAddon,
   LibraryGateway,
   LibraryShelves,
   LocalPersonalization,
@@ -41,6 +43,7 @@ import type {
   StartProgramChoice,
   UpdateMediaProgressRequest,
   UpdateMediaQueueSettingsRequest,
+  WorkAddons,
   WorkPreference,
   WorkPreferenceKind,
 } from "@dla-launcher/shared-ui/library";
@@ -183,6 +186,15 @@ export const tauriLibraryGateway: LibraryGateway = {
   readStartPrograms: __DLA_TARGET_PLATFORM__ === "android"
     ? undefined
     : (installationId: string): Promise<StartProgramChoice> => invoke("read_start_programs", { installationId }),
+  readWorkAddons: (workCode: string): Promise<WorkAddons> => invoke("read_work_addons", { workCode }),
+  readLibraryAddons: (): Promise<LibraryAddon[]> => invoke("read_library_addons"),
+  readAddonNeeds: (workCodes: string[]): Promise<AddonNeed[]> => invoke("read_addon_needs", { workCodes }),
+  hasInstallationReadme: __DLA_TARGET_PLATFORM__ === "android"
+    ? undefined
+    : (installationId: string): Promise<boolean> => invoke("has_installation_readme", { installationId }),
+  openInstallationReadme: __DLA_TARGET_PLATFORM__ === "android"
+    ? undefined
+    : (installationId: string): Promise<void> => invoke("open_installation_readme", { installationId }),
   readGameCheats: __DLA_TARGET_PLATFORM__ === "android"
     ? undefined
     : (installationId: string): Promise<GameCheats> => invoke("read_game_cheats", { installationId }),

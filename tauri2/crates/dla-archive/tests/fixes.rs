@@ -256,6 +256,7 @@ impl Catalog {
             file_formats: Vec::new(),
             supported_languages: Vec::new(),
             miscellanies: Vec::new(),
+            voice_actors: Vec::new(),
             roms: vec![CatalogRom {
                 name: "RJ000001.zip".to_owned(),
                 size: "41".to_owned(),

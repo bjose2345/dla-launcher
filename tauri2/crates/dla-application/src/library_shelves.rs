@@ -1,7 +1,7 @@
 use std::{collections::HashSet, sync::Arc};
 
 use dla_domain::{
-    installation::{InstallationStatus, LaunchActionKind},
+    installation::LaunchActionKind,
     library::{LibraryLaunchTotals, LibraryRecentActivity, LibraryShelves},
     media::MediaResume,
 };
@@ -69,10 +69,7 @@ impl LibraryShelvesService {
             .collect::<HashSet<_>>();
         let ready = installations
             .iter()
-            .filter(|installation| {
-                installation.status == InstallationStatus::Ready
-                    && installation.overrides.reviewed_at.is_some()
-            })
+            .filter(|installation| installation.reviewed_and_ready())
             .map(|installation| installation.id.clone())
             .collect::<HashSet<_>>();
         let mut snapshot = self.activity.read_library_activity()?;
@@ -155,7 +152,8 @@ mod tests {
     use dla_domain::{
         installation::{
             Installation, InstallationDetection, InstallationId, InstallationOverrides,
-            InstallationPlatform, LaunchActionKind, ManualCatalogIdentity, RelativePath,
+            InstallationPlatform, InstallationStatus, LaunchActionKind, ManualCatalogIdentity,
+            RelativePath,
         },
         library::{LibraryActivityKind, LibraryRecentActivity},
         media::MediaResume,

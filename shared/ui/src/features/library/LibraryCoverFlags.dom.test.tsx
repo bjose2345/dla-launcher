@@ -16,14 +16,14 @@ afterEach(() => {
 describe("LibraryCoverFlags", () => {
   it("puts EN beside what the work is when the Archive has a translation", async () => {
     const gateway = {
-      translatedWorks: vi.fn().mockResolvedValue({ RJ112559: "2026-11-03T10:50:49Z" }),
+      translatedWorks: vi.fn().mockResolvedValue({ RJ000112: "2026-11-03T10:50:49Z" }),
     } as unknown as TranslationGateway;
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const { container } = render(
       <QueryClientProvider client={client}>
         <PresentationProvider>
           <TranslatedWorksProvider gateway={gateway}>
-            <LibraryCoverFlags kind="apps" code="RJ112559" />
+            <LibraryCoverFlags kind="apps" code="RJ000112" />
             <LibraryCoverFlags kind="apps" code="RJ01" />
           </TranslatedWorksProvider>
         </PresentationProvider>

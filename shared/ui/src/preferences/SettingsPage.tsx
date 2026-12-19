@@ -3,6 +3,7 @@ import {
   Check,
   CircleCheck,
   FolderCog,
+  FolderDown,
   FolderOpen,
   EyeOff,
   Globe,
@@ -25,6 +26,9 @@ import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from "r
 
 import { displayPath } from "../displayPath";
 import { listFormatter } from "../i18n/formatters";
+import { problemText } from "../features/delivery/deliveryText";
+import { deliveryFailure, type DeliveryFailure, type DeliveryGateway } from "../features/delivery/types";
+import { acceptDeliveryView, useDelivery } from "../features/delivery/useDelivery";
 import type { LibraryFileNameReport, WorkPreference, WorkPreferenceKind } from "../features/library/types";
 import type { ScannerRootPreferenceGateway } from "../features/scanner/types";
 import { TranslationSettingsSection } from "../features/translation/TranslationSettingsSection";
@@ -55,6 +59,8 @@ import { LocaleFlag } from "./LocaleFlag";
 import { locales, themes } from "./preferences";
 import { usePresentation } from "./PresentationProvider";
 import { SettingsSection } from "./SettingsSection";
+import type { LauncherUpdateGateway } from "./launcherUpdate";
+import { UpdatesSection } from "./UpdatesSection";
 import { windowPresets, type WindowGateway, type WindowPreset } from "./windowSizing";
 import { Switch } from "../app/Switch";
 import { requestFailedText } from "../app/requestFailed";
@@ -99,6 +105,8 @@ export function SettingsPage({
   translationGateway,
   closeQuestion = false,
   lookForNewWorks = false,
+  updateGateway,
+  deliveryGateway,
   onOpenWork,
 }: {
   scannerRootGateway?: ScannerRootPreferenceGateway;
@@ -114,6 +122,10 @@ export function SettingsPage({
   closeQuestion?: boolean;
   /** Where the launcher looks in the default works folder by itself: the setting that turns it off. */
   lookForNewWorks?: boolean;
+  /** The launcher's own updates, where the build can update itself. */
+  updateGateway?: LauncherUpdateGateway;
+  /** Install from DLA, for the folder downloads are installed into. */
+  deliveryGateway?: DeliveryGateway;
   onOpenWork?: (code: string) => void | Promise<void>;
 }) {
   const { t } = usePresentation();
@@ -174,10 +186,12 @@ export function SettingsPage({
             {scannerRootGateway ? (
               <ScannerRootSection gateway={scannerRootGateway} lookForNewWorks={lookForNewWorks} />
             ) : null}
+            {updateGateway ? <UpdatesSection gateway={updateGateway} /> : null}
           </>
         ) : null}
         {active === "library" ? (
           <>
+            {deliveryGateway ? <InstallFolderSection gateway={deliveryGateway} /> : null}
             <LibrarySection />
             {workPreferenceGateway ? (
               <WorkPreferenceSection gateway={workPreferenceGateway} onOpenWork={onOpenWork} />
@@ -866,6 +880,70 @@ interface BindingFeedback {
   actionId: string;
   others: string[];
   kind: "reassigned" | "reserved";
+}
+
+/**
+ * The folder works from the Archive, and archives added from the Library or
+ * the Scanner, are installed into, with the free space there when the system
+ * can tell.
+ */
+function InstallFolderSection({ gateway }: { gateway: DeliveryGateway }) {
+  const { t, locale } = usePresentation();
+  const queryClient = useQueryClient();
+  const view = useDelivery(gateway).data;
+  const folder = view?.installFolder ?? null;
+  const freeSpace = gateway.installFolderFreeSpace;
+  const free = useQuery({
+    queryKey: ["delivery-install-folder-space", folder],
+    queryFn: () => freeSpace!(),
+    enabled: folder !== null && freeSpace !== undefined,
+  });
+  const [failure, setFailure] = useState<DeliveryFailure | null>(null);
+  const [pending, setPending] = useState(false);
+  if (!view?.available) return null;
+  const choose = async () => {
+    setPending(true);
+    setFailure(null);
+    try {
+      const next = await gateway.chooseInstallFolder();
+      if (next) acceptDeliveryView(queryClient, next);
+    } catch (error) {
+      setFailure(deliveryFailure(error));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <SettingsSection
+      icon={<FolderDown aria-hidden="true" />}
+      title={t("settings.installFolder")}
+      description={t("settings.installFolderDescription")}
+    >
+      <div className="settings-folder">
+        <div>
+          <strong>
+            {folder
+              ? <code className="app-path" title={displayPath(folder)}>{displayPath(folder)}</code>
+              : t("settings.installFolderNone")}
+          </strong>
+          {folder && typeof free.data === "number" ? (
+            <span className="settings-folder-state is-info">
+              <HardDrive aria-hidden="true" />
+              {t("settings.installFolderFree", { size: formatByteSize(free.data, locale) })}
+            </span>
+          ) : null}
+        </div>
+        <div className="settings-folder-actions">
+          <button className="app-button is-quiet" type="button" disabled={pending} onClick={() => void choose()}>
+            {pending ? <LoaderCircle className="app-spin" aria-hidden="true" /> : <FolderOpen aria-hidden="true" />}
+            {folder ? t("delivery.changeFolder") : t("delivery.chooseFolder")}
+          </button>
+        </div>
+      </div>
+      {failure ? <p className="app-callout" role="alert">{problemText(t, failure.problem)}</p> : null}
+    </SettingsSection>
+  );
 }
 
 function ScannerRootSection({

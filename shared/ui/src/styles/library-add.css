@@ -161,7 +161,7 @@
 
 .library-add-layer {
   position: fixed;
-  z-index: 80;
+  z-index: var(--layer-window);
   inset: 0;
   display: grid;
   place-items: center;

@@ -761,6 +761,7 @@ mod tests {
             file_formats: Vec::new(),
             supported_languages: Vec::new(),
             miscellanies: Vec::new(),
+            voice_actors: Vec::new(),
             roms: Vec::new(),
             related_works: Vec::new(),
             rating: None,

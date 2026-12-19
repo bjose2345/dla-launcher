@@ -304,13 +304,13 @@ impl TranslationPacks for ArchivePacks {
             Vec::new()
         };
         let pictures = if manifest.format == FORMAT {
-            let mut names = zip
-                .file_names()
-                .filter(|name| {
-                    name.starts_with(PICTURES_FOLDER) && name.ends_with(PICTURE_EXTENSION)
-                })
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
+            let mut names = Vec::new();
+            for name in zip.file_names() {
+                let name = name.map_err(|error| pack_error(format!("unreadable name: {error}")))?;
+                if name.starts_with(PICTURES_FOLDER) && name.ends_with(PICTURE_EXTENSION) {
+                    names.push(name.into_owned());
+                }
+            }
             names.sort();
             let mut pictures = Vec::new();
             for name in names {
@@ -375,7 +375,7 @@ fn describe(error: &FileError) -> String {
     }
 }
 
-/// A work code as the archive names folders (`RJ112559`, `VJ01006892`).
+/// A work code as the archive names folders (`RJ000112`, `VJ00000101`).
 pub(crate) fn safe_work(work: &str) -> bool {
     !work.is_empty() && work.len() <= 32 && work.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
@@ -1031,7 +1031,7 @@ mod tests {
     fn lists_the_works_with_a_pack_in_the_launchers_language() {
         let root = tempfile::tempdir().unwrap();
         let index = json!({"format": 1, "works": {
-            "RJ112559": {"en": "2026-11-03T12:00:00Z"},
+            "RJ000112": {"en": "2026-11-03T12:00:00Z"},
             "RJ2": {"es": "2026-11-01"},
             "../x": {"en": "2026-11-03"},
             "RJ3": {"en": "soon"}
@@ -1040,7 +1040,7 @@ mod tests {
         let packs = ArchivePacks::new(Arc::new(FolderFiles::new(root.path().to_owned())));
         assert_eq!(
             packs.translated_works().unwrap(),
-            BTreeMap::from([("RJ112559".to_owned(), "2026-11-03T12:00:00Z".to_owned())])
+            BTreeMap::from([("RJ000112".to_owned(), "2026-11-03T12:00:00Z".to_owned())])
         );
     }
 
@@ -1049,7 +1049,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let packs = ArchivePacks::new(Arc::new(FolderFiles::new(root.path().to_owned())));
         assert!(packs.translated_works().unwrap().is_empty());
-        let index = json!({"format": 1, "works": {"RJ112559": {"en": "2026-11-03T10:50:49Z"}}});
+        let index = json!({"format": 1, "works": {"RJ000112": {"en": "2026-11-03T10:50:49Z"}}});
         fs::write(root.path().join("index.json"), index.to_string()).unwrap();
         assert_eq!(packs.translated_works().unwrap().len(), 1);
     }

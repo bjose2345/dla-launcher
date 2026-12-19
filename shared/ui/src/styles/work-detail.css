@@ -10,18 +10,20 @@
   gap: 26px;
 }
 
-.related-shelf { --relation-color: #9aa4b2; }
-.related-shelf[data-family="base"] { --relation-color: #6a8cf5; }
-.related-shelf[data-family="bonus"] { --relation-color: #fb5c86; }
-.related-shelf[data-family="dlc"] { --relation-color: #a88bfa; }
-.related-shelf[data-family="audio"] { --relation-color: #46c6e0; }
-.related-shelf[data-family="video"] { --relation-color: #e6a24e; }
-.related-shelf[data-family="cg"] { --relation-color: #fb6f9d; }
-.related-shelf[data-family="3d"] { --relation-color: #4fd39a; }
-.related-shelf[data-family="vr"] { --relation-color: #34c9b0; }
-.related-shelf[data-family="text"] { --relation-color: #5b9df9; }
-.related-shelf[data-family="demo"] { --relation-color: #34c9b0; }
-.related-shelf[data-family="remaster"] { --relation-color: #e0b34e; }
+/* The one colour of each relation family: its Related works shelf, and the
+   type chip of an add-on in the Library hero. */
+:is(.related-shelf, .relation-tinted) { --relation-color: #9aa4b2; }
+:is(.related-shelf, .relation-tinted)[data-family="base"] { --relation-color: #6a8cf5; }
+:is(.related-shelf, .relation-tinted)[data-family="bonus"] { --relation-color: #fb5c86; }
+:is(.related-shelf, .relation-tinted):is([data-family="dlc"], [data-family="patch"]) { --relation-color: #a88bfa; }
+:is(.related-shelf, .relation-tinted)[data-family="audio"] { --relation-color: #46c6e0; }
+:is(.related-shelf, .relation-tinted)[data-family="video"] { --relation-color: #e6a24e; }
+:is(.related-shelf, .relation-tinted)[data-family="cg"] { --relation-color: #fb6f9d; }
+:is(.related-shelf, .relation-tinted)[data-family="3d"] { --relation-color: #4fd39a; }
+:is(.related-shelf, .relation-tinted)[data-family="vr"] { --relation-color: #34c9b0; }
+:is(.related-shelf, .relation-tinted)[data-family="text"] { --relation-color: #5b9df9; }
+:is(.related-shelf, .relation-tinted)[data-family="demo"] { --relation-color: #34c9b0; }
+:is(.related-shelf, .relation-tinted)[data-family="remaster"] { --relation-color: #e0b34e; }
 
 .related-shelf-heading {
   display: flex;

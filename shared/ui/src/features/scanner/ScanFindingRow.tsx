@@ -8,34 +8,33 @@ import {
   LoaderCircle,
   RefreshCw,
 } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import { ActionMenu } from "../../app/ActionMenu";
 import { errorMessage } from "../../app/errorMessage";
 import { basename } from "../../basename";
 import { ProgressBar } from "../../app/ProgressBar";
 import { displayPath } from "../../displayPath";
-import { formatByteSize } from "../../formatByteSize";
-import type { MessageKey } from "../../i18n/catalogs";
 import { usePresentation } from "../../preferences/PresentationProvider";
 import { CatalogWorkPicker } from "../catalog/CatalogWorkPicker";
 import type { CatalogDetailGateway, CatalogWork } from "../catalog/types";
 import { WorkCardImage } from "../catalog/WorkCardImage";
 import { GameUpdateDialog } from "../delivery/GameUpdateDialog";
 import { localizedName, workTitle } from "../catalog/localizedNames";
+import { AddonBaseStatus, addonWaitReason } from "../library/AddonParts";
+import { addonTypeKey, type AddonBaseShown } from "../library/addons";
 import { versionLabel } from "../library/GameCheatsTab";
 import type { ManageTab } from "../library/LibraryManageDrawer";
-import type { PackagePreparationProgress } from "../library/types";
+import type { AddonNeed, PackagePreparationProgress } from "../library/types";
 import { packagePreparationPercent, unpackingSetupText } from "../library/usePackagePreparationProgress";
 import type { SearchGateway } from "../search/types";
-import { findingConfidence, findingName, findingRelease } from "./scanFindings";
+import { findingConfidence, findingName, findingRelease, findingSizeText, refusalKey } from "./scanFindings";
 import type {
   AddScanFinding,
   ScanFinding,
   ScanFindingRefusal,
   ScanInstall,
 } from "./types";
-import { pluralText } from "../../i18n/pluralText";
 
 export type RowOutcome =
   | { kind: "added"; installationId: string; workCode: string | null }
@@ -62,6 +61,8 @@ export function ScanFindingRow({
   finding,
   rootPath,
   works,
+  addonNeeds,
+  addonBases,
   outcome,
   install,
   progress,
@@ -75,10 +76,15 @@ export function ScanFindingRow({
   onUndo,
   onManage,
   onShowInLibrary,
+  onOpenWork,
 }: {
   finding: ScanFinding;
   rootPath: string;
   works: ReadonlyMap<string, CatalogWork>;
+  /** The add-ons among the listed works, by their codes in lower case (ADR 0106). */
+  addonNeeds?: ReadonlyMap<string, AddonNeed>;
+  /** Where each add-on's base stands as the page sees it, by the add-on's code in lower case. */
+  addonBases?: ReadonlyMap<string, AddonBaseShown>;
   outcome: RowOutcome | undefined;
   install: ScanInstall | undefined;
   progress: PackagePreparationProgress | null;
@@ -94,9 +100,12 @@ export function ScanFindingRow({
   onUndo: () => void;
   onManage: (installationId: string, tab: ManageTab) => void;
   onShowInLibrary: (installationId: string) => void;
+  /** Opens a work's catalog page, such as the base an add-on needs. */
+  onOpenWork?: (code: string) => void;
 }) {
   const { locale, t } = usePresentation();
   const preferEnglish = locale !== "ja-JP";
+  const needId = useId();
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<CatalogWork | null>(null);
   const [asking, setAsking] = useState(false);
@@ -125,6 +134,10 @@ export function ScanFindingRow({
     ?? (outcome ? null : finding.inLibrary?.workCode)
     ?? finding.workCode;
   const work = workCode ? works.get(workCode) : undefined;
+  const need = workCode ? addonNeeds?.get(workCode.toLocaleLowerCase()) : undefined;
+  const baseState = need ? addonBases?.get(need.workCode.toLocaleLowerCase()) ?? need.baseState : undefined;
+  // The Library takes an add-on only once its base is installed.
+  const waitsForBase = need && baseState ? addonWaitReason(t, need, baseState, preferEnglish) : null;
   const name = findingName(finding, rootPath);
   const title = work ? workTitle(work, preferEnglish) : name;
   const circle = work?.circles[0];
@@ -161,7 +174,8 @@ export function ScanFindingRow({
         </div>
         <div className="scan-finding-facts">
           {isNew ? <span className="scan-finding-chip is-newer">{t("scanner.new")}</span> : null}
-          <span className="scan-finding-chip">{kindLabel(finding, locale, t)}</span>
+          <span className="scan-finding-chip">{findingSizeText(t, locale, finding)}</span>
+          {need ? <span className="scan-finding-chip">{t(addonTypeKey(need.base.relationType))}</span> : null}
           {finding.state === "ready" && confidence ? (
             <span className="scan-finding-chip is-match">
               {t(confidence === "exact" ? "scanner.match.exact" : "scanner.match.strong")}
@@ -178,6 +192,7 @@ export function ScanFindingRow({
           ) : null}
           {workCode ? <code>{workCode}</code> : null}
         </div>
+        {need ? <AddonBaseStatus need={need} state={baseState} id={needId} onOpenBase={onOpenWork} /> : null}
         <code className="scan-finding-path" title={finding.relativePath || displayPath(rootPath)}>
           {finding.relativePath || displayPath(rootPath)}
         </code>
@@ -189,7 +204,9 @@ export function ScanFindingRow({
             <button
               className="app-button is-primary"
               type="button"
-              disabled={busy}
+              disabled={busy || Boolean(waitsForBase)}
+              title={waitsForBase ?? undefined}
+              aria-describedby={waitsForBase ? needId : undefined}
               onClick={() => onAdd({ key: finding.key })}
             >
               {verb}
@@ -250,7 +267,7 @@ export function ScanFindingRow({
           <span className={`scan-finding-status ${status === "cancelled" ? "" : "is-problem"}`.trim()}>
             {status === "cancelled" ? null : <AlertTriangle aria-hidden="true" />}
             {status === "failed"
-              ? t("scanner.status.failed")
+              ? t(install?.refusal ? refusalKey(install.refusal) : "scanner.status.failed")
               : status === "cancelled"
                 ? t("scanner.status.cancelled")
                 : t(refusalKey(outcome?.kind === "refused" ? outcome.refusal : "failed"))}
@@ -285,7 +302,14 @@ export function ScanFindingRow({
         ) : null}
 
         {(status === "failed" || status === "refused" || status === "cancelled") && outcome?.kind !== "updating" ? (
-          <button className="scan-text-button" type="button" disabled={busy} onClick={() => onAdd({ key: finding.key })}>
+          <button
+            className="scan-text-button"
+            type="button"
+            disabled={busy || Boolean(waitsForBase)}
+            title={waitsForBase ?? undefined}
+            aria-describedby={waitsForBase ? needId : undefined}
+            onClick={() => onAdd({ key: finding.key })}
+          >
             {t("scanner.tryAgain")}
           </button>
         ) : null}
@@ -322,7 +346,7 @@ export function ScanFindingRow({
             {t("folderTaken.choose")}
           </button>
         </p>
-      ) : status === "failed" && install?.detail && outcome?.kind !== "updating" ? (
+      ) : status === "failed" && install?.detail && !install.refusal && outcome?.kind !== "updating" ? (
         <p className="scan-finding-note is-problem">{t("common.technicalDetail", { detail: install.detail })}</p>
       ) : null}
 
@@ -482,31 +506,6 @@ function rowStatus(
   if (finding.inLibrary) return "in_library";
   if (finding.ignored) return "ignored";
   return "open";
-}
-
-function kindLabel(
-  finding: ScanFinding,
-  locale: string,
-  t: ReturnType<typeof usePresentation>["t"],
-): string {
-  const size = formatByteSize(finding.sizeBytes, locale);
-  if (finding.kind === "archive") {
-    return finding.volumeCount > 1
-      ? t("scanner.kind.archiveParts", { count: finding.volumeCount.toLocaleString(locale), size })
-      : t("scanner.kind.archive", { size });
-  }
-  if (finding.kind === "file") return t("scanner.kind.file", { size });
-  return pluralText(t, locale, finding.fileCount, "scanner.kind.folderOne", "scanner.kind.folder", { size });
-}
-
-function refusalKey(refusal: ScanFindingRefusal): MessageKey {
-  switch (refusal) {
-    case "choose_work": return "scanner.refused.chooseWork";
-    case "not_found": return "scanner.refused.notFound";
-    case "mixed": return "scanner.mixedHelp";
-    case "incomplete": return "scanner.incompleteHelp";
-    case "failed": return "scanner.refused.failed";
-  }
 }
 
 function candidateCircle(work: CatalogWork | undefined, preferEnglish: boolean): string {

@@ -7,11 +7,14 @@ import { usePresentation } from "../../preferences/PresentationProvider";
 import { problemText } from "./deliveryText";
 import { EliteWays } from "./EliteWays";
 import { deliveryFailure, type DeliveryGateway, type DeliveryProblem, type DeliveryView } from "./types";
+import { useDelivery } from "./useDelivery";
 
 /**
  * Signs in to the archive with the subscriber's FTP (SFTPGo) account. The
  * password goes to the launcher's Rust side and is kept there only while it
- * runs.
+ * runs, unless "Stay signed in" keeps it in the system's password store for
+ * two weeks (ADR 0101). That choice is offered only while such a store can
+ * be used.
  */
 export function DeliverySignIn({
   gateway,
@@ -29,7 +32,9 @@ export function DeliverySignIn({
   const [password, setPassword] = useState("");
   const [pending, setPending] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [staySignedIn, setStaySignedIn] = useState(false);
   const [problem, setProblem] = useState<DeliveryProblem | null>(null);
+  const canStaySignedIn = useDelivery(gateway).data?.canStaySignedIn === true;
   const usernameField = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLElement>(null);
   useModalDialog({ dialog: dialogRef, onClose, initialFocus: () => usernameField.current });
@@ -43,7 +48,7 @@ export function DeliverySignIn({
     setPending(true);
     setProblem(null);
     try {
-      const view = await gateway.signIn(username.trim(), password);
+      const view = await gateway.signIn(username.trim(), password, canStaySignedIn && staySignedIn);
       setPassword("");
       onSignedIn(view);
     } catch (error) {
@@ -118,6 +123,22 @@ export function DeliverySignIn({
                 </button>
               </span>
             </label>
+            {canStaySignedIn && (
+              <label className="delivery-stay">
+                <input
+                  type="checkbox"
+                  checked={staySignedIn}
+                  disabled={pending}
+                  aria-labelledby="delivery-stay-label"
+                  aria-describedby="delivery-stay-help"
+                  onChange={(event) => setStaySignedIn(event.currentTarget.checked)}
+                />
+                <span className="delivery-stay-copy">
+                  <span id="delivery-stay-label">{t("delivery.staySignedIn")}</span>
+                  <small id="delivery-stay-help">{t("delivery.staySignedInHelp")}</small>
+                </span>
+              </label>
+            )}
             {problem && (
               <p className="delivery-problem delivery-sign-in-problem" role="alert">
                 <CircleAlert aria-hidden="true" />

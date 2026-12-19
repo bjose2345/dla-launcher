@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PresentationProvider } from "../../preferences/PresentationProvider";
 import type { CatalogWork } from "../catalog/types";
-import type { LibraryGateway } from "../library/types";
+import type { AddonBaseState, AddonNeed, LibraryGateway } from "../library/types";
 import { ScannerPage } from "./ScannerPage";
 import { markAutomaticScan, readScannerMemory, rememberListed, rememberSeen } from "./scannerMemory";
 import { scannerLatestKey } from "./types";
@@ -50,7 +50,7 @@ describe("ScannerPage", () => {
     }));
 
     const ready = (await screen.findByRole("heading", { name: "Ready to add" })).closest("section")!;
-    expect(await within(ready).findByText("Elf Training")).toBeTruthy();
+    expect(await within(ready).findByText("Moss Lantern")).toBeTruthy();
     expect(within(ready).getByRole("button", { name: "Install" })).toBeTruthy();
     expect(within(ready).getByText("Exact match")).toBeTruthy();
 
@@ -91,18 +91,18 @@ describe("ScannerPage", () => {
 
   it("adds a folder in one click, confirms it, and undoes it", async () => {
     const gateway = scannerGateway({
-      findings: [finding({ key: "directory:game", relativePath: "KUNOICHI RED", workCode: "RJ01000002" })],
+      findings: [finding({ key: "directory:game", relativePath: "KUMQUAT MOTHS", workCode: "RJ01000002" })],
       add: addResponse([{ key: "directory:game", outcome: "added", installationId: "installation-2" }]),
     });
     const library = libraryGateway();
     const onShowInLibrary = vi.fn();
     renderScanner(gateway, { library, onShowInLibrary });
 
-    await screen.findByText("Kunoichi Red");
+    await screen.findByText("Kumquat Moths");
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
 
     await waitFor(() => expect(gateway.addFindings).toHaveBeenCalledWith("session-1", [{ key: "directory:game" }]));
-    expect(await screen.findByText("Kunoichi Red was added to your Library")).toBeTruthy();
+    expect(await screen.findByText("Kumquat Moths was added to your Library")).toBeTruthy();
     expect(screen.getByText("In your Library")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Open in Library" }));
@@ -133,7 +133,7 @@ describe("ScannerPage", () => {
     renderScanner(gateway);
 
     expect(await screen.findByText("Archives need an install folder.")).toBeTruthy();
-    await screen.findByText("Elf Training");
+    await screen.findByText("Moss Lantern");
     fireEvent.click(screen.getByRole("button", { name: "Install" }));
 
     await waitFor(() => expect(gateway.selectInstallFolder).toHaveBeenCalledOnce());
@@ -147,7 +147,7 @@ describe("ScannerPage", () => {
   it("confirms a batch with one notice whose Undo takes back every work in it", async () => {
     const gateway = scannerGateway({
       findings: [
-        finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" }),
+        finding({ key: "directory:a", relativePath: "KUMQUAT MOTHS", workCode: "RJ01000002" }),
         finding({ key: "package:entry:1", relativePath: "RJ01000001.zip", kind: "archive", workCode: "RJ01000001" }),
       ],
       add: addResponse([
@@ -282,8 +282,8 @@ describe("ScannerPage", () => {
     renderScanner(gateway, { library });
 
     const installed = (await screen.findByText("Installed and in your Library")).closest("article")!;
-    expect(await within(installed).findByText("Elf Training")).toBeTruthy();
-    const cancelled = (await screen.findByText("Kunoichi Red")).closest("article")!;
+    expect(await within(installed).findByText("Moss Lantern")).toBeTruthy();
+    const cancelled = (await screen.findByText("Kumquat Moths")).closest("article")!;
     expect(within(cancelled).getByRole("button", { name: "Install" })).toBeTruthy();
 
     fireEvent.click(within(installed).getByRole("button", { name: "Undo" }));
@@ -383,7 +383,7 @@ describe("ScannerPage", () => {
   it("adds every ready work at once", async () => {
     const gateway = scannerGateway({
       findings: [
-        finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" }),
+        finding({ key: "directory:a", relativePath: "KUMQUAT MOTHS", workCode: "RJ01000002" }),
         finding({ key: "directory:b", relativePath: "RJ01000005", workCode: "RJ01000005" }),
       ],
       add: addResponse([
@@ -457,13 +457,13 @@ describe("ScannerPage", () => {
       extent,
     });
     await act(async () => {
-      report(running({ totalFiles: 27, totalBytes: 4 * 1024 ** 3, checkedBytes: 1024 ** 3 }, "RJ112559.part3.rar"));
+      report(running({ totalFiles: 27, totalBytes: 4 * 1024 ** 3, checkedBytes: 1024 ** 3 }, "RJ000112.part3.rar"));
     });
     expect(screen.getByText("25%")).toBeTruthy();
     expect(bar.getAttribute("aria-valuenow")).toBe("25");
     expect(screen.getByText("3 of 27 files checked")).toBeTruthy();
     expect(screen.getByText("1 GiB of 4 GiB")).toBeTruthy();
-    expect(screen.getByText("RJ112559.part3.rar")).toBeTruthy();
+    expect(screen.getByText("RJ000112.part3.rar")).toBeTruthy();
 
     // Another scan's report, one the launcher runs for an install, is not this one's.
     await act(async () => {
@@ -476,32 +476,32 @@ describe("ScannerPage", () => {
   it("keeps the list on screen while the launcher looks for new works, and marks what the look found", async () => {
     rememberSeen("root-1", ["directory:a"]);
     const gateway = scannerGateway({
-      findings: [finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" })],
+      findings: [finding({ key: "directory:a", relativePath: "KUMQUAT MOTHS", workCode: "RJ01000002" })],
     });
     const report = captureProgress(gateway);
     const client = queryClient();
     renderScanner(gateway, { client });
-    expect(await screen.findByText("Kunoichi Red")).toBeTruthy();
+    expect(await screen.findByText("Kumquat Moths")).toBeTruthy();
     expect(screen.queryByText("New")).toBeNull();
 
     startLook(client, gateway);
 
     expect(await screen.findByText("Looking for new files…")).toBeTruthy();
-    expect(screen.getByText("Kunoichi Red")).toBeTruthy();
+    expect(screen.getByText("Kumquat Moths")).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Scanning /home/developer/My Works" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Stop scan" })).toBeNull();
     expect((screen.getByRole("button", { name: "Scan again" }) as HTMLButtonElement).disabled).toBe(false);
 
     vi.mocked(gateway.readLatest).mockResolvedValue(sessionView("completed", "session-2"));
     vi.mocked(gateway.listFindings).mockResolvedValue(findingList("session-2", [
-      finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" }),
+      finding({ key: "directory:a", relativePath: "KUMQUAT MOTHS", workCode: "RJ01000002" }),
       finding({ key: "directory:b", relativePath: "RJ01000005", workCode: "RJ01000005" }),
     ]));
     act(() => report(ended("session-2", "completed")));
 
     const found = (await screen.findByText("Voice Drama")).closest("article")!;
     expect(within(found).getByText("New")).toBeTruthy();
-    expect(within(screen.getByText("Kunoichi Red").closest("article")!).queryByText("New")).toBeNull();
+    expect(within(screen.getByText("Kumquat Moths").closest("article")!).queryByText("New")).toBeNull();
     expect(screen.queryByText("Looking for new files…")).toBeNull();
     expect(document.querySelector(".scan-summary")?.textContent).toContain("· 1 new");
   });
@@ -509,7 +509,7 @@ describe("ScannerPage", () => {
   it("marks nothing as new on the first list of a folder", async () => {
     renderScanner(scannerGateway({
       findings: [
-        finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" }),
+        finding({ key: "directory:a", relativePath: "KUMQUAT MOTHS", workCode: "RJ01000002" }),
         finding({ key: "directory:b", relativePath: "RJ01000005", workCode: "RJ01000005" }),
       ],
     }));
@@ -542,19 +542,19 @@ describe("ScannerPage", () => {
 
   it("adds a work during a look once the look has ended, to the list it read", async () => {
     const gateway = scannerGateway({
-      findings: [finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" })],
+      findings: [finding({ key: "directory:a", relativePath: "KUMQUAT MOTHS", workCode: "RJ01000002" })],
       add: addResponse([{ key: "directory:a", outcome: "added", installationId: "installation-a" }]),
     });
     const client = queryClient();
     renderScanner(gateway, { client });
-    await screen.findByText("Kunoichi Red");
+    await screen.findByText("Kumquat Moths");
     let lookEnded = false;
     startLook(client, gateway);
     vi.mocked(gateway.readLatest).mockImplementation(async () => (
       lookEnded ? sessionView("completed", "session-2") : sessionView("running", "session-2")
     ));
     vi.mocked(gateway.listFindings).mockResolvedValue(findingList("session-2", [
-      finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" }),
+      finding({ key: "directory:a", relativePath: "KUMQUAT MOTHS", workCode: "RJ01000002" }),
     ]));
     await screen.findByText("Looking for new files…");
 
@@ -567,17 +567,17 @@ describe("ScannerPage", () => {
     lookEnded = true;
     await waitFor(() => expect(gateway.addFindings).toHaveBeenCalledWith("session-2", [{ key: "directory:a" }]));
     expect(gateway.addFindings).toHaveBeenCalledOnce();
-    expect(await screen.findByText("Kunoichi Red was added to your Library")).toBeTruthy();
+    expect(await screen.findByText("Kumquat Moths was added to your Library")).toBeTruthy();
   });
 
   it("holds an Add pressed during a look that fails, then adds to the list on screen", async () => {
     const gateway = scannerGateway({
-      findings: [finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" })],
+      findings: [finding({ key: "directory:a", relativePath: "KUMQUAT MOTHS", workCode: "RJ01000002" })],
       add: addResponse([{ key: "directory:a", outcome: "added", installationId: "installation-a" }]),
     });
     const client = queryClient();
     renderScanner(gateway, { client });
-    await screen.findByText("Kunoichi Red");
+    await screen.findByText("Kumquat Moths");
     let lookFailed = false;
     startLook(client, gateway);
     vi.mocked(gateway.readLatest).mockImplementation(async () => (
@@ -595,18 +595,18 @@ describe("ScannerPage", () => {
 
     lookFailed = true;
     await waitFor(() => expect(gateway.addFindings).toHaveBeenCalledWith("session-1", [{ key: "directory:a" }]));
-    expect(await screen.findByText("Kunoichi Red was added to your Library")).toBeTruthy();
+    expect(await screen.findByText("Kumquat Moths was added to your Library")).toBeTruthy();
   });
 
   it("drops an Add pressed during a look once a scan the user starts takes the look's place", async () => {
     const gateway = scannerGateway({
-      findings: [finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" })],
+      findings: [finding({ key: "directory:a", relativePath: "KUMQUAT MOTHS", workCode: "RJ01000002" })],
       add: addResponse([{ key: "directory:a", outcome: "added", installationId: "installation-a" }]),
     });
     const report = captureProgress(gateway);
     const client = queryClient();
     renderScanner(gateway, { client });
-    await screen.findByText("Kunoichi Red");
+    await screen.findByText("Kumquat Moths");
     startLook(client, gateway);
     await screen.findByText("Looking for new files…");
     const add = screen.getByRole("button", { name: "Add" }) as HTMLButtonElement;
@@ -654,12 +654,12 @@ describe("ScannerPage", () => {
 
   it("keeps the list and says nothing of a stop when a look does not finish", async () => {
     const gateway = scannerGateway({
-      findings: [finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" })],
+      findings: [finding({ key: "directory:a", relativePath: "KUMQUAT MOTHS", workCode: "RJ01000002" })],
     });
     const report = captureProgress(gateway);
     const client = queryClient();
     renderScanner(gateway, { client });
-    await screen.findByText("Kunoichi Red");
+    await screen.findByText("Kumquat Moths");
     startLook(client, gateway);
     await screen.findByText("Looking for new files…");
 
@@ -669,7 +669,7 @@ describe("ScannerPage", () => {
     act(() => report(ended("session-2", "failed")));
 
     await waitFor(() => expect(screen.queryByText("Looking for new files…")).toBeNull());
-    expect(screen.getByText("Kunoichi Red")).toBeTruthy();
+    expect(screen.getByText("Kumquat Moths")).toBeTruthy();
     expect(document.querySelector(".app-callout.is-warning")).toBeNull();
     expect(screen.queryByText(/the disk went away/)).toBeNull();
     expect(gateway.listFindings).not.toHaveBeenCalledWith("session-2");
@@ -677,11 +677,11 @@ describe("ScannerPage", () => {
 
   it("lets a scan the user starts take the place of a look", async () => {
     const gateway = scannerGateway({
-      findings: [finding({ key: "directory:a", relativePath: "KUNOICHI RED", workCode: "RJ01000002" })],
+      findings: [finding({ key: "directory:a", relativePath: "KUMQUAT MOTHS", workCode: "RJ01000002" })],
     });
     const client = queryClient();
     renderScanner(gateway, { client });
-    await screen.findByText("Kunoichi Red");
+    await screen.findByText("Kumquat Moths");
     startLook(client, gateway);
     await screen.findByText("Looking for new files…");
 
@@ -731,9 +731,155 @@ describe("ScannerPage", () => {
   });
 });
 
+describe("ScannerPage with add-ons", () => {
+  const need = (workCode: string, baseCode: string, baseState: AddonBaseState): AddonNeed => ({
+    workCode,
+    base: { code: baseCode, title: "", titleEnglish: "", relationType: "dlc", thumbnailUrls: [] },
+    baseState,
+  });
+  const row = (title: string) => {
+    const article = screen.getByText(title).closest("article");
+    if (!article) throw new Error(`no row for ${title}`);
+    return article;
+  };
+
+  it("counts and adds an add-on in Add all only with its base, held or added with it", async () => {
+    const gateway = scannerGateway({
+      findings: [
+        finding({ key: "directory:base", relativePath: "RJ01000001", workCode: "RJ01000001" }),
+        finding({ key: "directory:dlc", relativePath: "RJ01000002", workCode: "RJ01000002" }),
+        finding({ key: "directory:alone", relativePath: "RJ01000003", workCode: "RJ01000003" }),
+        finding({ key: "directory:plain", relativePath: "RJ01000005", workCode: "RJ01000005" }),
+      ],
+      add: addResponse([
+        { key: "directory:base", outcome: "added", installationId: "installation-base" },
+        { key: "directory:dlc", outcome: "added", installationId: "installation-dlc" },
+        { key: "directory:plain", outcome: "added", installationId: "installation-plain" },
+      ]),
+    });
+    renderScanner(gateway, {
+      library: libraryWithAddons(() => [
+        need("RJ01000002", "RJ01000001", "missing"),
+        need("RJ01000003", "RJ01000009", "missing"),
+      ]),
+    });
+
+    const addAll = await screen.findByRole("button", { name: "Add all 3" });
+    await waitFor(() => expect((within(row("Her Secret")).getByRole("button", { name: "Add" }) as HTMLButtonElement).disabled).toBe(true));
+    expect(row("Her Secret").querySelector(".addon-base-status")?.textContent)
+      .toBe("Requires RJ01000009 · Not in your Library");
+    expect(row("Kumquat Moths").querySelector(".addon-base-status")?.textContent)
+      .toBe("Requires RJ01000001 · Not installed yet");
+    expect((within(row("Kumquat Moths")).getByRole("button", { name: "Add" }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(addAll);
+    await waitFor(() => expect(gateway.addFindings).toHaveBeenCalledWith("session-1", [
+      { key: "directory:base" },
+      { key: "directory:dlc" },
+      { key: "directory:plain" },
+    ]));
+  });
+
+  it("wakes an add-on's row when its base joins the Library, without a new scan", async () => {
+    let state: AddonBaseState = "missing";
+    const client = queryClient();
+    const gateway = scannerGateway({
+      findings: [finding({ key: "directory:dlc", relativePath: "RJ01000002", workCode: "RJ01000002" })],
+    });
+    renderScanner(gateway, { client, library: libraryWithAddons(() => [need("RJ01000002", "RJ01000001", state)]) });
+
+    await screen.findByText("Not in your Library");
+    expect((screen.getByRole("button", { name: "Add" }) as HTMLButtonElement).disabled).toBe(true);
+
+    state = "installed";
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["library"] });
+    });
+
+    await screen.findByText("In your Library");
+    expect((screen.getByRole("button", { name: "Add" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(gateway.listFindings).toHaveBeenCalledTimes(1);
+  });
+
+  it("follows the base through the install queue and turns active when it is installed", async () => {
+    let state: AddonBaseState = "not_installed";
+    let publish: (view: ScanInstallView) => void = () => undefined;
+    const gateway = scannerGateway({
+      findings: [finding({ key: "directory:dlc", relativePath: "RJ01000002", workCode: "RJ01000002" })],
+    });
+    vi.mocked(gateway.subscribeInstalls).mockImplementation(async (listener) => {
+      publish = listener;
+      return () => undefined;
+    });
+    renderScanner(gateway, { library: libraryWithAddons(() => [need("RJ01000002", "RJ01000001", state)]) });
+    const line = () => document.querySelector(".addon-base-status")?.textContent;
+    const add = () => screen.getByRole("button", { name: "Add" }) as HTMLButtonElement;
+
+    await waitFor(() => expect(line()).toBe("Requires RJ01000001 · Not installed yet"));
+    expect(add().title).toBe("Add RJ01000001 to your Library first");
+
+    const base = { installationId: "installation-base", key: "package:entry:base", workCode: "RJ01000001" };
+    act(() => publish(installView({ revision: 2, installFolder: "/home/developer/DLA Library", installs: [install({ ...base, status: "queued" })] })));
+    await waitFor(() => expect(line()).toBe("Requires RJ01000001 · Waiting to install"));
+    expect(add().disabled).toBe(true);
+    expect(add().title).toBe("RJ01000001 is still installing");
+
+    act(() => publish(installView({ revision: 3, installFolder: "/home/developer/DLA Library", installs: [install({ ...base, status: "installing" })] })));
+    await waitFor(() => expect(line()).toBe("Requires RJ01000001 · Installing…"));
+    expect(add().disabled).toBe(true);
+    expect(document.querySelector(".addon-base-held")).toBeNull();
+
+    state = "installed";
+    act(() => publish(installView({ revision: 4, installFolder: "/home/developer/DLA Library", installs: [install({ ...base, status: "installed" })] })));
+    await waitFor(() => expect(line()).toBe("Requires RJ01000001 · In your Library"));
+    expect(add().disabled).toBe(false);
+    expect(add().title).toBe("");
+    expect(gateway.start).not.toHaveBeenCalled();
+  });
+
+  it("lets Add all take an add-on with a base from the same scan only when it can wait for it", async () => {
+    const gateway = scannerGateway({
+      findings: [
+        finding({ key: "package:base", relativePath: "RJ01000001.zip", workCode: "RJ01000001", kind: "archive" }),
+        finding({ key: "directory:dlc", relativePath: "RJ01000002", workCode: "RJ01000002" }),
+        finding({ key: "package:patch", relativePath: "RJ01000003.zip", workCode: "RJ01000003", kind: "archive" }),
+      ],
+      add: addResponse([]),
+    });
+    renderScanner(gateway, {
+      library: libraryWithAddons(() => [
+        need("RJ01000002", "RJ01000001", "missing"),
+        need("RJ01000003", "RJ01000001", "missing"),
+      ]),
+    });
+
+    const addAll = await screen.findByRole("button", { name: "Add all 2" });
+    fireEvent.click(addAll);
+    await waitFor(() => expect(gateway.addFindings).toHaveBeenCalledWith("session-1", [
+      { key: "package:base" },
+      { key: "package:patch" },
+    ]));
+  });
+
+  it("looks and adds as before when no listed work is an add-on", async () => {
+    const gateway = scannerGateway({
+      findings: [
+        finding({ key: "directory:a", relativePath: "KUMQUAT MOTHS", workCode: "RJ01000002" }),
+        finding({ key: "directory:b", relativePath: "RJ01000005", workCode: "RJ01000005" }),
+      ],
+    });
+    renderScanner(gateway, { library: libraryWithAddons(() => []) });
+
+    expect(await screen.findByRole("button", { name: "Add all 2" })).toBeTruthy();
+    expect(document.querySelector(".addon-base-status")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Add" }).every((button) => !(button as HTMLButtonElement).disabled))
+      .toBe(true);
+  });
+});
+
 const works: Record<string, CatalogWork> = {
-  RJ01000001: work("RJ01000001", "Elf Training"),
-  RJ01000002: work("RJ01000002", "Kunoichi Red"),
+  RJ01000001: work("RJ01000001", "Moss Lantern"),
+  RJ01000002: work("RJ01000002", "Kumquat Moths"),
   RJ01000003: work("RJ01000003", "Her Secret"),
   RJ01000004: work("RJ01000004", "Her Secret (English)"),
   RJ01000005: work("RJ01000005", "Voice Drama"),
@@ -775,6 +921,14 @@ function libraryGateway(): LibraryGateway {
     readInstallationHealth: vi.fn().mockResolvedValue(null),
     readPreparedPackage: vi.fn().mockResolvedValue(null),
   } as unknown as LibraryGateway;
+}
+
+/** A Library that names the add-ons among the works asked about. */
+function libraryWithAddons(needs: () => AddonNeed[]): LibraryGateway {
+  return {
+    ...libraryGateway(),
+    readAddonNeeds: vi.fn(async (codes: string[]) => needs().filter((need) => codes.includes(need.workCode))),
+  } as LibraryGateway;
 }
 
 function libraryInstallation() {

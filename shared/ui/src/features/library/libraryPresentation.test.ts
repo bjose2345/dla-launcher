@@ -54,9 +54,9 @@ describe("library presentation", () => {
 
   it("names a single file without its extension, and a whole root after the root", () => {
     expect(installationName(installation(["voice.mp3"]))).toBe("voice");
-    const root = installation(["Game.exe", "data/map.dat"], "/home/developer/Games/KUNOICHI RED");
-    expect(installationName(root)).toBe("KUNOICHI RED");
-    expect(installationFolder(root)).toBe("/home/developer/Games/KUNOICHI RED");
+    const root = installation(["Game.exe", "data/map.dat"], "/home/developer/Games/KUMQUAT MOTHS");
+    expect(installationName(root)).toBe("KUMQUAT MOTHS");
+    expect(installationFolder(root)).toBe("/home/developer/Games/KUMQUAT MOTHS");
     expect(pathInInstallationFolder(root, "data/map.dat")).toBe("data/map.dat");
   });
 

@@ -10,6 +10,7 @@ import type { CatalogWork } from "../catalog/types";
 import type { ScanFinding, ScanInstallGateway, ScanInstallView } from "../scanner/types";
 import type { LibraryAddFinding, LibraryAddGateway, LibraryAddView } from "./libraryAdd";
 import { LibraryAddButton, LibraryAddSheet } from "./LibraryAddSheet";
+import type { AddonBaseState, AddonNeed, AddonRelationType } from "./types";
 
 afterEach(() => {
   cleanup();
@@ -23,7 +24,7 @@ describe("LibraryAddSheet", () => {
     expect(await screen.findByText("5 works found")).toBeTruthy();
     expect(await screen.findByText("Newer version out")).toBeTruthy();
     expect(screen.getByText("Not in the catalog")).toBeTruthy();
-    expect((screen.getByRole("checkbox", { name: /RJ01554677/ }) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("checkbox", { name: /RJ00000106/ }) as HTMLInputElement).disabled).toBe(true);
     expect(screen.getByText("1 still need the work picked")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add 3 works" })).toBeTruthy();
 
@@ -85,6 +86,167 @@ describe("LibraryAddSheet", () => {
   });
 });
 
+describe("LibraryAddSheet with add-ons", () => {
+  it("tags an add-on, says where its base stands, and adds it only with its base", async () => {
+    const gateway = addGateway();
+    const readAddonNeeds = vi.fn(async (codes: string[]) => [
+      need("RJ03000002", "RJ03000001", "dlc", "missing"),
+      need("RJ03000003", "RJ03000009", "patch", "missing"),
+      need("RJ03000004", "RJ03000008", "dlc", "installed"),
+    ].filter((addon) => codes.includes(addon.workCode)));
+    renderWithProviders(
+      <LibraryAddSheet {...sheetProps(gateway, addonView())} addons={{ readAddonNeeds }} />,
+    );
+
+    // Nothing is sent before the launcher has said which works are add-ons.
+    expect((screen.getByRole("button", { name: "Add 5 works" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(await screen.findByRole("button", { name: "Add 4 works" })).toBeTruthy();
+    expect(readAddonNeeds).toHaveBeenCalledWith(["RJ03000001", "RJ03000002", "RJ03000003", "RJ03000004", "RJ03000005"]);
+
+    expect(row("RJ03000002").querySelector(".scan-finding-chip")?.textContent).toBe("DLC");
+    expect(row("RJ03000003").querySelector(".scan-finding-chip")?.textContent).toBe("Patch");
+    // Its base is listed here, not yet added.
+    expect(row("RJ03000002").querySelector(".addon-base-status")?.textContent)
+      .toBe("Requires Base RJ03000001 · Not installed yet");
+    expect(row("RJ03000004").querySelector(".addon-base-status")?.textContent)
+      .toBe("Requires Base RJ03000008 · In your Library");
+    expect(row("RJ03000001").querySelector(".scan-finding-chip, .addon-base-status")).toBeNull();
+
+    const lonely = tick("RJ03000003");
+    expect(lonely.disabled).toBe(true);
+    expect(lonely.checked).toBe(false);
+    expect(lonely.title).toBe("Add Base RJ03000009 to your Library first");
+    expect(document.getElementById(lonely.getAttribute("aria-describedby")!)?.textContent)
+      .toBe("Requires Base RJ03000009 · Not in your Library");
+    expect(tick("RJ03000002").disabled).toBe(false);
+    expect(tick("RJ03000004").disabled).toBe(false);
+
+    // Without its base the add-on waits; with it, both go in one click.
+    fireEvent.click(tick("RJ03000001"));
+    expect(screen.getByRole("button", { name: "Add 2 works" })).toBeTruthy();
+    expect(tick("RJ03000002").disabled).toBe(true);
+    expect(tick("RJ03000002").title).toBe("Add Base RJ03000001 to your Library first");
+    fireEvent.click(tick("RJ03000001"));
+    expect(tick("RJ03000002").disabled).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Add 4 works" }));
+    await waitFor(() => expect(gateway.confirmLibraryAdd).toHaveBeenCalledOnce());
+    expect(gateway.confirmLibraryAdd.mock.calls[0]![0].items.map((item: { key: string }) => item.key))
+      .toEqual(["dlc", "base", "held", "plain"]);
+  });
+
+  it("holds a work picked by hand to the rule and a work added as the user's own to none", async () => {
+    const gateway = addGateway();
+    const view: LibraryAddView = {
+      ...addonView(),
+      findings: [
+        found("bundle", { relativePath: "Bundle", state: "choose", workCode: null, candidates: [{ workCode: "RJ03000003", confidence: "possible" }, { workCode: "RJ03000005", confidence: "possible" }] }, "move"),
+        found("mine", { relativePath: "My set", state: "unknown", workCode: null, candidates: [] }, "move"),
+      ],
+    };
+    const readAddonNeeds = vi.fn(async (codes: string[]) => (
+      codes.includes("RJ03000003") ? [need("RJ03000003", "RJ03000009", "patch", "missing")] : []
+    ));
+    renderWithProviders(<LibraryAddSheet {...sheetProps(gateway, view)} addons={{ readAddonNeeds }} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Pick" }));
+    fireEvent.click(screen.getByRole("button", { name: /RJ03000003/ }));
+
+    await screen.findByText("Not in your Library");
+    await waitFor(() => expect(tick("RJ03000003").disabled).toBe(true));
+    expect(tick("My set").disabled).toBe(false);
+    expect(screen.getByRole("button", { name: "Add 1 work" })).toBeTruthy();
+  });
+
+  it("says where each base stands and lets an add-on go only once its base is installed or ticked", async () => {
+    const gateway = addGateway();
+    const view: LibraryAddView = {
+      ...reviewView(),
+      findings: [
+        found("held", { relativePath: "RJ03000004.zip", kind: "archive", workCode: "RJ03000004" }, "unpack"),
+        found("entry", { relativePath: "RJ03000002", workCode: "RJ03000002" }, "move"),
+        found("queued", { relativePath: "RJ03000003", workCode: "RJ03000003" }, "move"),
+        found("download", { relativePath: "RJ03000005", workCode: "RJ03000005" }, "move"),
+        found("nowhere", { relativePath: "RJ03000006", workCode: "RJ03000006" }, "move"),
+      ],
+    };
+    const readAddonNeeds = vi.fn(async (codes: string[]) => [
+      need("RJ03000004", "RJ03000008", "dlc", "installed"),
+      need("RJ03000002", "RJ03000001", "dlc", "not_installed"),
+      need("RJ03000003", "RJ03000007", "patch", "missing"),
+      need("RJ03000005", "RJ03000010", "dlc", "installing"),
+      need("RJ03000006", "RJ03000009", "patch", "missing"),
+    ].filter((addon) => codes.includes(addon.workCode)));
+    const installs = installGateway("/library");
+    installs.readInstalls.mockResolvedValue({
+      revision: 2,
+      installFolder: "/library",
+      installs: [{
+        installationId: "installation-7",
+        rootId: "root-1",
+        key: "package:entry:7",
+        name: "RJ03000007.zip",
+        workCode: "RJ03000007",
+        status: "queued",
+        detail: null,
+        conflict: null,
+      }],
+    });
+    renderWithProviders(
+      <LibraryAddSheet {...sheetProps(gateway, view)} installs={installs} addons={{ readAddonNeeds }} />,
+    );
+
+    expect(await screen.findByRole("button", { name: "Add 1 work" })).toBeTruthy();
+    const line = (code: string) => row(code).querySelector(".addon-base-status")?.textContent;
+    await waitFor(() => expect(line("RJ03000003")).toBe("Requires Base RJ03000007 · Waiting to install"));
+    expect(line("RJ03000004")).toBe("Requires Base RJ03000008 · In your Library");
+    expect(line("RJ03000002")).toBe("Requires Base RJ03000001 · Not installed yet");
+    expect(line("RJ03000005")).toBe("Requires Base RJ03000010 · Installing…");
+    expect(line("RJ03000006")).toBe("Requires Base RJ03000009 · Not in your Library");
+
+    expect(tick("RJ03000004").disabled).toBe(false);
+    expect(tick("RJ03000002").title).toBe("Add Base RJ03000001 to your Library first");
+    expect(tick("RJ03000003").title).toBe("Base RJ03000007 is still installing");
+    expect(tick("RJ03000005").title).toBe("Base RJ03000010 is still installing");
+    expect(tick("RJ03000006").title).toBe("Add Base RJ03000009 to your Library first");
+    expect(["RJ03000002", "RJ03000003", "RJ03000005", "RJ03000006"].every((code) => tick(code).disabled)).toBe(true);
+  });
+
+  it("looks as before when the launcher cannot tell add-ons apart", async () => {
+    const gateway = addGateway();
+    renderWithProviders(<LibraryAddSheet {...sheetProps(gateway, addonView())} />);
+
+    expect(await screen.findByRole("button", { name: "Add 5 works" })).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Add 5 works" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(document.querySelector(".addon-base-status")).toBeNull();
+  });
+});
+
+function addonView(): LibraryAddView {
+  return {
+    ...reviewView(),
+    findings: [
+      found("dlc", { relativePath: "RJ03000002", workCode: "RJ03000002" }, "move"),
+      found("base", { relativePath: "RJ03000001", workCode: "RJ03000001" }, "move"),
+      found("lonely", { relativePath: "RJ03000003", workCode: "RJ03000003" }, "copy"),
+      found("held", { relativePath: "RJ03000004.zip", kind: "archive", workCode: "RJ03000004" }, "unpack"),
+      found("plain", { relativePath: "RJ03000005", workCode: "RJ03000005" }, "in_place"),
+    ],
+  };
+}
+
+function need(workCode: string, base: string, relationType: AddonRelationType, baseState: AddonBaseState): AddonNeed {
+  return { workCode, base: { code: base, title: `Base ${base}`, titleEnglish: "", relationType, thumbnailUrls: [] }, baseState };
+}
+
+function row(text: string): HTMLElement {
+  return screen.getByRole("checkbox", { name: new RegExp(text) }).closest("li")!;
+}
+
+function tick(text: string): HTMLInputElement {
+  return screen.getByRole("checkbox", { name: new RegExp(text) }) as HTMLInputElement;
+}
+
 function sheetProps(gateway: ReturnType<typeof addGateway>, view: LibraryAddView) {
   return {
     view,
@@ -142,7 +304,7 @@ function reviewView(): LibraryAddView {
       found("a", { relativePath: "RJ01234567 (2024-05-01-01)", workCode: "RJ01234567" }, "copy"),
       found("b", { relativePath: "RJ01111111.zip", kind: "archive", workCode: "RJ01111111" }, "unpack"),
       found("c", { relativePath: "My set", state: "unknown", workCode: null, candidates: [] }, "move"),
-      found("d", { relativePath: "RJ01554677", workCode: "RJ01554677", inLibrary: { installationId: "x", sameFiles: true, workCode: "RJ01554677" } }, "move"),
+      found("d", { relativePath: "RJ00000106", workCode: "RJ00000106", inLibrary: { installationId: "x", sameFiles: true, workCode: "RJ00000106" } }, "move"),
       found("f", { relativePath: "Bundle", state: "choose", workCode: null, candidates: [{ workCode: "RJ02000001", confidence: "possible" }, { workCode: "RJ02000002", confidence: "possible" }] }, "move"),
     ],
     jobs: [],

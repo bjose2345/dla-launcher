@@ -1,63 +1,65 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { useDeliverySignIn } from "./DeliverySignInProvider";
 import { acceptDeliveryView } from "./useDelivery";
-import { deliveryFailure, type DeliveryFailure, type DeliveryGateway, type DeliveryView } from "./types";
+import { deliveryFailure, latestJob, type DeliveryFailure, type DeliveryGateway, type DeliveryView } from "./types";
 
 /**
- * Install from DLA as one action: sign in when needed (the caller shows the
- * dialog while `signingIn` is set), choose the install folder the first
- * time, then queue the work.
+ * Install from DLA as one action: sign in through the launcher's sign-in
+ * window when needed, choose the install folder the first time, then queue
+ * the work. A work whose download stopped goes on with that download.
  */
-export function useStartInstall(gateway: DeliveryGateway, view: DeliveryView | undefined) {
+export function useStartInstall(gateway: DeliveryGateway | undefined, view: DeliveryView | undefined) {
   const queryClient = useQueryClient();
-  const [signingIn, setSigningIn] = useState<string | null>(null);
+  const requestSignIn = useDeliverySignIn();
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<DeliveryFailure | null>(null);
 
   const accept = (next: DeliveryView) => acceptDeliveryView(queryClient, next);
 
-  const queue = async (workCode: string, current: DeliveryView) => {
+  const queue = async (workCodes: string[], current: DeliveryView): Promise<boolean> => {
+    if (!gateway) return false;
     setPending(true);
     setFailure(null);
     try {
       let ready = current;
       if (!ready.installFolder) {
         const chosen = await gateway.chooseInstallFolder();
-        if (!chosen) return;
+        if (!chosen) return false;
         accept(chosen);
         ready = chosen;
       }
-      accept(await gateway.install(workCode));
+      for (const workCode of workCodes) {
+        const stopped = latestJob(ready, workCode);
+        ready = stopped && (stopped.status === "paused" || stopped.status === "failed")
+          ? await gateway.resume(stopped.id)
+          : await gateway.install(workCode);
+        accept(ready);
+      }
+      return true;
     } catch (error) {
       setFailure(deliveryFailure(error));
+      return false;
     } finally {
       setPending(false);
     }
   };
 
-  const start = (workCode: string) => {
-    if (!view) return;
+  /**
+   * Queues the work, after `first` when the member asked for that work too.
+   * Resolves true once queued; a sign-in window closed without signing in
+   * leaves it unresolved.
+   */
+  const start = (workCode: string, first?: string): Promise<boolean> => {
+    if (!gateway || !view) return Promise.resolve(false);
+    const workCodes = first ? [first, workCode] : [workCode];
     if (!view.account) {
-      setSigningIn(workCode);
-      return;
+      if (!requestSignIn) return Promise.resolve(false);
+      return new Promise((resolve) => requestSignIn((next) => void queue(workCodes, next).then(resolve)));
     }
-    void queue(workCode, view);
+    return queue(workCodes, view);
   };
 
-  const signedIn = (next: DeliveryView) => {
-    accept(next);
-    const workCode = signingIn;
-    setSigningIn(null);
-    if (workCode) void queue(workCode, next);
-  };
-
-  return {
-    start,
-    pending,
-    failure,
-    signingIn: signingIn !== null,
-    signedIn,
-    cancelSignIn: () => setSigningIn(null),
-  };
+  return { start, pending, failure };
 }

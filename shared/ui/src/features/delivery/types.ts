@@ -1,4 +1,6 @@
 import { errorMessage } from "../../app/errorMessage";
+import type { AddonBaseState, AddonWork } from "../library/types";
+import type { WorkOnThisPc } from "../scanner/types";
 
 export type DeliveryStatus =
   | "queued"
@@ -7,12 +9,13 @@ export type DeliveryStatus =
   | "paused"
   | "installed"
   | "needs_review"
-  | "failed"
-  | "cancelled";
+  | "failed";
 
 export type DeliveryProblem =
   | "sign_in_required"
   | "credentials"
+  | "sign_in_ended"
+  | "account_refused"
   | "too_many_attempts"
   | "unreachable"
   | "not_in_archive"
@@ -23,7 +26,8 @@ export type DeliveryProblem =
   | "corrupt"
   | "install_folder"
   | "install"
-  | "unavailable";
+  | "unavailable"
+  | "needs_base";
 
 export type DeliveryPhase = "locating" | "checking" | "receiving" | "verifying" | "unpacking" | "installing";
 
@@ -69,6 +73,19 @@ export interface DeliveryView {
   installFolder: string | null;
   jobs: DeliveryJob[];
   progress: DeliveryProgress | null;
+  /** Whether the sign-in window offers "Stay signed in" (ADR 0101, ADR 0102). */
+  canStaySignedIn?: boolean;
+  /** The remembered sign-in ended and the member has not seen it yet. */
+  signedOutNotice?: boolean;
+  /** When the remembered sign-in ends (RFC 3339), while signed in with one. */
+  signedInUntil?: string | null;
+  /** Whether the account menu offers "Sign out of all devices" (ADR 0102). */
+  canSignOutEverywhere?: boolean;
+  /**
+   * While signed out: a kept sign-in still being restored at start
+   * (`restoring`), or one waiting for DLA to be reached (`retrying`).
+   */
+  pendingSignIn?: "restoring" | "retrying" | null;
 }
 
 /** A refused command: a stable code plus untranslated technical detail. */
@@ -82,11 +99,33 @@ export interface DeliveryEvents {
   onProgress(progress: DeliveryProgress): void;
 }
 
+/** Asked before an add-on is installed while its base is not, nor being installed (ADR 0107). */
+export interface AddonInstallQuestion {
+  base: AddonWork;
+  baseState?: AddonBaseState;
+  /** The Archive can give the base: a complete release, or a stopped download of it. */
+  baseAvailable: boolean;
+  /** Where "Install both" gets the base. */
+  baseSource?: "this_pc" | "archive" | "nowhere";
+  /** How the base is installed from this PC, when that is its source. */
+  baseOnThisPc?: WorkOnThisPc | null;
+}
+
 export interface DeliveryGateway {
   read(): Promise<DeliveryView>;
-  signIn(username: string, password: string): Promise<DeliveryView>;
+  /** With `staySignedIn`, the sign-in is kept for two weeks on this computer. */
+  signIn(username: string, password: string, staySignedIn: boolean): Promise<DeliveryView>;
   signOut(): Promise<DeliveryView>;
+  /**
+   * Ends every sign-in of the account, on this computer and elsewhere. Fails
+   * without changing anything when DLA does not answer.
+   */
+  signOutEverywhere?(): Promise<DeliveryView>;
+  /** The member saw that the remembered sign-in ended. */
+  dismissSignedOut?(): Promise<DeliveryView>;
   install(workCode: string): Promise<DeliveryView>;
+  /** The question to ask before installing an add-on; null when Install goes ahead as it is. */
+  readAddonInstallQuestion?(workCode: string): Promise<AddonInstallQuestion | null>;
   /**
    * Brings an installed work to the newest release the Archive has. The
    * version in use is kept beside the new one, or deleted once the new one
@@ -99,12 +138,16 @@ export interface DeliveryGateway {
   remove(jobId: string): Promise<DeliveryView>;
   /** Resolves to null when the folder picker is closed. */
   chooseInstallFolder(): Promise<DeliveryView | null>;
+  /** Free bytes where the install folder is; null when unknown. */
+  installFolderFreeSpace?(): Promise<number | null>;
   subscribe(events: DeliveryEvents): () => void;
 }
 
 const PROBLEMS: readonly DeliveryProblem[] = [
   "sign_in_required",
   "credentials",
+  "sign_in_ended",
+  "account_refused",
   "too_many_attempts",
   "unreachable",
   "not_in_archive",
@@ -116,6 +159,7 @@ const PROBLEMS: readonly DeliveryProblem[] = [
   "install_folder",
   "install",
   "unavailable",
+  "needs_base",
 ];
 
 export function deliveryFailure(error: unknown): DeliveryFailure {

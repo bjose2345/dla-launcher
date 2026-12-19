@@ -1,3 +1,5 @@
+import { addonPrimaryAction } from "../library/addons";
+import { effectiveIdentity } from "../library/libraryPresentation";
 import type {
   Installation,
   LaunchActionKind,
@@ -26,10 +28,34 @@ export async function readWorkLibraryAction(
     ? await gateway.readPreparedPackages(installations.map((installation) => installation.id))
     : [];
   const preparedByInstallation = new Map(prepared.map((item) => [item.installationId, item]));
-  return resolveWorkLibraryAction(installations.map((installation) => ({
+  const snapshots = installations.map((installation) => ({
     installation,
     prepared: preparedByInstallation.get(installation.id) ?? null,
-  })));
+  }));
+  return withAddonGate(gateway, workCode, resolveWorkLibraryAction(snapshots), snapshots);
+}
+
+async function withAddonGate(
+  gateway: LibraryGateway,
+  workCode: string | null,
+  action: WorkLibraryAction,
+  snapshots: WorkInstallationSnapshot[],
+): Promise<WorkLibraryAction> {
+  if ((action.kind !== "play" && action.kind !== "installed") || !workCode || !gateway.readWorkAddons) return action;
+  const addons = await gateway.readWorkAddons(workCode).catch(() => null);
+  return addons?.base ? addonLibraryAction(action, snapshots) : action;
+}
+
+/** An installed add-on starts only what the player chose for it (ADR 0106). */
+function addonLibraryAction(
+  action: Extract<WorkLibraryAction, { kind: "play" | "installed" }>,
+  snapshots: WorkInstallationSnapshot[],
+): WorkLibraryAction {
+  const snapshot = snapshots.find((item) => item.installation.id === action.installationId);
+  const chosen = snapshot ? addonPrimaryAction(snapshot.installation) : null;
+  return chosen
+    ? { kind: "play", installationId: action.installationId, action: chosen }
+    : { kind: "installed", installationId: action.installationId };
 }
 
 /** What the Library can do for one entry, such as a work outside the catalog. */
@@ -41,7 +67,8 @@ export async function readInstallationLibraryAction(
     gateway.readInstallation(installationId),
     gateway.readPreparedPackage(installationId),
   ]);
-  return resolveWorkLibraryAction([{ installation, prepared }]);
+  const snapshots = [{ installation, prepared }];
+  return withAddonGate(gateway, effectiveIdentity(installation), resolveWorkLibraryAction(snapshots), snapshots);
 }
 
 export function resolveWorkLibraryAction(

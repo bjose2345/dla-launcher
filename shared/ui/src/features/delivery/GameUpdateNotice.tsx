@@ -11,7 +11,7 @@ import { versionLabel } from "../library/GameCheatsTab";
 import type { LibraryGateway } from "../library/types";
 import { scanInstallIsActive, type ScanInstallGateway } from "../scanner/types";
 import { acceptScanInstallView, useScanInstalls } from "../scanner/useScanInstalls";
-import { DeliverySignIn } from "./DeliverySignIn";
+import { useDeliverySignIn } from "./DeliverySignInProvider";
 import { GameUpdateDialog, type GameUpdateSource } from "./GameUpdateDialog";
 import { jobStatusText, problemText } from "./deliveryText";
 import { availableUpdate } from "../library/gameUpdate";
@@ -36,7 +36,6 @@ export function GameUpdateNotice({
   deliveryGateway,
   installs,
   onFindOnThisPc,
-  onOpenExternal,
 }: {
   installationId: string;
   workCode: string;
@@ -53,11 +52,11 @@ export function GameUpdateNotice({
   installs?: ScanInstallGateway;
   /** Opens the scan of the user's folder, to look for the newer archive. */
   onFindOnThisPc?: () => void;
-  onOpenExternal?: (url: string) => Promise<void>;
 }) {
   const { t, locale } = usePresentation();
   const queryClient = useQueryClient();
   const delivery = useDelivery(deliveryGateway);
+  const requestSignIn = useDeliverySignIn();
   const scanInstalls = useScanInstalls(installs);
   const installation = useQuery({
     queryKey: ["library", "installation", installationId],
@@ -74,8 +73,6 @@ export function GameUpdateNotice({
     staleTime: 0,
   });
   const [asking, setAsking] = useState(false);
-  // The answer about the old version, kept while the user signs in.
-  const [signingIn, setSigningIn] = useState<{ keepOld: boolean } | null>(null);
   const [pending, setPending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -83,9 +80,10 @@ export function GameUpdateNotice({
   const update = availableUpdate(installation.data, prepared.data, latest);
   if (!update) return null;
   const canDownload = Boolean(view?.available && deliveryGateway?.updateInstallation);
+  const offersArchive = canDownload && Boolean(view?.account || requestSignIn);
   const file = installs?.updateFromFinding ? onThisPc.data ?? null : null;
   const canFind = Boolean(installs?.updateFromFinding && onFindOnThisPc);
-  if (!canDownload && !file && !canFind) return null;
+  if (!offersArchive && !file && !canFind) return null;
 
   const newest = versionLabel(update.newest);
   const underWay = (working: boolean, status: string) => (
@@ -106,7 +104,7 @@ export function GameUpdateNotice({
     return underWay(true, t(fromFile.status === "queued" ? "scanner.status.queued" : "scanner.status.installing"));
   }
   const job = canDownload ? latestJob(view, workCode) : null;
-  if (job && !["installed", "cancelled"].includes(job.status)) {
+  if (job && job.status !== "installed") {
     // On the work's page the download box beside this shows the job.
     return showsProgress
       ? underWay(["queued", "downloading", "installing"].includes(job.status), jobStatusText(t, locale, job, view!.progress))
@@ -165,7 +163,7 @@ export function GameUpdateNotice({
       onGet: onFindOnThisPc,
     });
   }
-  if (canDownload) {
+  if (offersArchive) {
     sources.push(view?.account
       ? {
         id: "archive",
@@ -214,21 +212,8 @@ export function GameUpdateNotice({
           onConfirm={(source, keepOld) => {
             if (source === "file") void updateFromFile(keepOld);
             else if (view?.account) void download(keepOld);
-            else setSigningIn({ keepOld });
+            else requestSignIn?.(() => void download(keepOld));
           }}
-        />
-      ) : null}
-      {signingIn && deliveryGateway ? (
-        <DeliverySignIn
-          gateway={deliveryGateway}
-          onSignedIn={(next) => {
-            acceptDeliveryView(queryClient, next);
-            const { keepOld } = signingIn;
-            setSigningIn(null);
-            void download(keepOld);
-          }}
-          onClose={() => setSigningIn(null)}
-          onOpenExternal={onOpenExternal}
         />
       ) : null}
     </div>

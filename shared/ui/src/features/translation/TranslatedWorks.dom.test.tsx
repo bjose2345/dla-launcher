@@ -15,14 +15,14 @@ afterEach(() => {
 describe("ArchiveTranslationBadge", () => {
   it("marks only the works the Archive has a translation of", async () => {
     const gateway = {
-      translatedWorks: vi.fn().mockResolvedValue({ RJ112559: "2026-11-03T10:36:17Z" }),
+      translatedWorks: vi.fn().mockResolvedValue({ RJ000112: "2026-11-03T10:36:17Z" }),
     } as unknown as TranslationGateway;
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={client}>
         <PresentationProvider>
           <TranslatedWorksProvider gateway={gateway}>
-            <ArchiveTranslationBadge code="RJ112559" className="translated" />
+            <ArchiveTranslationBadge code="RJ000112" className="translated" />
             <ArchiveTranslationBadge code="RJ01" className="untranslated" />
             <ArchiveTranslationBadge code={null} className="unknown" />
           </TranslatedWorksProvider>

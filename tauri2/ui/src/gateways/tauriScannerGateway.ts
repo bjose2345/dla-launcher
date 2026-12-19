@@ -9,6 +9,7 @@ import type {
   ScannerGateway,
   SelectedScanRoot,
   UpdateOnThisPc,
+  WorkOnThisPc,
 } from "@dla-launcher/shared-ui/scanner";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -55,6 +56,9 @@ export const tauriScannerGateway: ScannerGateway = {
   },
   findUpdateOnThisPc(installationId): Promise<UpdateOnThisPc | null> {
     return invoke("find_update_on_this_pc", { installationId });
+  },
+  findWorkOnThisPc(workCode): Promise<WorkOnThisPc> {
+    return invoke("find_work_on_this_pc", { workCode });
   },
   browseIssues(request): Promise<ScanIssuePage> {
     return invoke("browse_library_scan_issues", { request });

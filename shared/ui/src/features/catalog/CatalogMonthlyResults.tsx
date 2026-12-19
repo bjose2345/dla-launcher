@@ -10,10 +10,7 @@ import {
 } from "react";
 
 import { usePresentation } from "../../preferences/PresentationProvider";
-import {
-  CatalogActiveFilters,
-  CatalogFiltersDrawer,
-} from "./CatalogFiltersDrawer";
+import { CatalogActiveFilters } from "./CatalogFiltersDrawer";
 import { catalogFacetCounts } from "./catalogFilters";
 import { catalogKeys } from "./catalogQueryKeys";
 import {
@@ -38,6 +35,7 @@ import type {
   CatalogRouteState,
   CatalogTimeline,
 } from "./types";
+import type { CatalogFacetName } from "./useCatalogFacets";
 import { useGrabScroll } from "./useGrabScroll";
 import { storeCatalogViewMode, storedCatalogViewMode } from "./catalogViewMode";
 
@@ -54,8 +52,10 @@ interface CatalogMonthlyResultsProps {
   loading: boolean;
   gateway: CatalogGateway;
   facetFilters: CatalogFacetFilters;
+  facetName: CatalogFacetName;
   englishLabels: boolean;
   onFacetFiltersChange: (filters: CatalogFacetFilters) => void;
+  onOpenFilters: () => void;
   onOpenWork?: (code: string) => void | Promise<void>;
   onRouteChange: (
     change: Partial<Pick<CatalogRouteState, "sort" | "timeline" | "month" | "page" | "day">>,
@@ -73,14 +73,15 @@ export function CatalogMonthlyResults({
   loading,
   gateway,
   facetFilters,
+  facetName,
   englishLabels,
   onFacetFiltersChange,
+  onOpenFilters,
   onOpenWork,
   onRouteChange,
 }: CatalogMonthlyResultsProps) {
   const { locale, t } = usePresentation();
   const [view, setView] = useState<CatalogViewMode>(storedCatalogViewMode);
-  const [filtersOpen, setFiltersOpen] = useState(false);
   const viewport = useRef<HTMLDivElement>(null);
   const previousTimeline = useRef(route.timeline);
   useGrabScroll(viewport);
@@ -181,10 +182,10 @@ export function CatalogMonthlyResults({
         onChange={setView}
         onSortChange={(sort) => onRouteChange({ sort, page: 1, day: "" })}
         onTimelineChange={(timeline) => onRouteChange({ timeline, month: "", page: 1, day: "" })}
-        onOpenFilters={() => setFiltersOpen(true)}
+        onOpenFilters={onOpenFilters}
       />
       <CatalogActiveFilters
-        facets={context.facets}
+        facetName={facetName}
         filters={facetFilters}
         onChange={onFacetFiltersChange}
       />
@@ -252,13 +253,6 @@ export function CatalogMonthlyResults({
           label={t("catalog.scrollPosition")}
         />
       </div>
-      <CatalogFiltersDrawer
-        open={filtersOpen}
-        facets={context.facets}
-        filters={facetFilters}
-        onChange={onFacetFiltersChange}
-        onClose={() => setFiltersOpen(false)}
-      />
     </section>
   );
 }

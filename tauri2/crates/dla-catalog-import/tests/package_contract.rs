@@ -129,6 +129,7 @@ impl CatalogSearchIndex for RecordingIndex {
             generation: "test-generation".to_owned(),
             index_path: "memory".to_owned(),
             detail: "ready".to_owned(),
+            catalog_fields: source.catalog_fields()?,
         };
         *self.status.lock().expect("status lock") = status.clone();
         Ok(status)
@@ -1464,7 +1465,6 @@ fn import_harness() -> ImportHarness {
     let search = Arc::new(CatalogSearchService::new(
         catalog.clone(),
         catalog.clone(),
-        catalog.clone(),
         index.clone(),
     ));
     search.rebuild().expect("initial search index");
@@ -1530,7 +1530,6 @@ fn import_database(package: &Path, manifest: &CatalogPackageManifest, database: 
 
 fn reopen_import_adapter(harness: &ImportHarness) -> CatalogImportAdapter {
     let search = Arc::new(CatalogSearchService::new(
-        harness.catalog.clone(),
         harness.catalog.clone(),
         harness.catalog.clone(),
         harness.index.clone(),

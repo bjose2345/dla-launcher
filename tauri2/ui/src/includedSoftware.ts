@@ -10,7 +10,7 @@ import type { IncludedSoftware } from "@dla-launcher/shared-ui/about";
 export const includedSoftware: readonly IncludedSoftware[] = [
   {
     name: "7-Zip",
-    version: "26.04",
+    version: "26.06",
     author: "Igor Pavlov",
     licenses: "LGPL-2.1-or-later, BSD-3-Clause, BSD-2-Clause, unRAR",
     licenseTextId: "7-zip",

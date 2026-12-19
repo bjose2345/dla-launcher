@@ -1,7 +1,8 @@
 use std::{
+    fmt::Debug,
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, RwLock, TryLockError},
+    sync::{Arc, Mutex, RwLock, TryLockError},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -9,9 +10,10 @@ use dla_application::{
     catalog::{CatalogFacetFilters, CatalogFacetSelection, CatalogSnapshot},
     search::{
         CatalogIndexSource, CatalogSearchDocument, CatalogSearchIndex, SearchCacheCleanupReport,
-        SearchError, SearchIndexPage, SearchIndexState, SearchIndexStatus, SearchMatch,
-        SearchQuery, SearchRebuildCancellationToken, SearchRebuildProgress,
-        SearchRebuildProgressSink, SearchRebuildStage, index_batch_size,
+        SearchCatalogFields, SearchDrm, SearchError, SearchIndexPage, SearchIndexState,
+        SearchIndexStatus, SearchMatch, SearchQuery, SearchRebuildCancellationToken,
+        SearchRebuildProgress, SearchRebuildProgressSink, SearchRebuildStage, SearchSort,
+        SearchSuggestionRecord, SearchSuggestions, index_batch_size,
     },
 };
 use lindera::dictionary::{DictionaryKind, load_embedded_dictionary};
@@ -19,17 +21,41 @@ use lindera::{mode::Mode, segmenter::Segmenter};
 use lindera_tantivy::tokenizer::LinderaTokenizer;
 use serde::{Deserialize, Serialize};
 use tantivy::{
-    Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term,
-    collector::{Count, TopDocs},
-    query::{BooleanQuery, BoostQuery, Occur, Query, QueryParser, RegexQuery, TermQuery},
+    DocAddress, Index, IndexReader, IndexWriter, Order, ReloadPolicy, Searcher, TantivyDocument,
+    Term,
+    collector::{
+        Count, SortKeyComputer, TopDocs,
+        sort_key::{SortByStaticFastValue, SortByString},
+    },
+    query::{
+        AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, Occur, Query,
+        QueryParser, RegexQuery, TermQuery,
+    },
     schema::{
-        Field, IndexRecordOption, STORED, STRING, Schema, TextFieldIndexing, TextOptions, Value,
+        FAST, Field, IndexRecordOption, STORED, STRING, Schema, TextFieldIndexing, TextOptions,
+        Value,
     },
     tokenizer::{LowerCaser, TextAnalyzer},
 };
 
-const SEARCH_SCHEMA_VERSION: u32 = 1;
+/// Version 3 adds the suggested names, the fast fields the search window's
+/// orders read and the DRM field (ADR 0099); version 4 the site field and
+/// the sites to suggest (ADR 0103); version 5 the DRM names (ADR 0104).
+const SEARCH_SCHEMA_VERSION: u32 = 5;
+const SUGGESTIONS_FILE: &str = "suggestions.json";
+const DRM_FREE: &str = "free";
+const DRM_PRESENT: &str = "present";
 const JAPANESE_TOKENIZER: &str = "dla_ja_ipadic";
+/// What a work's voice actor match scores: more than a fuzzy near-miss in
+/// both title fields (5 + 5), less than an exact title word (3 × 5 × its
+/// BM25 weight, plus its own fuzzy 5) for a word in fewer than about half of
+/// the titles, in a title of average length. Constant, because the Latin keys
+/// are guesses whose number differs by name and whose rarity says nothing
+/// about the match (ADR 0098).
+const VOICE_ACTOR_MATCH_SCORE: f32 = 12.0;
+/// Each further key the typed words meet adds a tenth of a match, so a whole
+/// name typed lifts that voice actor above one who shares a part of it.
+const VOICE_ACTOR_FURTHER_KEY: f32 = 0.1;
 const INDEX_WRITER_MEMORY_BUDGET: usize = 20_000_000;
 const RETAIN_COMPLETE_GENERATIONS: usize = 2;
 
@@ -46,15 +72,29 @@ impl TantivyCatalogSearch {
         fs::create_dir_all(&root).map_err(SearchError::index)?;
         let _ = cleanup_managed_generations(&root, None, false);
         let mut load_errors = Vec::new();
-        let active = load_latest_generation(&root, &mut load_errors);
+        let mut outdated = None;
+        let active = load_latest_generation(&root, &mut load_errors, &mut outdated);
         let active_path = active.as_ref().map(|active| active.path.as_path());
         let _ = cleanup_managed_generations(&root, active_path, true);
-        let status = match &active {
-            Some(active) => active.status(),
-            None if load_errors.is_empty() => {
+        let status = match (&active, outdated) {
+            (Some(active), _) => active.status(),
+            (None, Some(outdated)) if load_errors.is_empty() => SearchIndexStatus {
+                state: SearchIndexState::Stale,
+                schema_version: outdated.schema_version,
+                catalog_snapshot_id: outdated.catalog_snapshot_id,
+                indexed_documents: 0,
+                generation: outdated.generation,
+                index_path: root.display().to_string(),
+                detail: format!(
+                    "search index was built for search schema version {}, not {SEARCH_SCHEMA_VERSION}",
+                    outdated.schema_version
+                ),
+                catalog_fields: SearchCatalogFields::default(),
+            },
+            (None, None) if load_errors.is_empty() => {
                 SearchIndexStatus::missing(root.display().to_string())
             }
-            None => SearchIndexStatus {
+            (None, _) => SearchIndexStatus {
                 state: SearchIndexState::Failed,
                 schema_version: SEARCH_SCHEMA_VERSION,
                 catalog_snapshot_id: String::new(),
@@ -62,6 +102,7 @@ impl TantivyCatalogSearch {
                 generation: String::new(),
                 index_path: root.display().to_string(),
                 detail: load_errors.join("; "),
+                catalog_fields: SearchCatalogFields::default(),
             },
         };
         Ok(Self {
@@ -70,6 +111,14 @@ impl TantivyCatalogSearch {
             status: Mutex::new(status),
             rebuild_lock: Mutex::new(()),
         })
+    }
+
+    /// Whether the newest index on disk was built for another search schema.
+    /// Nothing can be searched until it is rebuilt, so the launcher rebuilds
+    /// it at start (ADR 0098).
+    pub fn built_for_another_schema(&self) -> bool {
+        let status = self.status.lock().expect("search status lock");
+        status.state == SearchIndexState::Stale && status.schema_version != SEARCH_SCHEMA_VERSION
     }
 
     fn build_generation(
@@ -86,6 +135,7 @@ impl TantivyCatalogSearch {
         fs::create_dir(&building_path).map_err(SearchError::index)?;
         let expected_documents = snapshot.real_works + snapshot.synthetic_works;
         let result = (|| {
+            let catalog_fields = source.catalog_fields()?;
             let (schema, fields) = build_schema();
             let index = Index::create_in_dir(&building_path, schema).map_err(SearchError::index)?;
             register_japanese_tokenizer(&index)?;
@@ -118,17 +168,28 @@ impl TantivyCatalogSearch {
             writer.wait_merging_threads().map_err(SearchError::index)?;
             cancellation.check()?;
 
+            let suggestions =
+                serde_json::to_vec(&source.suggestion_records()?).map_err(SearchError::index)?;
+            fs::write(building_path.join(SUGGESTIONS_FILE), suggestions)
+                .map_err(SearchError::index)?;
             let metadata = GenerationMetadata {
                 schema_version: SEARCH_SCHEMA_VERSION,
                 catalog_snapshot_id: snapshot.id.clone(),
                 indexed_documents,
                 generation: generation.to_owned(),
+                catalog_fields,
             };
             let metadata_json = serde_json::to_vec_pretty(&metadata).map_err(SearchError::index)?;
             fs::write(building_path.join("metadata.json"), metadata_json)
                 .map_err(SearchError::index)?;
             fs::rename(&building_path, &generation_path).map_err(SearchError::index)?;
-            load_generation(&generation_path)
+            load_generation(&generation_path).map_err(|failure| match failure {
+                LoadFailure::OtherSchema(metadata) => SearchError::index(format!(
+                    "new generation has search schema version {}",
+                    metadata.schema_version
+                )),
+                LoadFailure::Broken(error) => error,
+            })
         })();
         if result.is_err() && building_path.exists() {
             let _ = fs::remove_dir_all(&building_path);
@@ -167,6 +228,7 @@ impl TantivyCatalogSearch {
             generation: generation.clone(),
             index_path: self.root.display().to_string(),
             detail: "building search index".to_owned(),
+            catalog_fields: SearchCatalogFields::default(),
         });
         progress.publish(&SearchRebuildProgress {
             operation_id: operation_id.to_owned(),
@@ -218,6 +280,7 @@ impl TantivyCatalogSearch {
                         generation,
                         index_path: self.root.display().to_string(),
                         detail: error.to_string(),
+                        catalog_fields: SearchCatalogFields::default(),
                     });
                 }
                 Err(error)
@@ -282,6 +345,15 @@ impl CatalogSearchIndex for TantivyCatalogSearch {
         })?;
         active.search(query)
     }
+
+    fn suggestions(&self) -> Result<Arc<SearchSuggestions>, SearchError> {
+        let active = self.active.read().expect("active search index lock");
+        let active = active.as_ref().ok_or_else(|| SearchError::Unavailable {
+            state: self.status().state,
+            detail: self.status().detail,
+        })?;
+        Ok(active.suggestions.clone())
+    }
 }
 
 struct ActiveIndex {
@@ -290,6 +362,7 @@ struct ActiveIndex {
     reader: IndexReader,
     fields: SearchFields,
     metadata: GenerationMetadata,
+    suggestions: Arc<SearchSuggestions>,
 }
 
 impl ActiveIndex {
@@ -302,6 +375,7 @@ impl ActiveIndex {
             generation: self.metadata.generation.clone(),
             index_path: self.path.display().to_string(),
             detail: "search index is ready".to_owned(),
+            catalog_fields: self.metadata.catalog_fields,
         }
     }
 
@@ -311,14 +385,75 @@ impl ActiveIndex {
         let total = searcher
             .search(compiled.as_ref(), &Count)
             .map_err(SearchError::index)?;
-        let top_docs = searcher
-            .search(
+        let top = || TopDocs::with_limit(query.limit).and_offset(query.offset);
+        let synthetic_last = (
+            SortByStaticFastValue::<u64>::for_field("synthetic"),
+            Order::Asc,
+        );
+        let by = |field: &str, order| (SortByString::for_field(field), order);
+        let top_docs = match query.sort {
+            SearchSort::Relevance => searcher
+                .search(compiled.as_ref(), &top().order_by_score())
+                .map_err(SearchError::index)?,
+            SearchSort::ReleaseDesc => sorted(
+                &searcher,
                 compiled.as_ref(),
-                &TopDocs::with_limit(query.limit)
-                    .and_offset(query.offset)
-                    .order_by_score(),
-            )
-            .map_err(SearchError::index)?;
+                top(),
+                (
+                    synthetic_last,
+                    by("release_date", Order::Desc),
+                    by("work_code", Order::Desc),
+                ),
+            )?,
+            SearchSort::ReleaseAsc => sorted(
+                &searcher,
+                compiled.as_ref(),
+                top(),
+                (
+                    synthetic_last,
+                    by("release_date", Order::Asc),
+                    by("work_code", Order::Asc),
+                ),
+            )?,
+            SearchSort::TitleAsc => sorted(
+                &searcher,
+                compiled.as_ref(),
+                top(),
+                (
+                    synthetic_last,
+                    by("title_sort", Order::Asc),
+                    by("work_code", Order::Asc),
+                ),
+            )?,
+            SearchSort::TitleDesc => sorted(
+                &searcher,
+                compiled.as_ref(),
+                top(),
+                (
+                    synthetic_last,
+                    by("title_sort", Order::Desc),
+                    by("work_code", Order::Asc),
+                ),
+            )?,
+            SearchSort::Favorites => sorted(
+                &searcher,
+                compiled.as_ref(),
+                top(),
+                // Tantivy 0.26 ignores the orders of a four-part key, so the
+                // key is two parts, the second of three.
+                (
+                    synthetic_last,
+                    (
+                        (
+                            SortByStaticFastValue::<u64>::for_field("favorites"),
+                            Order::Desc,
+                        ),
+                        by("added_date", Order::Desc),
+                        by("work_code", Order::Desc),
+                    ),
+                ),
+            )?,
+        };
         let mut matches = Vec::with_capacity(top_docs.len());
         for (score, address) in top_docs {
             let document: TantivyDocument = searcher.doc(address).map_err(SearchError::index)?;
@@ -340,6 +475,27 @@ impl ActiveIndex {
     }
 }
 
+/// The page of works an order other than relevance puts first, the way the
+/// catalog page orders them (ADR 0025): synthetic works last, works without
+/// the value last, the work code breaking ties. Such matches score nothing.
+fn sorted<Sort>(
+    searcher: &Searcher,
+    query: &dyn Query,
+    top: TopDocs,
+    sort: Sort,
+) -> Result<Vec<(f32, DocAddress)>, SearchError>
+where
+    Sort: SortKeyComputer + Send + 'static,
+    Sort::SortKey: 'static + Clone + Send + Sync + Debug,
+{
+    Ok(searcher
+        .search(query, &top.order_by(sort))
+        .map_err(SearchError::index)?
+        .into_iter()
+        .map(|(_, address)| (0.0, address))
+        .collect())
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct GenerationMetadata {
@@ -347,6 +503,8 @@ struct GenerationMetadata {
     catalog_snapshot_id: String,
     indexed_documents: usize,
     generation: String,
+    #[serde(default)]
+    catalog_fields: SearchCatalogFields,
 }
 
 #[derive(Clone, Copy)]
@@ -364,11 +522,20 @@ struct SearchFields {
     age: Field,
     language: Field,
     category: Field,
+    site: Field,
+    drm_name: Field,
     file_type: Field,
     miscellany: Field,
+    voice_actor: Field,
+    voice_actor_latin: Field,
+    voice_actor_filter: Field,
     added_date: Field,
     release_date: Field,
     updated_date: Field,
+    title_sort: Field,
+    favorites: Field,
+    synthetic: Field,
+    drm: Field,
 }
 
 fn build_schema() -> (Schema, SearchFields) {
@@ -378,7 +545,7 @@ fn build_schema() -> (Schema, SearchFields) {
             .set_tokenizer(JAPANESE_TOKENIZER)
             .set_index_option(IndexRecordOption::WithFreqsAndPositions),
     );
-    let work_code = builder.add_text_field("work_code", STRING | STORED);
+    let work_code = builder.add_text_field("work_code", STRING | STORED | FAST);
     let source_code = builder.add_text_field("source_code", STRING);
     let title = builder.add_text_field("title", japanese.clone());
     let title_english = builder.add_text_field("title_english", japanese.clone());
@@ -386,16 +553,25 @@ fn build_schema() -> (Schema, SearchFields) {
     let circle_english = builder.add_text_field("circle_english", japanese.clone());
     let circle_filter = builder.add_text_field("circle_filter", STRING);
     let tag = builder.add_text_field("tag", japanese.clone());
-    let tag_english = builder.add_text_field("tag_english", japanese);
+    let tag_english = builder.add_text_field("tag_english", japanese.clone());
     let tag_filter = builder.add_text_field("tag_filter", STRING);
+    let voice_actor = builder.add_text_field("voice_actor", japanese);
+    let voice_actor_latin = builder.add_text_field("voice_actor_latin", STRING);
+    let voice_actor_filter = builder.add_text_field("voice_actor_filter", STRING);
     let age = builder.add_text_field("age", STRING);
     let language = builder.add_text_field("language", STRING);
     let category = builder.add_text_field("category", STRING);
+    let site = builder.add_text_field("site", STRING);
+    let drm_name = builder.add_text_field("drm_name", STRING);
     let file_type = builder.add_text_field("file_type", STRING);
     let miscellany = builder.add_text_field("miscellany", STRING);
-    let added_date = builder.add_text_field("added_date", STRING);
-    let release_date = builder.add_text_field("release_date", STRING);
+    let added_date = builder.add_text_field("added_date", STRING | FAST);
+    let release_date = builder.add_text_field("release_date", STRING | FAST);
     let updated_date = builder.add_text_field("updated_date", STRING);
+    let title_sort = builder.add_text_field("title_sort", FAST);
+    let favorites = builder.add_u64_field("favorites", FAST);
+    let synthetic = builder.add_u64_field("synthetic", FAST);
+    let drm = builder.add_text_field("drm", STRING);
     let fields = SearchFields {
         work_code,
         source_code,
@@ -410,11 +586,20 @@ fn build_schema() -> (Schema, SearchFields) {
         age,
         language,
         category,
+        site,
+        drm_name,
         file_type,
         miscellany,
+        voice_actor,
+        voice_actor_latin,
+        voice_actor_filter,
         added_date,
         release_date,
         updated_date,
+        title_sort,
+        favorites,
+        synthetic,
+        drm,
     };
     (builder.build(), fields)
 }
@@ -435,11 +620,20 @@ fn fields_from_schema(schema: &Schema) -> Result<SearchFields, SearchError> {
         age: field("age")?,
         language: field("language")?,
         category: field("category")?,
+        site: field("site")?,
+        drm_name: field("drm_name")?,
         file_type: field("file_type")?,
         miscellany: field("miscellany")?,
+        voice_actor: field("voice_actor")?,
+        voice_actor_latin: field("voice_actor_latin")?,
+        voice_actor_filter: field("voice_actor_filter")?,
         added_date: field("added_date")?,
         release_date: field("release_date")?,
         updated_date: field("updated_date")?,
+        title_sort: field("title_sort")?,
+        favorites: field("favorites")?,
+        synthetic: field("synthetic")?,
+        drm: field("drm")?,
     })
 }
 
@@ -507,9 +701,23 @@ fn map_document(fields: SearchFields, source: &CatalogSearchDocument) -> Tantivy
     document.add_text(fields.title, &source.title);
     document.add_text(fields.title_english, &source.title_english);
     document.add_text(fields.age, normalize_filter(&source.age_rating));
-    document.add_text(fields.added_date, &source.added_date);
-    document.add_text(fields.release_date, &source.release_date);
+    // A work without a date has no value, so every order puts it last.
+    if !source.added_date.is_empty() {
+        document.add_text(fields.added_date, &source.added_date);
+    }
+    if !source.release_date.is_empty() {
+        document.add_text(fields.release_date, &source.release_date);
+    }
     document.add_text(fields.updated_date, &source.updated_date);
+    // ASCII case folded, as the catalog's NOCASE title order folds it.
+    document.add_text(fields.title_sort, source.title.to_ascii_lowercase());
+    if let Some(favorites) = source.favorites {
+        document.add_u64(fields.favorites, favorites);
+    }
+    document.add_u64(fields.synthetic, u64::from(source.synthetic));
+    if let Some(drm) = source.drm {
+        document.add_text(fields.drm, if drm { DRM_PRESENT } else { DRM_FREE });
+    }
     for circle in &source.circles {
         document.add_text(fields.circle, &circle.name);
         document.add_text(fields.circle_english, &circle.name_english);
@@ -523,6 +731,12 @@ fn map_document(fields: SearchFields, source: &CatalogSearchDocument) -> Tantivy
     for category in &source.categories {
         document.add_text(fields.category, normalize_filter(&category.code));
     }
+    if !source.site.trim().is_empty() {
+        document.add_text(fields.site, normalize_filter(&source.site));
+    }
+    for drm in source.drms.iter().filter(|drm| !drm.trim().is_empty()) {
+        document.add_text(fields.drm_name, normalize_filter(drm));
+    }
     for language in &source.supported_languages {
         document.add_text(fields.language, normalize_filter(&language.code));
     }
@@ -532,10 +746,42 @@ fn map_document(fields: SearchFields, source: &CatalogSearchDocument) -> Tantivy
     for miscellany in &source.miscellanies {
         document.add_text(fields.miscellany, normalize_filter(&miscellany.code));
     }
+    for name in &source.voice_actors {
+        document.add_text(fields.voice_actor, name);
+        document.add_text(fields.voice_actor_filter, normalize_filter(name));
+    }
+    for key in &source.voice_actor_keys {
+        document.add_text(fields.voice_actor_latin, key);
+    }
     document
 }
 
 fn build_query(index: &Index, fields: SearchFields, query: &SearchQuery) -> Box<dyn Query> {
+    let chosen = if query.text.is_empty() {
+        Box::new(AllQuery) as Box<dyn Query>
+    } else {
+        relevance_query(index, fields, query)
+    };
+    let mut clauses = vec![(Occur::Must, chosen)];
+    add_filters(&mut clauses, fields, &query.facets);
+    let drm = match query.drm {
+        SearchDrm::Any => None,
+        SearchDrm::DrmFree => Some(DRM_FREE),
+        SearchDrm::HasDrm => Some(DRM_PRESENT),
+    };
+    if let Some(drm) = drm {
+        clauses.push((
+            Occur::Must,
+            Box::new(TermQuery::new(
+                Term::from_field_text(fields.drm, drm),
+                IndexRecordOption::Basic,
+            )),
+        ));
+    }
+    Box::new(BooleanQuery::new(clauses))
+}
+
+fn relevance_query(index: &Index, fields: SearchFields, query: &SearchQuery) -> Box<dyn Query> {
     let text_fields = vec![
         fields.work_code,
         fields.source_code,
@@ -576,6 +822,7 @@ fn build_query(index: &Index, fields: SearchFields, query: &SearchQuery) -> Box<
         let (phrase_query, _) = exact_parser.parse_query_lenient(&phrase);
         relevance.push((Occur::Should, Box::new(BoostQuery::new(phrase_query, 2.0))));
     }
+    relevance.push((Occur::Should, voice_actor_query(index, fields, query)));
     if let Some(code) = work_code_prefix(&query.text) {
         let pattern = format!("{code}.*");
         for field in [fields.work_code, fields.source_code] {
@@ -587,12 +834,25 @@ fn build_query(index: &Index, fields: SearchFields, query: &SearchQuery) -> Box<
             }
         }
     }
-    let mut clauses = vec![(
-        Occur::Must,
-        Box::new(BooleanQuery::new(relevance)) as Box<dyn Query>,
-    )];
-    add_filters(&mut clauses, fields, &query.facets);
-    Box::new(BooleanQuery::new(clauses))
+    Box::new(BooleanQuery::new(relevance))
+}
+
+fn voice_actor_query(index: &Index, fields: SearchFields, query: &SearchQuery) -> Box<dyn Query> {
+    let (name, _) =
+        QueryParser::for_index(index, vec![fields.voice_actor]).parse_query_lenient(&query.text);
+    let mut matches =
+        vec![Box::new(ConstScoreQuery::new(name, VOICE_ACTOR_MATCH_SCORE)) as Box<dyn Query>];
+    matches.extend(query.voice_actor_keys.iter().map(|key| {
+        let key = TermQuery::new(
+            Term::from_field_text(fields.voice_actor_latin, key),
+            IndexRecordOption::Basic,
+        );
+        Box::new(ConstScoreQuery::new(Box::new(key), VOICE_ACTOR_MATCH_SCORE)) as Box<dyn Query>
+    }));
+    Box::new(DisjunctionMaxQuery::with_tie_breaker(
+        matches,
+        VOICE_ACTOR_FURTHER_KEY,
+    ))
 }
 
 fn configure_boosts(parser: &mut QueryParser, fields: SearchFields) {
@@ -617,10 +877,13 @@ fn add_filters(
         (fields.age, &filters.ages, false),
         (fields.language, &filters.languages, false),
         (fields.category, &filters.categories, false),
+        (fields.site, &filters.sites, false),
+        (fields.drm_name, &filters.drms, false),
         (fields.tag_filter, &filters.genres, true),
         (fields.file_type, &filters.file_types, false),
         (fields.miscellany, &filters.miscellanies, true),
         (fields.circle_filter, &filters.circles, false),
+        (fields.voice_actor_filter, &filters.voice_actors, false),
     ] {
         add_filter_group(clauses, field, selection, every);
     }
@@ -702,7 +965,14 @@ fn generation_name(snapshot_id: &str) -> String {
     format!("generation-{timestamp}-{snapshot}")
 }
 
-fn load_latest_generation(root: &Path, errors: &mut Vec<String>) -> Option<ActiveIndex> {
+/// The newest generation this launcher can read. A generation built for
+/// another search schema is no error: it is reported in `outdated`, so the
+/// index shows as stale and is rebuilt by itself.
+fn load_latest_generation(
+    root: &Path,
+    errors: &mut Vec<String>,
+    outdated: &mut Option<GenerationMetadata>,
+) -> Option<ActiveIndex> {
     let mut paths = match fs::read_dir(root) {
         Ok(entries) => entries
             .filter_map(Result::ok)
@@ -724,22 +994,33 @@ fn load_latest_generation(root: &Path, errors: &mut Vec<String>) -> Option<Activ
     for path in paths {
         match load_generation(&path) {
             Ok(active) => return Some(active),
-            Err(error) => errors.push(format!("{}: {error}", path.display())),
+            Err(LoadFailure::OtherSchema(metadata)) => {
+                outdated.get_or_insert(metadata);
+            }
+            Err(LoadFailure::Broken(error)) => errors.push(format!("{}: {error}", path.display())),
         }
     }
     None
 }
 
-fn load_generation(path: &Path) -> Result<ActiveIndex, SearchError> {
+enum LoadFailure {
+    OtherSchema(GenerationMetadata),
+    Broken(SearchError),
+}
+
+impl From<SearchError> for LoadFailure {
+    fn from(error: SearchError) -> Self {
+        Self::Broken(error)
+    }
+}
+
+fn load_generation(path: &Path) -> Result<ActiveIndex, LoadFailure> {
     let metadata = serde_json::from_slice::<GenerationMetadata>(
         &fs::read(path.join("metadata.json")).map_err(SearchError::index)?,
     )
     .map_err(SearchError::index)?;
     if metadata.schema_version != SEARCH_SCHEMA_VERSION {
-        return Err(SearchError::index(format!(
-            "unsupported search schema version {}",
-            metadata.schema_version
-        )));
+        return Err(LoadFailure::OtherSchema(metadata));
     }
     let index = Index::open_in_dir(path).map_err(SearchError::index)?;
     register_japanese_tokenizer(&index)?;
@@ -749,12 +1030,17 @@ fn load_generation(path: &Path) -> Result<ActiveIndex, SearchError> {
         .reload_policy(ReloadPolicy::OnCommitWithDelay)
         .try_into()
         .map_err(SearchError::index)?;
+    let suggestions = serde_json::from_slice::<Vec<SearchSuggestionRecord>>(
+        &fs::read(path.join(SUGGESTIONS_FILE)).map_err(SearchError::index)?,
+    )
+    .map_err(SearchError::index)?;
     Ok(ActiveIndex {
         path: path.to_owned(),
         index,
         reader,
         fields,
         metadata,
+        suggestions: Arc::new(SearchSuggestions::new(suggestions)),
     })
 }
 
@@ -849,8 +1135,8 @@ mod tests {
     use dla_application::{
         catalog::{CatalogFacetFilters, CatalogFacetSelection, CatalogReader},
         search::{
-            CatalogSearchService, SearchIndexState, SearchRequest, SearchShortcutKind,
-            SearchShortcutRequest,
+            CatalogSearchService, NameDictionary, SearchIndexState, SearchRequest,
+            SearchSuggestion, SearchSuggestionKind, SearchSuggestionRequest,
         },
     };
     use dla_sqlite::SqliteCatalogStore;
@@ -883,7 +1169,7 @@ mod tests {
         );
         let index_path = directory.path().join("search");
         let index = Arc::new(TantivyCatalogSearch::open(&index_path).expect("search index"));
-        let service = CatalogSearchService::new(store.clone(), store.clone(), store.clone(), index);
+        let service = CatalogSearchService::new(store.clone(), store.clone(), index);
 
         assert_eq!(service.status().state, SearchIndexState::Missing);
         let status = service.rebuild().expect("index rebuild");
@@ -906,24 +1192,14 @@ mod tests {
             .expect("catalog read")
             .expect("work");
 
-        let tag_shortcuts = service
-            .shortcuts(SearchShortcutRequest {
-                text: "タグ12".to_owned(),
-                limit: 6,
-            })
-            .expect("tag shortcuts");
-        assert!(tag_shortcuts.iter().any(|shortcut| {
-            shortcut.kind == SearchShortcutKind::Genre && shortcut.key == "タグ12"
+        let tags = suggest(&service, "タグ12");
+        assert!(tags.iter().any(|suggestion| {
+            suggestion.kind == SearchSuggestionKind::Tag && suggestion.key == "タグ12"
         }));
-        let circle_shortcuts = service
-            .shortcuts(SearchShortcutRequest {
-                text: "Fixture".to_owned(),
-                limit: 6,
-            })
-            .expect("circle shortcuts");
-        assert!(circle_shortcuts.iter().any(|shortcut| {
-            shortcut.kind == SearchShortcutKind::Circle && shortcut.key == "Fixture Circle"
-        }));
+        let circles = suggest(&service, "Fixture");
+        assert_eq!(circles[0].kind, SearchSuggestionKind::Circle);
+        assert_eq!(circles[0].key, "Fixture Circle");
+        assert!(circles[0].count > 0);
 
         let category = detail.work.categories[0].code.clone();
         let filtered = search(
@@ -1031,9 +1307,9 @@ mod tests {
         assert_eq!(filtered_circle.items[0].work.code, "DLA-SYNTH-0011");
 
         let reopened = Arc::new(TantivyCatalogSearch::open(&index_path).expect("reopened index"));
-        let reopened_service =
-            CatalogSearchService::new(store.clone(), store.clone(), store, reopened);
+        let reopened_service = CatalogSearchService::new(store.clone(), store, reopened);
         assert_eq!(reopened_service.status().state, SearchIndexState::Ready);
+        assert_eq!(suggest(&reopened_service, "Fixture"), circles);
         assert_eq!(
             search(
                 &reopened_service,
@@ -1057,7 +1333,7 @@ mod tests {
         );
         let index_path = directory.path().join("search");
         let index = Arc::new(TantivyCatalogSearch::open(&index_path).expect("search index"));
-        let service = CatalogSearchService::new(store.clone(), store.clone(), store, index);
+        let service = CatalogSearchService::new(store.clone(), store, index);
         let ready = service.rebuild().expect("initial search index");
         let cancellation = SearchRebuildCancellationToken::default();
         let progress = CancelAfterFirstBatch {
@@ -1111,6 +1387,362 @@ mod tests {
         assert!(report.reclaimed_bytes > 0);
     }
 
+    /// The shared fixture with invented credits and titles on its synthetic
+    /// works.
+    struct Credited {
+        store: Arc<SqliteCatalogStore>,
+    }
+
+    impl CatalogIndexSource for Credited {
+        fn snapshot(&self) -> Result<CatalogSnapshot, SearchError> {
+            CatalogIndexSource::snapshot(self.store.as_ref())
+        }
+
+        fn read_search_batch(
+            &self,
+            after_work_code: Option<&str>,
+            limit: usize,
+        ) -> Result<Vec<CatalogSearchDocument>, SearchError> {
+            let mut documents = self.store.read_search_batch(after_work_code, limit)?;
+            for document in &mut documents {
+                let credits: &[&str] = match document.work_code.as_str() {
+                    "DLA-SYNTH-0001" => {
+                        document.title = "モモの花".to_owned();
+                        document.title_english = "The Momo Flower".to_owned();
+                        &[]
+                    }
+                    "DLA-SYNTH-0002" => &["モモ"],
+                    "DLA-SYNTH-0003" => {
+                        document.title_english = "Mono Days".to_owned();
+                        &[]
+                    }
+                    "DLA-SYNTH-0004" => &["こやまはな"],
+                    "DLA-SYNTH-0005" => &["智代", "モモ"],
+                    "DLA-SYNTH-0006" => &["高橋 ひなた"],
+                    "DLA-SYNTH-0007" => &["高橋 智代"],
+                    _ => &[],
+                };
+                document.voice_actors = credits.iter().map(|&name| name.to_owned()).collect();
+                document.site = match document.work_code.as_str() {
+                    "DLA-SYNTH-0001" => "AI",
+                    "DLA-SYNTH-0002" | "DLA-SYNTH-0004" => "AIx",
+                    "DLA-SYNTH-0005" => "Maniax",
+                    _ => "",
+                }
+                .to_owned();
+                let drms: &[&str] = match document.work_code.as_str() {
+                    "DLA-SYNTH-0001" => &["PlayDRM"],
+                    "DLA-SYNTH-0002" => &["PlayDRM", "Serial"],
+                    "DLA-SYNTH-0003" => &["Serial"],
+                    _ => &[],
+                };
+                document.drms = drms.iter().map(|&name| name.to_owned()).collect();
+            }
+            Ok(documents)
+        }
+    }
+
+    struct Names;
+
+    impl NameDictionary for Names {
+        fn spellings(&self, name: &str) -> Vec<String> {
+            let spellings: &[&str] = match name {
+                "智代" => &["Tomoyo", "Chiyo"],
+                "高橋" => &["Takahashi"],
+                _ => &[],
+            };
+            spellings
+                .iter()
+                .map(|&spelling| spelling.to_owned())
+                .collect()
+        }
+
+        fn reading(&self, _text: &str) -> Option<String> {
+            None
+        }
+    }
+
+    fn credited_service(index_path: &Path) -> (tempfile::TempDir, CatalogSearchService) {
+        let directory = tempdir().expect("temporary directory");
+        let fixture = dla_catalog::load_test_fixture().expect("catalog fixture");
+        let store = Arc::new(
+            SqliteCatalogStore::open(&directory.path().join("catalog.sqlite"), &fixture)
+                .expect("catalog store"),
+        );
+        let index = Arc::new(TantivyCatalogSearch::open(index_path).expect("search index"));
+        let service = CatalogSearchService::new(
+            Arc::new(Credited {
+                store: store.clone(),
+            }),
+            store,
+            index,
+        )
+        .with_name_dictionary(Arc::new(Names));
+        (directory, service)
+    }
+
+    fn codes(
+        service: &CatalogSearchService,
+        text: &str,
+        facets: CatalogFacetFilters,
+    ) -> Vec<String> {
+        search(service, text, facets)
+            .items
+            .into_iter()
+            .map(|item| item.work.code)
+            .collect()
+    }
+
+    fn position(codes: &[String], code: &str) -> usize {
+        codes
+            .iter()
+            .position(|found| found == code)
+            .unwrap_or_else(|| panic!("{code} not found in {codes:?}"))
+    }
+
+    #[test]
+    fn finds_voice_actors_by_latin_keys_and_by_their_japanese_names() {
+        let index = tempdir().expect("index directory");
+        let (_catalog, service) = credited_service(index.path());
+        service.rebuild().expect("index rebuild");
+
+        let found = |text: &str| codes(&service, text, CatalogFacetFilters::default());
+        for text in ["momo", "Momo", "ＭＯＭＯ", "もも", "モモ"] {
+            let found = found(text);
+            for code in ["DLA-SYNTH-0002", "DLA-SYNTH-0005"] {
+                assert!(
+                    found.contains(&code.to_owned()),
+                    "{text}: {code} in {found:?}"
+                );
+            }
+        }
+        for text in ["koyamahana", "koyama hana", "コヤマハナ", "こやまはな"] {
+            assert!(found(text).contains(&"DLA-SYNTH-0004".to_owned()), "{text}");
+        }
+        for text in ["tomoyo", "chiyo", "tiyo", "智代"] {
+            let found = found(text);
+            for code in ["DLA-SYNTH-0005", "DLA-SYNTH-0007"] {
+                assert!(
+                    found.contains(&code.to_owned()),
+                    "{text}: {code} in {found:?}"
+                );
+            }
+        }
+        for text in [
+            "takahashi hinata",
+            "hinata takahashi",
+            "takahashihinata",
+            "Takahashi Hinata",
+        ] {
+            assert_eq!(found(text)[0], "DLA-SYNTH-0006", "{text}");
+        }
+        let family = found("takahashi");
+        assert!(family.contains(&"DLA-SYNTH-0006".to_owned()));
+        assert!(family.contains(&"DLA-SYNTH-0007".to_owned()));
+        let japanese = found("高橋");
+        assert!(japanese.contains(&"DLA-SYNTH-0006".to_owned()));
+        assert!(japanese.contains(&"DLA-SYNTH-0007".to_owned()));
+        assert!(found("ひなた").contains(&"DLA-SYNTH-0006".to_owned()));
+        assert!(!found("momoka").contains(&"DLA-SYNTH-0002".to_owned()));
+    }
+
+    #[test]
+    fn voice_actor_matches_rank_below_work_codes_and_titles() {
+        let index = tempdir().expect("index directory");
+        let (_catalog, service) = credited_service(index.path());
+        service.rebuild().expect("index rebuild");
+
+        let latin = codes(&service, "momo", CatalogFacetFilters::default());
+        let title = position(&latin, "DLA-SYNTH-0001");
+        let near_miss = position(&latin, "DLA-SYNTH-0003");
+        for credited in ["DLA-SYNTH-0002", "DLA-SYNTH-0005"] {
+            let credited = position(&latin, credited);
+            assert!(title < credited, "{latin:?}");
+            assert!(credited < near_miss, "{latin:?}");
+        }
+
+        let japanese = codes(&service, "モモ", CatalogFacetFilters::default());
+        assert_eq!(japanese[0], "DLA-SYNTH-0001");
+
+        assert_eq!(
+            codes(&service, "DLA-SYNTH-0002", CatalogFacetFilters::default())[0],
+            "DLA-SYNTH-0002"
+        );
+        let credited_code = codes(&service, "DLA-SYNTH-0005", CatalogFacetFilters::default());
+        assert_eq!(credited_code[0], "DLA-SYNTH-0005");
+    }
+
+    #[test]
+    fn filters_by_one_voice_actor_or_any_of_several() {
+        let index = tempdir().expect("index directory");
+        let (_catalog, service) = credited_service(index.path());
+        service.rebuild().expect("index rebuild");
+        let voice_actors = |include: &[&str], exclude: &[&str]| CatalogFacetFilters {
+            voice_actors: CatalogFacetSelection {
+                include: include.iter().map(|&name| name.to_owned()).collect(),
+                exclude: exclude.iter().map(|&name| name.to_owned()).collect(),
+            },
+            ..CatalogFacetFilters::default()
+        };
+        let sorted = |mut codes: Vec<String>| {
+            codes.sort();
+            codes
+        };
+
+        assert_eq!(
+            sorted(codes(&service, "momo", voice_actors(&["モモ"], &[]))),
+            ["DLA-SYNTH-0002", "DLA-SYNTH-0005"]
+        );
+        assert_eq!(
+            sorted(codes(
+                &service,
+                "momo koyamahana",
+                voice_actors(&["モモ", "こやまはな"], &[])
+            )),
+            ["DLA-SYNTH-0002", "DLA-SYNTH-0004", "DLA-SYNTH-0005"]
+        );
+        let without = codes(&service, "momo", voice_actors(&[], &["モモ"]));
+        assert!(without.contains(&"DLA-SYNTH-0001".to_owned()));
+        assert!(!without.contains(&"DLA-SYNTH-0002".to_owned()));
+        assert!(!without.contains(&"DLA-SYNTH-0005".to_owned()));
+    }
+
+    #[test]
+    fn filters_by_site_any_of_several_and_with_the_other_groups() {
+        let index = tempdir().expect("index directory");
+        let (_catalog, service) = credited_service(index.path());
+        service.rebuild().expect("index rebuild");
+        let sites = |include: &[&str], exclude: &[&str]| CatalogFacetFilters {
+            sites: CatalogFacetSelection {
+                include: include.iter().map(|&name| name.to_owned()).collect(),
+                exclude: exclude.iter().map(|&name| name.to_owned()).collect(),
+            },
+            ..CatalogFacetFilters::default()
+        };
+        let sorted = |mut codes: Vec<String>| {
+            codes.sort();
+            codes
+        };
+        let everything = search(&service, "", sites(&[], &["Nowhere"])).total;
+
+        assert_eq!(
+            sorted(codes(&service, "", sites(&["aix"], &[]))),
+            ["DLA-SYNTH-0002", "DLA-SYNTH-0004"]
+        );
+        assert_eq!(
+            sorted(codes(&service, "", sites(&["AI", "AIx"], &[]))),
+            ["DLA-SYNTH-0001", "DLA-SYNTH-0002", "DLA-SYNTH-0004"]
+        );
+        let momo_on_aix = CatalogFacetFilters {
+            voice_actors: CatalogFacetSelection {
+                include: vec!["モモ".to_owned()],
+                exclude: Vec::new(),
+            },
+            ..sites(&["AIx"], &[])
+        };
+        assert_eq!(codes(&service, "", momo_on_aix), ["DLA-SYNTH-0002"]);
+        let momo = codes(&service, "momo", sites(&[], &["AIx"]));
+        assert!(momo.contains(&"DLA-SYNTH-0005".to_owned()));
+        assert!(!momo.contains(&"DLA-SYNTH-0002".to_owned()));
+        assert_eq!(
+            search(&service, "", sites(&[], &["AI", "AIx"])).total,
+            everything - 3,
+            "works without a site stay under an excluded site"
+        );
+    }
+
+    #[test]
+    fn suggests_the_sites_of_the_index_it_built_by_the_website_rule() {
+        let index = tempdir().expect("index directory");
+        let (_catalog, service) = credited_service(index.path());
+        service.rebuild().expect("index rebuild");
+        let sites = |text: &str| {
+            suggest(&service, text)
+                .into_iter()
+                .filter(|suggestion| suggestion.kind == SearchSuggestionKind::Site)
+                .map(|suggestion| (suggestion.key, suggestion.count))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(sites("ai"), [("AI".to_owned(), 1), ("AIx".to_owned(), 2)]);
+        assert_eq!(sites("ai adult"), [("AIx".to_owned(), 2)]);
+        assert_eq!(sites("maniax"), [("Maniax".to_owned(), 1)]);
+        assert!(sites("home").is_empty());
+    }
+
+    #[test]
+    fn an_index_of_the_previous_schema_is_stale_and_rebuilt_without_failing() {
+        let index_path = tempdir().expect("index directory");
+        let previous = index_path.path().join("generation-100-catalog-v4");
+        fs::create_dir(&previous).expect("previous generation");
+        fs::write(
+            previous.join("metadata.json"),
+            br#"{"schemaVersion":4,"catalogSnapshotId":"catalog-v4","indexedDocuments":1012,"generation":"generation-100-catalog-v4"}"#,
+        )
+        .expect("previous metadata");
+        assert!(
+            TantivyCatalogSearch::open(index_path.path())
+                .expect("index of the previous schema")
+                .built_for_another_schema()
+        );
+
+        let (_catalog, service) = credited_service(index_path.path());
+        let status = service.status();
+        assert_eq!(status.state, SearchIndexState::Stale, "{}", status.detail);
+        assert!(
+            status.detail.contains("schema version 4"),
+            "{}",
+            status.detail
+        );
+
+        let rebuilt = service.rebuild().expect("index rebuild");
+        assert_eq!(rebuilt.state, SearchIndexState::Ready);
+        assert_eq!(rebuilt.schema_version, SEARCH_SCHEMA_VERSION);
+        let reopened = TantivyCatalogSearch::open(index_path.path()).expect("reopened index");
+        assert_eq!(reopened.status().state, SearchIndexState::Ready);
+        assert!(!reopened.built_for_another_schema());
+        let missing = tempdir().expect("empty index directory");
+        assert!(
+            !TantivyCatalogSearch::open(missing.path())
+                .expect("missing index")
+                .built_for_another_schema()
+        );
+        assert!(
+            codes(&service, "momo", CatalogFacetFilters::default())
+                .contains(&"DLA-SYNTH-0002".to_owned())
+        );
+        let on_aix = CatalogFacetFilters {
+            sites: CatalogFacetSelection {
+                include: vec!["AIx".to_owned()],
+                exclude: Vec::new(),
+            },
+            ..CatalogFacetFilters::default()
+        };
+        assert_eq!(search(&service, "", on_aix).total, 2);
+        let drms = |include: &[&str], exclude: &[&str]| CatalogFacetFilters {
+            drms: CatalogFacetSelection {
+                include: include.iter().map(|&name| name.to_owned()).collect(),
+                exclude: exclude.iter().map(|&name| name.to_owned()).collect(),
+            },
+            ..CatalogFacetFilters::default()
+        };
+        let mut serial = codes(&service, "", drms(&["serial"], &[]));
+        serial.sort();
+        assert_eq!(serial, ["DLA-SYNTH-0002", "DLA-SYNTH-0003"]);
+        let mut either = codes(&service, "", drms(&["PlayDRM", "Serial"], &[]));
+        either.sort();
+        assert_eq!(
+            either,
+            ["DLA-SYNTH-0001", "DLA-SYNTH-0002", "DLA-SYNTH-0003"]
+        );
+        let everything = search(&service, "", drms(&[], &["Nowhere"])).total;
+        assert_eq!(
+            search(&service, "", drms(&[], &["Serial"])).total,
+            everything - 2,
+            "a work listing an excluded DRM drops out, whatever else it lists"
+        );
+    }
+
     fn search(
         service: &CatalogSearchService,
         text: &str,
@@ -1121,8 +1753,285 @@ mod tests {
                 text: text.to_owned(),
                 facets,
                 limit: 30,
-                offset: 0,
+                ..SearchRequest::default()
             })
             .expect("search response")
+    }
+
+    fn suggest(service: &CatalogSearchService, text: &str) -> Vec<SearchSuggestion> {
+        service
+            .suggestions(SearchSuggestionRequest {
+                text: text.to_owned(),
+                limit: 8,
+            })
+            .expect("suggestions")
+    }
+
+    #[test]
+    fn suggests_voice_actors_tags_and_circles_from_the_index_it_built() {
+        let index = tempdir().expect("index directory");
+        let (_catalog, service) = credited_service(index.path());
+        service.rebuild().expect("index rebuild");
+
+        let found = suggest(&service, "takahashi");
+        let voice_actors = found
+            .iter()
+            .map(|suggestion| (suggestion.kind, suggestion.key.as_str(), suggestion.count))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            voice_actors,
+            [
+                (SearchSuggestionKind::VoiceActor, "高橋 ひなた", 1),
+                (SearchSuggestionKind::VoiceActor, "高橋 智代", 1),
+            ]
+        );
+        let typing = suggest(&service, "takah");
+        assert_eq!(typing.len(), 2, "{typing:?}");
+        let momo = suggest(&service, "momo");
+        assert_eq!(momo[0].key, "モモ");
+        assert_eq!(momo[0].count, 2);
+        assert_eq!(suggest(&service, "モモ")[0].key, "モモ");
+        assert!(suggest(&service, "m").is_empty());
+
+        let reopened = TantivyCatalogSearch::open(index.path()).expect("reopened index");
+        let suggestions = reopened.suggestions().expect("suggestions");
+        assert_eq!(suggestions.find("takahashi", 8).len(), 2);
+    }
+
+    /// Five works whose order differs under each sort, all rated and
+    /// titled alike in English.
+    struct Handmade;
+
+    impl Handmade {
+        fn documents() -> Vec<CatalogSearchDocument> {
+            [
+                (
+                    "DLA-SYNTH-0001",
+                    "aardvark",
+                    "2025-01-01",
+                    "2025-01-01",
+                    Some(99),
+                    Some(false),
+                    true,
+                ),
+                (
+                    "RJ000001",
+                    "Delta",
+                    "2024-01-02",
+                    "2024-01-05",
+                    Some(10),
+                    Some(false),
+                    false,
+                ),
+                (
+                    "RJ000002",
+                    "alpha",
+                    "2024-03-01",
+                    "2024-01-01",
+                    Some(10),
+                    Some(true),
+                    false,
+                ),
+                ("RJ000003", "Gamma", "", "2024-02-01", None, None, false),
+                (
+                    "RJ000004",
+                    "beta",
+                    "2023-12-31",
+                    "2024-03-01",
+                    Some(50),
+                    Some(false),
+                    false,
+                ),
+            ]
+            .into_iter()
+            .map(
+                |(code, title, release_date, added_date, favorites, drm, synthetic)| {
+                    CatalogSearchDocument {
+                        work_code: code.to_owned(),
+                        source_code: String::new(),
+                        title: title.to_owned(),
+                        title_english: "Fantasy Days".to_owned(),
+                        added_date: added_date.to_owned(),
+                        release_date: release_date.to_owned(),
+                        updated_date: String::new(),
+                        age_rating: "r18".to_owned(),
+                        circles: Vec::new(),
+                        categories: Vec::new(),
+                        tags: Vec::new(),
+                        file_formats: Vec::new(),
+                        supported_languages: Vec::new(),
+                        miscellanies: Vec::new(),
+                        voice_actors: Vec::new(),
+                        voice_actor_keys: Vec::new(),
+                        synthetic,
+                        favorites,
+                        drm,
+                        site: String::new(),
+                        drms: Vec::new(),
+                    }
+                },
+            )
+            .collect()
+        }
+    }
+
+    impl CatalogIndexSource for Handmade {
+        fn snapshot(&self) -> Result<CatalogSnapshot, SearchError> {
+            Ok(CatalogSnapshot {
+                id: "handmade".to_owned(),
+                real_works: 4,
+                synthetic_works: 1,
+            })
+        }
+
+        fn read_search_batch(
+            &self,
+            after_work_code: Option<&str>,
+            limit: usize,
+        ) -> Result<Vec<CatalogSearchDocument>, SearchError> {
+            Ok(Self::documents()
+                .into_iter()
+                .filter(|document| {
+                    after_work_code.is_none_or(|after| document.work_code.as_str() > after)
+                })
+                .take(limit)
+                .collect())
+        }
+
+        fn catalog_fields(&self) -> Result<SearchCatalogFields, SearchError> {
+            Ok(SearchCatalogFields {
+                favorites: true,
+                drm: true,
+            })
+        }
+    }
+
+    fn handmade_codes(
+        index: &TantivyCatalogSearch,
+        text: &str,
+        sort: SearchSort,
+        drm: SearchDrm,
+        offset: usize,
+    ) -> (Vec<String>, usize) {
+        let page = index
+            .search(&SearchQuery {
+                text: text.to_owned(),
+                voice_actor_keys: Vec::new(),
+                facets: CatalogFacetFilters {
+                    ages: CatalogFacetSelection {
+                        include: vec!["r18".to_owned()],
+                        exclude: Vec::new(),
+                    },
+                    ..CatalogFacetFilters::default()
+                },
+                sort,
+                drm,
+                limit: 10,
+                offset,
+            })
+            .expect("search page");
+        let codes = page
+            .matches
+            .into_iter()
+            .map(|found| found.work_code.trim_start_matches("RJ00000").to_owned())
+            .collect();
+        (codes, page.total)
+    }
+
+    #[test]
+    fn filters_alone_list_works_in_each_order_with_missing_values_and_synthetic_works_last() {
+        let directory = tempdir().expect("index directory");
+        let index = TantivyCatalogSearch::open(directory.path()).expect("search index");
+        let status = index.rebuild(&Handmade).expect("index rebuild");
+        assert_eq!(
+            status.catalog_fields,
+            SearchCatalogFields {
+                favorites: true,
+                drm: true
+            }
+        );
+        let order = |sort| handmade_codes(&index, "", sort, SearchDrm::Any, 0).0;
+
+        assert_eq!(
+            order(SearchSort::ReleaseDesc),
+            ["2", "1", "4", "3", "DLA-SYNTH-0001"]
+        );
+        assert_eq!(
+            order(SearchSort::ReleaseAsc),
+            ["4", "1", "2", "3", "DLA-SYNTH-0001"]
+        );
+        assert_eq!(
+            order(SearchSort::TitleAsc),
+            ["2", "4", "1", "3", "DLA-SYNTH-0001"]
+        );
+        assert_eq!(
+            order(SearchSort::TitleDesc),
+            ["3", "1", "4", "2", "DLA-SYNTH-0001"]
+        );
+        assert_eq!(
+            order(SearchSort::Favorites),
+            ["4", "1", "2", "3", "DLA-SYNTH-0001"]
+        );
+        assert_eq!(
+            handmade_codes(&index, "", SearchSort::ReleaseDesc, SearchDrm::Any, 1),
+            (
+                vec![
+                    "1".to_owned(),
+                    "4".to_owned(),
+                    "3".to_owned(),
+                    "DLA-SYNTH-0001".to_owned()
+                ],
+                5
+            )
+        );
+        assert_eq!(
+            handmade_codes(&index, "fantasy", SearchSort::TitleAsc, SearchDrm::Any, 0).0,
+            ["2", "4", "1", "3", "DLA-SYNTH-0001"],
+            "typed text keeps the chosen order"
+        );
+
+        let reopened = TantivyCatalogSearch::open(directory.path()).expect("reopened index");
+        assert_eq!(reopened.status().catalog_fields, status.catalog_fields);
+    }
+
+    #[test]
+    fn the_drm_switch_keeps_drm_free_works_works_with_drm_or_every_work() {
+        let directory = tempdir().expect("index directory");
+        let index = TantivyCatalogSearch::open(directory.path()).expect("search index");
+        index.rebuild(&Handmade).expect("index rebuild");
+        let kept = |drm| handmade_codes(&index, "", SearchSort::ReleaseDesc, drm, 0);
+
+        assert_eq!(
+            kept(SearchDrm::DrmFree),
+            (
+                vec!["1".to_owned(), "4".to_owned(), "DLA-SYNTH-0001".to_owned()],
+                3
+            )
+        );
+        assert_eq!(kept(SearchDrm::HasDrm), (vec!["2".to_owned()], 1));
+        assert_eq!(kept(SearchDrm::Any).1, 5);
+        assert_eq!(
+            handmade_codes(
+                &index,
+                "alpha",
+                SearchSort::Relevance,
+                SearchDrm::DrmFree,
+                0
+            )
+            .1,
+            0
+        );
+    }
+
+    #[test]
+    fn a_catalog_without_optional_fields_reports_none() {
+        let index = tempdir().expect("index directory");
+        let (_catalog, service) = credited_service(index.path());
+        let status = service.rebuild().expect("index rebuild");
+        assert_eq!(status.catalog_fields, SearchCatalogFields::default());
+        assert_eq!(
+            service.status().catalog_fields,
+            SearchCatalogFields::default()
+        );
     }
 }

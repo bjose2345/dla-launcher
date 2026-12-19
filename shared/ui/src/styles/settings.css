@@ -303,6 +303,10 @@
   color: var(--color-warning);
 }
 
+.settings-folder-state.is-info {
+  color: var(--app-muted);
+}
+
 .settings-folder-state svg {
   width: 13px;
   height: 13px;
@@ -312,6 +316,55 @@
   display: inline-flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+/* ── launcher updates ─────────────────────────────────────── */
+
+.settings-update {
+  display: grid;
+  align-items: center;
+  gap: 10px 16px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 14px 16px;
+  box-shadow: inset 0 0 0 1px var(--app-border);
+  clip-path: var(--app-notch-sm);
+}
+
+.settings-update-copy {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.settings-update-copy strong {
+  font-size: 0.86rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.settings-update-copy span,
+.settings-update-problem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--app-muted);
+  font-size: 0.74rem;
+}
+
+.settings-update-copy svg,
+.settings-update-problem svg {
+  width: 13px;
+  height: 13px;
+}
+
+.settings-update .app-progress,
+.settings-update-problem {
+  grid-column: 1 / -1;
+}
+
+.settings-update-problem {
+  margin: 0;
+  color: var(--color-warning);
 }
 
 /* ── window presets ───────────────────────────────────────── */
@@ -595,6 +648,7 @@
   }
 
   .settings-folder,
+  .settings-update,
   .settings-section-head {
     grid-template-columns: minmax(0, 1fr);
   }

@@ -98,7 +98,7 @@ impl Translator for LocalModelTranslator {
     }
 }
 
-// Tested on Qwen3 4B with RJ01678657's 19 speakers: without the katakana
+// Tested on Qwen3 4B with one game's 19 speakers: without the katakana
 // and description rules it wrote ケイシー as "Kaisu", gave two girls the same
 // hair colour and put "The" before every villager.
 const NAME_INSTRUCTIONS: &str = "You write the English names of the characters of a Japanese game, \

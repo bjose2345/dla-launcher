@@ -4,7 +4,7 @@ export {
   useCatalogFacetFilters,
 } from "./CatalogFacetFiltersProvider";
 export { CatalogFilterChip } from "./CatalogFilterChip";
-export { CatalogPager, CatalogWorkCard } from "./CatalogResults";
+export { CatalogPager, CatalogWorkCard, SortSelector, catalogSortOptions } from "./CatalogResults";
 export {
   catalogRequest,
   catalogContextRequest,

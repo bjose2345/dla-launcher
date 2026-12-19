@@ -1,17 +1,19 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import {
+  installClipboardReader,
   installClipboardWriter,
   installReadOnlyDeepLinkNavigation,
   installRenderWatchdog,
   installRenderingCapabilities,
   installVideoCapabilities,
+  TextFieldMenu,
 } from "@dla-launcher/shared-ui/app";
 import { ReaderProvider, MediaPlaybackProvider } from "@dla-launcher/shared-ui/library/shell";
 import { tauriCatalogGateway } from "./gateways/tauriCatalogGateway";
 import { tauriLibraryGateway } from "./gateways/tauriLibraryGateway";
 import { invoke } from "@tauri-apps/api/core";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import "@dla-launcher/shared-ui/styles.css";
@@ -31,7 +33,8 @@ import { chromiumWebview } from "./gateways/webview";
 import { tauriSupportGateway } from "./gateways/tauriSupportGateway";
 
 const presentation = initializePresentationPreferences();
-// The webview's own context menu (reload, inspect) stays a development tool.
+// The webview's own context menu (reload, inspect) stays a development tool;
+// text fields get the launcher's own menu (TextFieldMenu).
 if (!import.meta.env.DEV) {
   document.addEventListener("contextmenu", (event) => event.preventDefault());
 }
@@ -40,6 +43,7 @@ if (recoverWebviewRendering) installRenderWatchdog(recoverWebviewRendering);
 installRenderingCapabilities({ cssBlur: chromiumWebview });
 installVideoCapabilities({ nativeVideo: (await invoke<string>("read_video_backend")) === "native" });
 installClipboardWriter(writeText);
+installClipboardReader(readText);
 await loadLocaleCatalog(presentation.locale);
 
 const queryClient = new QueryClient({
@@ -78,6 +82,7 @@ createRoot(root).render(
           <QueryClientProvider client={queryClient}>
             <MediaPlaybackProvider gateway={tauriLibraryGateway}>
               <ReaderProvider gateway={tauriLibraryGateway} catalog={tauriCatalogGateway}>
+                <TextFieldMenu />
                 <RouterProvider router={router} />
                 <RouterReady />
               </ReaderProvider>

@@ -178,7 +178,7 @@ function renderPlayer({
   const item: MediaSessionItem = {
     ordinal: 0,
     installationId: "installation-1",
-    workCode: "RJ01109096",
+    workCode: "RJ00000102",
     relativePath: "WBunny.mp4",
     mediaType: "video",
     sizeBytes: 1_031_611_835,

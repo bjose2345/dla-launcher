@@ -100,7 +100,6 @@ export function AnchoredPopover({
   maximumWidth,
   minimumWidth = 0,
   matchAnchorWidth = false,
-  zIndex = 110,
 }: {
   anchorRef: RefObject<HTMLElement | null>;
   children: ReactNode;
@@ -117,7 +116,6 @@ export function AnchoredPopover({
   maximumWidth?: number;
   minimumWidth?: number;
   matchAnchorWidth?: boolean;
-  zIndex?: number;
 }) {
   const popoverRef = useRef<HTMLDivElement>(null);
 
@@ -194,8 +192,11 @@ export function AnchoredPopover({
       if (anchorRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
       onCloseRef.current();
     };
+    // The menu on top takes Escape: the window it belongs to stays open.
     const closeWithEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCloseRef.current();
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      onCloseRef.current();
     };
     const closeWhenLeft = () => {
       // Chromium embedded under GTK (the CEF runtime) blurs the page for a
@@ -230,7 +231,7 @@ export function AnchoredPopover({
       role={role}
       aria-label={ariaLabel}
       onClick={onClick}
-      style={{ position: "fixed", zIndex, visibility: "hidden" }}
+      style={{ position: "fixed", zIndex: "var(--layer-menu)", visibility: "hidden" }}
     >
       {children}
     </div>,

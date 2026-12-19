@@ -12,7 +12,7 @@ import {
   Plus,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { errorMessage } from "../../app/errorMessage";
 import { ProgressBar } from "../../app/ProgressBar";
@@ -28,6 +28,8 @@ import { WorkCardImage } from "../catalog/WorkCardImage";
 import { findingWorkCodes } from "../scanner/scanFindings";
 import type { ScanInstallGateway } from "../scanner/types";
 import type { SearchGateway } from "../search/types";
+import { AddonBaseStatus, addonWaitReason } from "./AddonParts";
+import { addonBaseShown, addonTypeKey, useAddonNeeds, withTheirBases, type AddonBaseShown } from "./addons";
 import {
   addable,
   addFindingKey,
@@ -46,6 +48,7 @@ import {
   type LibraryAddStatus,
   type LibraryAddView,
 } from "./libraryAdd";
+import type { AddonNeed, LibraryGateway } from "./types";
 import { pluralText } from "../../i18n/pluralText";
 
 const SOURCES: ReadonlyArray<{ source: LibraryAddSource; title: MessageKey; help: MessageKey; icon: typeof FolderInput }> = [
@@ -185,6 +188,7 @@ export function LibraryAddSheet({
   view,
   gateway,
   installs,
+  addons: addonsGateway = {},
   catalogGateway,
   searchGateway,
   onHide,
@@ -193,6 +197,8 @@ export function LibraryAddSheet({
   view: LibraryAddView;
   gateway: LibraryAddGateway;
   installs?: ScanInstallGateway;
+  /** Says which works are add-ons and whether the Library holds their bases (ADR 0106). */
+  addons?: Pick<LibraryGateway, "readAddonNeeds">;
   catalogGateway: Pick<CatalogDetailGateway, "readWorks">;
   searchGateway?: Pick<SearchGateway, "search">;
   onHide: () => void;
@@ -235,12 +241,30 @@ export function LibraryAddSheet({
     return { item, key, name, work, status };
   }), [view.findings, view.sources, workByCode]);
 
+  const addons = useAddonNeeds(addonsGateway, codes);
+  const needOf = (row: AddRowModel) => {
+    const code = rowWorkCode(row, choices[row.key]);
+    return code ? addons.needs.get(code.toLocaleLowerCase()) : undefined;
+  };
+  // A base listed here but not added reads as not installed yet.
+  const listed = new Set(rows.flatMap((row) => rowWorkCode(row, choices[row.key])?.toLocaleLowerCase() ?? []));
+  const baseOf = (need: AddonNeed) => addonBaseShown(need, installFolder.data?.installs, listed);
+
   const reviewing = view.phase === "review";
-  const items = rows.flatMap((row) => {
+  // An add-on goes only with its base: already installed, or ticked here, so
+  // that both arrive in one click; the launcher adds the base first and the
+  // add-on once the base is installed.
+  const items = withTheirBases(rows.flatMap((row) => {
     if (!reviewing || !addable(row.status) || unticked.has(row.key)) return [];
     const request = addItem(row.item, row.status, choices[row.key]);
     return request ? [{ request, row }] : [];
-  });
+  }), ({ row }) => rowWorkCode(row, choices[row.key]), addons.needs);
+  const coming = new Set(items.flatMap(({ row }) => rowWorkCode(row, choices[row.key])?.toLocaleLowerCase() ?? []));
+  const waitsForBase = (need: AddonNeed | undefined) => (
+    need && !coming.has(need.base.code.toLocaleLowerCase())
+      ? addonWaitReason(t, need, baseOf(need), preferEnglish)
+      : null
+  );
   const waiting = rows.filter((row) => addable(row.status) && !unticked.has(row.key) && !addItem(row.item, row.status, choices[row.key]));
   const archivesTicked = items.some(({ row }) => row.item.placement === "unpack");
 
@@ -337,25 +361,31 @@ export function LibraryAddSheet({
             <p className="library-add-empty">{t("library.add.nothingFound")}</p>
           ) : (
             <ul className="library-add-rows">
-              {rows.map((row) => (
-                <AddRow
-                  key={row.key}
-                  row={row}
-                  job={jobFor(view, row.item)}
-                  reviewing={reviewing}
-                  ticked={addable(row.status) && !unticked.has(row.key)}
-                  choice={choices[row.key]}
-                  choosing={choosing === row.key}
-                  workByCode={workByCode}
-                  preferEnglish={preferEnglish}
-                  catalogGateway={catalogGateway}
-                  searchGateway={searchGateway}
-                  onToggle={() => toggle(row.key)}
-                  onChoosing={() => setChoosing((current) => (current === row.key ? null : row.key))}
-                  onChoose={(choice) => choose(row.key, choice)}
-                  onManage={onManage}
-                />
-              ))}
+              {rows.map((row) => {
+                const need = needOf(row);
+                return (
+                  <AddRow
+                    key={row.key}
+                    row={row}
+                    job={jobFor(view, row.item)}
+                    reviewing={reviewing}
+                    ticked={addable(row.status) && !unticked.has(row.key)}
+                    need={need}
+                    baseState={need ? baseOf(need) : undefined}
+                    waitsForBase={reviewing ? waitsForBase(need) : null}
+                    choice={choices[row.key]}
+                    choosing={choosing === row.key}
+                    workByCode={workByCode}
+                    preferEnglish={preferEnglish}
+                    catalogGateway={catalogGateway}
+                    searchGateway={searchGateway}
+                    onToggle={() => toggle(row.key)}
+                    onChoosing={() => setChoosing((current) => (current === row.key ? null : row.key))}
+                    onChoose={(choice) => choose(row.key, choice)}
+                    onManage={onManage}
+                  />
+                );
+              })}
             </ul>
           )}
           {view.sources.some((source) => source.status === "failed") && view.phase !== "scanning" ? (
@@ -404,7 +434,12 @@ export function LibraryAddSheet({
                 <button className="app-button" type="button" disabled={busy} onClick={() => void cancel()}>
                   {t("common.cancel")}
                 </button>
-                <button className="app-button is-primary" type="button" disabled={busy || items.length === 0} onClick={() => void confirm()}>
+                <button
+                  className="app-button is-primary"
+                  type="button"
+                  disabled={busy || items.length === 0 || !addons.answered}
+                  onClick={() => void confirm()}
+                >
                   {busy ? <LoaderCircle className="app-spin" aria-hidden="true" /> : null}
                   {pluralText(t, locale, items.length, "library.add.addOne", "library.add.addMany")}
                 </button>
@@ -441,6 +476,9 @@ function AddRow({
   job,
   reviewing,
   ticked,
+  need,
+  baseState,
+  waitsForBase,
   choice,
   choosing,
   workByCode,
@@ -456,6 +494,11 @@ function AddRow({
   job: LibraryAddJob | undefined;
   reviewing: boolean;
   ticked: boolean;
+  /** Set when the work is an add-on: its base and where the base stands. */
+  need: AddonNeed | undefined;
+  baseState: AddonBaseShown | undefined;
+  /** Why the add-on cannot be ticked: its base is neither installed nor ticked. */
+  waitsForBase: string | null;
   choice: LibraryAddChoice | undefined;
   choosing: boolean;
   workByCode: ReadonlyMap<string, CatalogWork>;
@@ -468,6 +511,7 @@ function AddRow({
   onManage: (installationId: string) => void;
 }) {
   const { locale, t } = usePresentation();
+  const needId = useId();
   const { item, name, status } = row;
   const { finding } = item;
   const chosenWork = choice?.kind === "work" ? workByCode.get(choice.workCode) : undefined;
@@ -486,8 +530,10 @@ function AddRow({
         <input
           type="checkbox"
           aria-label={t("library.add.tick", { name: title })}
-          checked={ticked}
-          disabled={!addableRow}
+          checked={ticked && !waitsForBase}
+          disabled={!addableRow || Boolean(waitsForBase)}
+          title={waitsForBase ?? undefined}
+          aria-describedby={waitsForBase ? needId : undefined}
           onChange={onToggle}
         />
       ) : <span aria-hidden="true" />}
@@ -501,6 +547,7 @@ function AddRow({
         <span className="library-add-meta">
           {circle ? <span>{localizedName(circle.name, circle.nameEnglish, preferEnglish)}</span> : null}
           {code ? <code>{code}</code> : null}
+          {need ? <span className="scan-finding-chip">{t(addonTypeKey(need.base.relationType))}</span> : null}
           {release ? <span>{release.version ? t("library.add.release", { date: release.date, version: release.version }) : release.date}</span> : null}
           <span>
             {pluralText(t, locale, finding.fileCount, "library.home.filesOne", "library.home.files")}
@@ -508,6 +555,7 @@ function AddRow({
           </span>
           {addableRow ? <span>{t(placementKey(item.placement))}</span> : null}
         </span>
+        {need ? <AddonBaseStatus need={need} state={baseState} id={needId} /> : null}
         {note ? <span className={`library-add-note is-${status}`}>{note}</span> : null}
         {reviewing && status === "choose" && choosing ? (
           <div className="library-add-choose">
@@ -577,6 +625,13 @@ function JobState({ job, own, onManage }: { job: LibraryAddJob; own: boolean; on
       <ProgressBar className="library-add-progress" percent={percent} size="slim" />
     </span>
   );
+}
+
+/** The catalog work a row would add: the one picked, none for the user's own work, else the one found. */
+function rowWorkCode(row: AddRowModel, choice: LibraryAddChoice | undefined): string | null {
+  if (choice?.kind === "own") return null;
+  if (choice?.kind === "work") return choice.workCode;
+  return row.status === "own" ? null : row.item.finding.workCode;
 }
 
 function rowNote(

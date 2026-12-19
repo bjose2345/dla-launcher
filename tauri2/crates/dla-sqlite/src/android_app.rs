@@ -230,7 +230,7 @@ mod tests {
     fn fixture() -> AndroidAppAssociation {
         AndroidAppAssociation {
             id: AndroidAppAssociationId("android-app-1234567890".to_owned()),
-            work_code: "RJ01326398".to_owned(),
+            work_code: "RJ00000104".to_owned(),
             package_name: "org.dlaproject.fixture".to_owned(),
             application_label: "Fixture".to_owned(),
             expected_signing_certificate_sha256: vec!["a".repeat(64)],

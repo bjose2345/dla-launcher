@@ -561,6 +561,58 @@ export interface StartProgramChoice {
   chosenByPlayer: boolean;
 }
 
+/** What a catalog relation that needs the base makes of its child (ADR 0106). */
+export type AddonRelationType = "dlc" | "patch" | "live2d_patch" | "ai_translation";
+
+/** A work named for an add-on: the base it needs (ADR 0106). */
+export interface AddonWork {
+  code: string;
+  title: string;
+  titleEnglish: string;
+  /** What the add-on is: the relation through which it needs this work. */
+  relationType: AddonRelationType;
+  thumbnailUrls: string[];
+}
+
+export interface InstalledAddon {
+  code: string;
+  title: string;
+  titleEnglish: string;
+  thumbnailUrls: string[];
+  installationId: string;
+}
+
+/**
+ * Where an add-on's base stands in the Library (ADR 0106): installed (its
+ * files in place, in any state), installing (a download of it runs), not
+ * installed (an entry whose files are not in place), or missing.
+ */
+export type AddonBaseState = "installed" | "installing" | "not_installed" | "missing";
+
+/** An add-on among the works a screen lists, with the base it needs. */
+export interface AddonNeed {
+  workCode: string;
+  base: AddonWork;
+  baseState: AddonBaseState;
+}
+
+/** What a work's page says about add-ons. */
+export interface WorkAddons {
+  /** The work this one needs, when it is an add-on. */
+  base: AddonWork | null;
+  /** Its own add-ons that the Library has installed. */
+  installedAddons: InstalledAddon[];
+  /** The codes of its related works, by any relation, that the Library has installed. */
+  installedRelated: string[];
+}
+
+/** A Library entry whose work is an add-on, with the work it needs. */
+export interface LibraryAddon {
+  installationId: string;
+  workCode: string;
+  base: AddonWork;
+}
+
 /** What the notice of a game that closed right after it started offers. */
 export type QuickExitOffer =
   | { kind: "handed_over" }
@@ -780,6 +832,16 @@ export interface LibraryGateway {
   undoRememberedStart?(installationId: string): Promise<boolean>;
   /** The programs a work unpacked from an archive can start with. */
   readStartPrograms?(installationId: string): Promise<StartProgramChoice>;
+  /** What the catalog says a work needs and offers as add-ons, with what the Library has installed of them. */
+  readWorkAddons?(workCode: string): Promise<WorkAddons>;
+  /** The Library's entries whose work is an add-on. */
+  readLibraryAddons?(): Promise<LibraryAddon[]>;
+  /** Which of these works are add-ons, with the base each needs and whether the Library holds it. */
+  readAddonNeeds?(workCodes: string[]): Promise<AddonNeed[]>;
+  /** Whether a readme is found among a work's files. */
+  hasInstallationReadme?(installationId: string): Promise<boolean>;
+  /** Opens the work's readme in the system's program for it, on desktop. */
+  openInstallationReadme?(installationId: string): Promise<void>;
   listRecentLaunches(limit: number): Promise<LaunchActivity[]>;
   /** Reports a launch each time its stored state changes. */
   subscribeLaunchActivity?(listener: (activity: LaunchActivity) => void): Promise<() => void>;

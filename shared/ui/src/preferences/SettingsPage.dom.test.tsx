@@ -11,6 +11,7 @@ import {
   parseSettingsTab,
   type SettingsTab,
 } from "./settingsRoute";
+import type { DeliveryGateway, DeliveryView } from "../features/delivery/types";
 import type { ScannerRootPreferenceGateway } from "../features/scanner/types";
 import { SettingsPage, type FileNameGateway, type WorkPreferenceGateway } from "./SettingsPage";
 import type { WindowGateway, WindowMetrics } from "./windowSizing";
@@ -288,6 +289,51 @@ describe("SettingsPage", () => {
     expect(onOpenWork).toHaveBeenCalledWith("RJ00000001");
   });
 
+  it("shows the install folder first in the Library tab, with its free space and Change", async () => {
+    const gateway = deliveryGateway();
+    renderSettings({ tab: "library", deliveryGateway: gateway });
+
+    const heading = await screen.findByRole("heading", { name: "Install folder" });
+    const section = heading.closest("section")!;
+    expect(document.querySelector(".settings-section")).toBe(section);
+    expect(within(section).getByText("/games")).toBeTruthy();
+    expect(await within(section).findByText("49 GiB free")).toBeTruthy();
+
+    fireEvent.click(within(section).getByRole("button", { name: "Change" }));
+
+    expect(await within(section).findByText("/other games")).toBeTruthy();
+    expect(gateway.chooseInstallFolder).toHaveBeenCalledOnce();
+    await waitFor(() => expect(gateway.installFolderFreeSpace).toHaveBeenCalledTimes(2));
+  });
+
+  it("offers Choose folder and says nothing about space before a folder is chosen", async () => {
+    const gateway = deliveryGateway({ installFolder: null });
+    renderSettings({ tab: "library", deliveryGateway: gateway });
+
+    const section = (await screen.findByRole("heading", { name: "Install folder" })).closest("section")!;
+    expect(within(section).getByText("Not chosen yet")).toBeTruthy();
+    expect(within(section).getByRole("button", { name: "Choose folder" })).toBeTruthy();
+    expect(section.textContent).not.toContain("free");
+    expect(gateway.installFolderFreeSpace).not.toHaveBeenCalled();
+  });
+
+  it("says nothing about space where the system cannot tell", async () => {
+    const gateway = deliveryGateway({}, null);
+    renderSettings({ tab: "library", deliveryGateway: gateway });
+
+    const section = (await screen.findByRole("heading", { name: "Install folder" })).closest("section")!;
+    await waitFor(() => expect(gateway.installFolderFreeSpace).toHaveBeenCalled());
+    expect(section.textContent).not.toContain("free");
+  });
+
+  it("has no install folder row where the build cannot download", async () => {
+    renderSettings({ tab: "library", deliveryGateway: deliveryGateway({ available: false }) });
+
+    expect(await screen.findByRole("heading", { name: "Library display" })).toBeTruthy();
+    await waitFor(() => expect(document.querySelectorAll(".settings-section")).toHaveLength(1));
+    expect(screen.queryByRole("heading", { name: "Install folder" })).toBeNull();
+  });
+
   it("fixes wrongly unpacked Japanese file names in every work", async () => {
     const fileNameGateway = {
       fixAllFileNames: vi.fn().mockResolvedValue({ works: 2, files: 1300, skipped: 1 }),
@@ -312,6 +358,7 @@ function renderSettings(props: {
   closeQuestion?: boolean;
   scannerRootGateway?: ScannerRootPreferenceGateway;
   lookForNewWorks?: boolean;
+  deliveryGateway?: DeliveryGateway;
   onOpenWork?: (code: string) => void | Promise<void>;
 } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
@@ -329,12 +376,37 @@ function renderSettings(props: {
             closeQuestion={props.closeQuestion}
             scannerRootGateway={props.scannerRootGateway}
             lookForNewWorks={props.lookForNewWorks}
+            deliveryGateway={props.deliveryGateway}
             onOpenWork={props.onOpenWork}
           />
         </KeyBindingsProvider>
       </PresentationProvider>
     </QueryClientProvider>,
   );
+}
+
+function deliveryGateway(change: Partial<DeliveryView> = {}, free: number | null = 52_613_349_376) {
+  let view: DeliveryView = {
+    revision: 0,
+    available: true,
+    account: null,
+    installFolder: "/games",
+    jobs: [],
+    progress: null,
+    ...change,
+  };
+  return {
+    read: vi.fn(() => Promise.resolve(view)),
+    subscribe: () => () => undefined,
+    chooseInstallFolder: vi.fn(() => {
+      view = { ...view, revision: view.revision + 1, installFolder: "/other games" };
+      return Promise.resolve(view);
+    }),
+    installFolderFreeSpace: vi.fn(() => Promise.resolve(free)),
+  } as unknown as DeliveryGateway & {
+    chooseInstallFolder: ReturnType<typeof vi.fn>;
+    installFolderFreeSpace: ReturnType<typeof vi.fn>;
+  };
 }
 
 function coverCacheGateway(): CoverCacheGateway {

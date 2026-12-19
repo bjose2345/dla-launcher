@@ -309,7 +309,7 @@ mod windows {
 
         #[test]
         fn plain_names_are_readable_in_every_code_page() {
-            assert!(readable("RJ174492 (2.12)"));
+            assert!(readable("RJ000114 (2.12)"));
             assert!(readable(""));
         }
     }
@@ -327,11 +327,11 @@ mod tests {
     fn the_deepest_unreadable_folder_gets_the_letter() {
         assert_eq!(
             split(
-                r"C:\Users\名前\DLA Works\RJ174492 (2.12)\サキュバス\sys\Game.exe",
+                r"C:\Users\名前\DLA Works\RJ000114 (2.12)\サキュバス\sys\Game.exe",
                 ascii
             ),
             Some(Split {
-                folder: r"C:\Users\名前\DLA Works\RJ174492 (2.12)\サキュバス".to_owned(),
+                folder: r"C:\Users\名前\DLA Works\RJ000114 (2.12)\サキュバス".to_owned(),
                 rest: r"sys\Game.exe".to_owned(),
             })
         );

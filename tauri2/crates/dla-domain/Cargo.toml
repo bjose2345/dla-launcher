@@ -6,6 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+semver.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

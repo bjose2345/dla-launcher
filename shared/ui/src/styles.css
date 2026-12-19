@@ -7,6 +7,7 @@
 @import "./styles/callout.css";
 @import "./styles/content-carousel.css";
 @import "./styles/catalog.css";
+@import "./styles/filter-drawer.css";
 @import "./styles/library-reader.css";
 @import "./styles/media-library.css";
 @import "./styles/library-manage.css";
@@ -29,3 +30,4 @@
 @import "./styles/delivery.css";
 @import "./styles/notice.css";
 @import "./styles/action-menu.css";
+@import "./styles/addons.css";

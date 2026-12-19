@@ -38,7 +38,7 @@ describe("recent catalog searches", () => {
     storage.setItem(RECENT_SEARCHES_STORAGE_KEY, "not-json");
     expect(readRecentSearches(storage)).toEqual([]);
 
-    recordRecentSearch("RJ01326398", storage);
+    recordRecentSearch("RJ00000104", storage);
     clearRecentSearches(storage);
     expect(readRecentSearches(storage)).toEqual([]);
   });

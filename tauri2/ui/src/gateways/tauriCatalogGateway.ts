@@ -4,6 +4,7 @@ import type {
   CatalogContext,
   CatalogContextRequest,
   CatalogDetailGateway,
+  CatalogFacetCatalog,
   CatalogGateway,
   CatalogRecommendations,
   CatalogRomContents,
@@ -24,6 +25,9 @@ export const tauriCatalogGateway: CatalogGateway & CatalogDetailGateway = {
   },
   context(request: CatalogContextRequest): Promise<CatalogContext> {
     return invoke("read_catalog_context", { request });
+  },
+  facets(): Promise<CatalogFacetCatalog> {
+    return invoke("read_catalog_facets");
   },
   async read(code: string): Promise<CatalogWorkDetail> {
     return cacheCatalogWorkDetail(await invoke("read_catalog_work", { code }));

@@ -1,5 +1,6 @@
 //! Times the catalog read paths behind the browse route against an imported
-//! catalog: month context, a Grid page, Line day slices read one at a time and
+//! catalog: the first open with its pending migrations, the filter lists,
+//! month context, a Grid page, Line day slices read one at a time and
 //! concurrently, one work detail, and a 24-work hydration.
 //!
 //! ```bash
@@ -48,7 +49,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         .transpose()?
         .unwrap_or(DEFAULT_ITERATIONS)
         .clamp(1, 500);
+    let opened = Instant::now();
     let store = Arc::new(SqliteCatalogStore::open_existing(Path::new(&path))?);
+    println!(
+        "first open, with migrations   {:>8.2} ms",
+        millis(opened.elapsed())
+    );
     let snapshot = CatalogIndexSource::snapshot(&*store)?;
     println!(
         "catalog {} ({} real works), {iterations} warm iterations",
@@ -61,7 +67,16 @@ fn run() -> Result<(), Box<dyn Error>> {
     };
     let context = store.context(&context_query)?;
     let month = CatalogMonth::parse(&context.default_month).ok_or("default month")?;
-    // A fresh store per call bypasses the per-generation context cache.
+    // A fresh store per call bypasses the per-generation caches.
+    measure("filter lists, cold", iterations, || {
+        SqliteCatalogStore::open_existing(Path::new(&path))?
+            .facets()
+            .map(|_| ())
+    })?;
+    let facets = store.facets()?;
+    measure("filter lists, cached", iterations, || {
+        store.facets().map(|_| ())
+    })?;
     measure("context, no filters, cold", iterations, || {
         SqliteCatalogStore::open_existing(Path::new(&path))?
             .context(&context_query)
@@ -71,8 +86,18 @@ fn run() -> Result<(), Box<dyn Error>> {
         store.context(&context_query).map(|_| ())
     })?;
 
+    let updated_query = CatalogContextQuery {
+        facets: no_filters(),
+        timeline: CatalogTimeline::Updated,
+    };
+    measure("context, Updated, cold", iterations, || {
+        SqliteCatalogStore::open_existing(Path::new(&path))?
+            .context(&updated_query)
+            .map(|_| ())
+    })?;
+
     let mut one_tag = no_filters();
-    if let Some(tag) = context.facets.genres.first() {
+    if let Some(tag) = facets.genres.first() {
         one_tag.genres.include.push(tag.key.clone());
     }
     let tag_query = CatalogContextQuery {
@@ -88,6 +113,27 @@ fn run() -> Result<(), Box<dyn Error>> {
         store.context(&tag_query).map(|_| ())
     })?;
 
+    let mut ai_sites = no_filters();
+    ai_sites.sites.include.extend(
+        facets
+            .sites
+            .iter()
+            .filter(|site| site.key.to_ascii_lowercase().starts_with("ai"))
+            .map(|site| site.key.clone()),
+    );
+    let site_query = CatalogContextQuery {
+        facets: ai_sites.clone(),
+        timeline: CatalogTimeline::Activity,
+    };
+    measure("context, AI sites, cold", iterations, || {
+        SqliteCatalogStore::open_existing(Path::new(&path))?
+            .context(&site_query)
+            .map(|_| ())
+    })?;
+    measure("context, AI sites, cached", iterations, || {
+        store.context(&site_query).map(|_| ())
+    })?;
+
     let page_query = CatalogQuery {
         search: String::new(),
         facets: no_filters(),
@@ -101,6 +147,33 @@ fn run() -> Result<(), Box<dyn Error>> {
     let page = store.browse(&page_query)?;
     measure("grid page 1", iterations, || {
         store.browse(&page_query).map(|_| ())
+    })?;
+    let site_page_query = CatalogQuery {
+        facets: ai_sites,
+        ..page_query.clone()
+    };
+    measure("grid page 1, AI sites", iterations, || {
+        store.browse(&site_page_query).map(|_| ())
+    })?;
+    let mut drm = no_filters();
+    drm.drms
+        .include
+        .extend(facets.drms.first().map(|drm| drm.key.clone()));
+    let drm_page_query = CatalogQuery {
+        facets: drm.clone(),
+        ..page_query.clone()
+    };
+    measure("grid page 1, one DRM", iterations, || {
+        store.browse(&drm_page_query).map(|_| ())
+    })?;
+    let drm_query = CatalogContextQuery {
+        facets: drm,
+        timeline: CatalogTimeline::Activity,
+    };
+    measure("context, one DRM, cold", iterations, || {
+        SqliteCatalogStore::open_existing(Path::new(&path))?
+            .context(&drm_query)
+            .map(|_| ())
     })?;
 
     let days = page
@@ -170,10 +243,13 @@ fn no_filters() -> CatalogFacetFilters {
         ages: CatalogFacetSelection::default(),
         languages: CatalogFacetSelection::default(),
         categories: CatalogFacetSelection::default(),
+        sites: CatalogFacetSelection::default(),
         genres: CatalogFacetSelection::default(),
         file_types: CatalogFacetSelection::default(),
         miscellanies: CatalogFacetSelection::default(),
+        drms: CatalogFacetSelection::default(),
         circles: CatalogFacetSelection::default(),
+        voice_actors: CatalogFacetSelection::default(),
     }
 }
 

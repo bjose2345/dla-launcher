@@ -2,15 +2,15 @@
 # Downloads the pinned official 7-Zip release that the desktop app bundles for
 # RAR and 7z preparation, verifies each download against its pinned SHA-256,
 # and lays out the sidecar, Windows' 7z.dll and each platform's license text.
-# The pins were taken from identical copies on 7-zip.org and its GitHub
-# releases. Linux gets the static 7zzs; Windows gets 7z.exe and 7z.dll from the
-# installer, unpacked with that 7zzs. Keep tauri2/ui/src/includedSoftware.ts
-# in step with the version.
+# The pins are the SHA-256 digests GitHub lists for the release that the
+# 7-zip.org download page links to. Linux gets the static 7zzs; Windows gets
+# 7z.exe and 7z.dll from the installer, unpacked with that 7zzs. Keep
+# tauri2/ui/src/includedSoftware.ts in step with the version.
 set -eu
-version=2604
-linux_sha256=fc0327ba27e89bd086cf426dff17d77de582953cdbbc10a6576540a06853ffcd
-windows_sha256=d54bf805f9f3704d1e8db2fa3498ae7ef2df0312b40b558e7c71c734430a665d
-base="https://github.com/ip7z/7zip/releases/download/26.04"
+version=2606
+linux_sha256=2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e
+windows_sha256=9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec
+base="https://github.com/ip7z/7zip/releases/download/26.06"
 dir="$(cd "$(dirname "$0")/.." && pwd)/src-tauri/binaries"
 linux_bin="$dir/dla-7zip-x86_64-unknown-linux-gnu"
 windows_bin="$dir/dla-7zip-x86_64-pc-windows-msvc.exe"
@@ -39,4 +39,4 @@ install -m 0644 "$work/linux/License.txt" "$dir/7zip/linux/License.txt"
 install -m 0755 "$work/windows/7z.exe" "$windows_bin"
 install -m 0644 "$work/windows/7z.dll" "$dir/7zip/windows/7z.dll"
 install -m 0644 "$work/windows/License.txt" "$dir/7zip/windows/License.txt"
-echo "installed 7-Zip 26.04 for Linux and Windows in $dir"
+echo "installed 7-Zip 26.06 for Linux and Windows in $dir"

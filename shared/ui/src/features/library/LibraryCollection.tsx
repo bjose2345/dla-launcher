@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ListChecks, Play } from "lucide-react";
+import { FolderOpen, ListChecks, Play } from "lucide-react";
 import { memo, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 
 import type { CatalogWork } from "../catalog";
@@ -44,6 +44,8 @@ export interface LibraryCollectionEntry {
   health: InstallationHealthReport | null;
   /** The catalog has a newer release than the one unpacked. */
   updateAvailable?: boolean;
+  /** An installed add-on with no program the player chose: its action opens its folder (ADR 0106). */
+  opensFolder?: boolean;
 }
 
 export function LibraryCollection({
@@ -210,7 +212,9 @@ const LibraryCollectionCard = memo(function LibraryCollectionCard({
     ? t(mediaActionMessageKey(action))
     : action === "launch_executable"
       ? t("detail.play")
-      : t("library.setUp");
+      : entry.opensFolder
+        ? t("addon.openFolder")
+        : t("library.setUp");
 
   return (
     <article className="library-collection-card" data-library-kind={kind}>
@@ -247,7 +251,9 @@ const LibraryCollectionCard = memo(function LibraryCollectionCard({
       </div>
       <footer>
         <button className="library-collection-action" type="button" disabled={busy || running} onClick={onActivate}>
-          {action ? <Play fill="currentColor" aria-hidden="true" /> : <ListChecks aria-hidden="true" />}
+          {action
+            ? <Play fill="currentColor" aria-hidden="true" />
+            : entry.opensFolder ? <FolderOpen aria-hidden="true" /> : <ListChecks aria-hidden="true" />}
           {busy
             ? t("detail.launching")
             : running

@@ -156,7 +156,14 @@ export interface AddScanFinding {
 }
 
 export type ScanAddOutcome = "added" | "installing" | "already_in_library" | "refused";
-export type ScanFindingRefusal = "not_found" | "choose_work" | "mixed" | "incomplete" | "failed";
+export type ScanFindingRefusal =
+  | "not_found"
+  | "choose_work"
+  | "mixed"
+  | "incomplete"
+  | "failed"
+  /** An add-on whose base the Library holds no entry of. */
+  | "needs_base";
 
 export interface ScanAddResult {
   key: string;
@@ -186,6 +193,8 @@ export interface ScanInstall {
   detail: string | null;
   /** Set on a failed install whose folder is already in the install folder. */
   conflict: ScanInstallConflict | null;
+  /** Why the install was refused when its turn came, such as an add-on whose base is not installed. */
+  refusal?: ScanFindingRefusal | null;
 }
 
 export interface ScanInstallConflict {
@@ -227,7 +236,42 @@ export interface ScanInstallGateway {
   updateFromFinding?(sessionId: string, key: string, keepOld: boolean): Promise<ScanInstallView>;
   /** The newer release of an installed work that the last scan found as an archive, if its files are still there. */
   findUpdateOnThisPc?(installationId: string): Promise<UpdateOnThisPc | null>;
+  /** What of a work can be installed from this PC without a download (ADR 0107). */
+  findWorkOnThisPc?(workCode: string): Promise<WorkOnThisPc>;
+  /** Adds findings of a scan and queues the install of their archives, as the Scanner does. */
+  addFindings?(sessionId: string, findings: AddScanFinding[]): Promise<ScanAddResponse>;
 }
+
+/** A Library entry of a work whose archive waits to be unpacked. */
+export interface PendingInstall {
+  installationId: string;
+  /** Every file of its archive is still where it was added from. */
+  present: boolean;
+}
+
+/** A copy of a work the last scan found, whose files are still in place. */
+export interface FoundCopy {
+  sessionId: string;
+  key: string;
+  kind: ScanFindingKind;
+  /** The finding's path below the scanned folder. */
+  name: string;
+  fileCount: number;
+  sizeBytes: number;
+  volumeCount: number;
+  /** The release its archive holds, when the catalog knows the archive. */
+  release?: GameVersion | null;
+}
+
+/** What of a work can be installed from this PC without a download (ADR 0107). */
+export interface WorkOnThisPc {
+  pending: PendingInstall | null;
+  copy: FoundCopy | null;
+  /** The Archive's newest release, when the copy holds an older one. */
+  archiveNewer: GameVersion | null;
+}
+
+export const workOnThisPcKey = (workCode: string) => ["scanner", "findings", "on-this-pc", workCode] as const;
 
 /** An archive on this computer that holds a newer release of an installed work. */
 export interface UpdateOnThisPc {

@@ -165,7 +165,7 @@ mod tests {
     #[test]
     fn extracts_normalized_codes_without_duplicates() {
         let evidence = detect_product_codes(
-            "作品 rj01326398 + RJ_01326398 + bj-12345 + VJ987654.zip",
+            "作品 rj00000104 + RJ_00000104 + bj-12345 + VJ987654.zip",
             ProductCodeSource::FileName,
         );
 
@@ -174,7 +174,7 @@ mod tests {
                 .iter()
                 .map(|item| item.normalized_value.as_str())
                 .collect::<Vec<_>>(),
-            vec!["BJ12345", "RJ01326398", "VJ987654"]
+            vec!["BJ12345", "RJ00000104", "VJ987654"]
         );
         assert!(
             evidence
@@ -186,7 +186,7 @@ mod tests {
     #[test]
     fn ignores_embedded_and_malformed_codes() {
         assert!(
-            detect_product_codes("prefixRJ01326398suffix", ProductCodeSource::FileName).is_empty()
+            detect_product_codes("prefixRJ00000104suffix", ProductCodeSource::FileName).is_empty()
         );
         assert!(detect_product_codes("RJ1234", ProductCodeSource::FileName).is_empty());
         assert!(detect_product_codes("RJ12345678901", ProductCodeSource::FileName).is_empty());
@@ -196,19 +196,19 @@ mod tests {
     fn resolves_one_identity_and_merges_its_reasons() {
         let decision = resolve_scan_identities(&[
             identity(
-                "rj01326398",
+                "rj00000104",
                 ScanMatchConfidence::Strong,
                 "code_in_filename",
             ),
             identity(
-                "RJ01326398",
+                "RJ00000104",
                 ScanMatchConfidence::Exact,
                 "archive_sha256_match",
             ),
         ]);
 
         assert_eq!(decision.outcome, ScanMatchOutcome::Matched);
-        assert_eq!(decision.selected_work_code.as_deref(), Some("RJ01326398"));
+        assert_eq!(decision.selected_work_code.as_deref(), Some("RJ00000104"));
         assert_eq!(decision.confidence, Some(ScanMatchConfidence::Exact));
         assert_eq!(decision.candidates[0].reason_codes.len(), 2);
     }
@@ -217,12 +217,12 @@ mod tests {
     fn preserves_conflicting_identities_as_ambiguous() {
         let decision = resolve_scan_identities(&[
             identity(
-                "RJ01326398",
+                "RJ00000104",
                 ScanMatchConfidence::Strong,
                 "code_in_directory_name",
             ),
             identity(
-                "RJ01653537",
+                "RJ00000108",
                 ScanMatchConfidence::Exact,
                 "archive_sha256_match",
             ),
@@ -230,7 +230,7 @@ mod tests {
 
         assert_eq!(decision.outcome, ScanMatchOutcome::Ambiguous);
         assert_eq!(decision.selected_work_code, None);
-        assert_eq!(decision.candidates[0].work_code, "RJ01653537");
+        assert_eq!(decision.candidates[0].work_code, "RJ00000108");
     }
 
     #[test]

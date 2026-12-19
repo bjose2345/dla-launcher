@@ -1,6 +1,6 @@
 .app-notices {
   position: fixed;
-  z-index: 90;
+  z-index: var(--layer-notice);
   right: 18px;
   bottom: 18px;
   display: grid;
@@ -38,6 +38,10 @@
 
 .app-notice.is-problem .app-notice-icon {
   color: var(--color-error);
+}
+
+.app-notice.is-info .app-notice-icon {
+  color: var(--app-muted);
 }
 
 .app-notice-copy {

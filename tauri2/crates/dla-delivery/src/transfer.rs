@@ -1,4 +1,6 @@
 use std::{
+    collections::HashSet,
+    ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -36,8 +38,9 @@ impl FileTransfer {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_range_bytes(client: Arc<DeliveryClient>, range_bytes: u64) -> Self {
+    /// Asks for `range_bytes` at a time: whoever stops the transfer waits
+    /// at most for one range to arrive.
+    pub fn with_range_bytes(client: Arc<DeliveryClient>, range_bytes: u64) -> Self {
         Self {
             client,
             range_bytes,
@@ -208,28 +211,178 @@ impl DeliveryTransfer for FileTransfer {
         Ok(())
     }
 
-    fn discard(&self, folder: &str) -> Result<(), DeliveryError> {
-        let folder = PathBuf::from(folder);
-        // Only a work's folder directly inside the staging folder.
-        let inside_staging = folder
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == STAGING_FOLDER);
-        if !inside_staging {
-            return Err(DeliveryError::problem(
-                DeliveryProblem::InstallFolder,
-                "refusing to delete a folder outside the downloads staging folder",
-            ));
+    fn clear(
+        &self,
+        folder: &str,
+        keep: &[DeliveryArchive],
+        in_use: &[String],
+    ) -> Result<bool, DeliveryError> {
+        let folder = work_folder(folder)?;
+        let kind = match fs::symlink_metadata(&folder) {
+            Ok(meta) => meta.file_type(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(disk(error)),
+        };
+        let used = used_paths(in_use)?;
+        let forms = spared_forms(&folder)?;
+        if forms
+            .iter()
+            .any(|form| used.iter().any(|used| form.starts_with(used)))
+        {
+            return Ok(true);
         }
-        match fs::remove_dir_all(&folder) {
+        // A link in the folder's place goes as a link; what it points to is
+        // never emptied.
+        if !kind.is_dir() {
+            match fs::remove_file(&folder).or_else(|_| fs::remove_dir(&folder)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(disk(error)),
+            }
+            return Ok(false);
+        }
+        let Some(itself) = forms.into_iter().next() else {
+            return Ok(false);
+        };
+        let own = own_names(keep);
+        let left_in_use = clear_entries(&itself, Some(&own), &used)?;
+        // Leave no empty folder behind.
+        fs::remove_dir(&folder).ok();
+        if let Some(staging) = folder.parent() {
+            fs::remove_dir(staging).ok();
+        }
+        Ok(left_in_use)
+    }
+
+    fn move_into(
+        &self,
+        from: &str,
+        to: &str,
+        archives: &[DeliveryArchive],
+        in_use: &[String],
+    ) -> Result<(), DeliveryError> {
+        let (from, to) = (work_folder(from)?, work_folder(to)?);
+        let used = used_paths(in_use)?;
+        for name in own_names(archives) {
+            let source = from.join(&name);
+            if !fs::symlink_metadata(&source).is_ok_and(|meta| meta.is_file()) {
+                continue;
+            }
+            let canonical = source.canonicalize().map_err(disk)?;
+            if used.iter().any(|path| canonical.starts_with(path)) {
+                continue;
+            }
+            fs::create_dir_all(&to).map_err(disk)?;
+            fs::rename(&source, to.join(&name)).map_err(disk)?;
+        }
+        Ok(())
+    }
+
+    fn staged_folders(&self, install_folder: &str) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(Path::new(install_folder).join(STAGING_FOLDER)) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.path().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn free_space(&self, folder: &str) -> Option<u64> {
+        available_space(folder).ok()
+    }
+}
+
+/// A work's folder directly inside the staging folder; nothing else is ever
+/// emptied.
+fn work_folder(folder: &str) -> Result<PathBuf, DeliveryError> {
+    let folder = PathBuf::from(folder);
+    let inside_staging = folder
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == STAGING_FOLDER);
+    if !inside_staging {
+        return Err(DeliveryError::problem(
+            DeliveryProblem::InstallFolder,
+            "refusing to delete a folder outside the downloads staging folder",
+        ));
+    }
+    Ok(folder)
+}
+
+/// The paths the Library uses, as the disk names them; one that is gone
+/// needs no sparing.
+fn used_paths(in_use: &[String]) -> Result<Vec<PathBuf>, DeliveryError> {
+    let mut used = Vec::with_capacity(in_use.len() * 2);
+    for path in in_use {
+        used.extend(spared_forms(Path::new(path))?);
+    }
+    Ok(used)
+}
+
+/// A path as itself, with only its folder resolved, then with any link
+/// resolved too, so that a link and what it points to are both found. A
+/// path that is gone has neither.
+fn spared_forms(path: &Path) -> Result<Vec<PathBuf>, DeliveryError> {
+    let resolved = |path: &Path| match path.canonicalize() {
+        Ok(path) => Ok(Some(path)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(disk(error)),
+    };
+    let itself = match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => resolved(parent)?.map(|parent| parent.join(name)),
+        _ => None,
+    };
+    Ok(itself.into_iter().chain(resolved(path)?).collect())
+}
+
+/// The names of the archives and of their parts.
+fn own_names(archives: &[DeliveryArchive]) -> HashSet<OsString> {
+    archives
+        .iter()
+        .filter(|archive| local_name(&archive.file_name) == archive.file_name)
+        .flat_map(|archive| {
+            [
+                OsString::from(&archive.file_name),
+                OsString::from(format!("{}{PART_SUFFIX}", archive.sha256)),
+            ]
+        })
+        .collect()
+}
+
+/// Deletes the entries of `folder` but the files `own` names at its top and
+/// what `used` holds, and returns whether something used is still there.
+fn clear_entries(
+    folder: &Path,
+    own: Option<&HashSet<OsString>>,
+    used: &[PathBuf],
+) -> Result<bool, DeliveryError> {
+    let mut left_in_use = false;
+    for entry in fs::read_dir(folder).map_err(disk)? {
+        let entry = entry.map_err(disk)?;
+        let path = entry.path();
+        let kind = entry.file_type().map_err(disk)?;
+        if used.iter().any(|used| path.starts_with(used)) {
+            left_in_use = true;
+            continue;
+        }
+        if kind.is_dir() && used.iter().any(|used| used.starts_with(&path)) {
+            left_in_use |= clear_entries(&path, None, used)?;
+            continue;
+        }
+        if kind.is_file() && own.is_some_and(|own| own.contains(&entry.file_name())) {
+            continue;
+        }
+        let removed = match kind.is_dir() {
+            true => fs::remove_dir_all(&path),
+            false => fs::remove_file(&path).or_else(|_| fs::remove_dir(&path)),
+        };
+        match removed {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(disk(error)),
         }
-        if let Some(staging) = folder.parent() {
-            // Leave no empty staging folder behind.
-            fs::remove_dir(staging).ok();
-        }
-        Ok(())
     }
+    Ok(left_in_use)
 }

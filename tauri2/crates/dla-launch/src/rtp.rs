@@ -271,7 +271,7 @@ fn unpack(archive: &Path, folder: &Path) -> io::Result<PathBuf> {
         let mut entry = zip.by_index(index).map_err(io::Error::other)?;
         // The licence beside them has a Japanese name; these two kinds do
         // not, in any of the three archives.
-        let Some(name) = Path::new(entry.name())
+        let Some(name) = Path::new(&*entry.name().map_err(io::Error::other)?)
             .file_name()
             .and_then(|name| name.to_str())
             .map(str::to_owned)

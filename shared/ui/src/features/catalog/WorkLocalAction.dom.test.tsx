@@ -7,7 +7,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { KeyBindingsProvider } from "../../preferences/KeyBindingsProvider";
 import { PresentationProvider } from "../../preferences/PresentationProvider";
 import { MediaPlaybackProvider } from "../library/MediaPlaybackProvider";
+import type { DeliveryGateway, DeliveryView } from "../delivery/types";
 import type { Installation, LaunchActivity, LibraryGateway, LibraryLaunchTotals } from "../library/types";
+import type { ScanInstallGateway, WorkOnThisPc } from "../scanner/types";
 import { WorkLibraryRow, WorkLocalActionButton, WorkPlayedRows } from "./WorkDetailPage";
 
 afterEach(() => {
@@ -32,7 +34,7 @@ describe("a work's launch block outside the Library", () => {
     await waitFor(() => expect(rows()).toEqual([
       ["Played", "5 h 12 m"],
       ["Last played", "Yesterday"],
-      ["Library", "Open →"],
+      ["In Library", "Open →"],
     ]));
     expect(screen.getByRole("button", { name: /^Play/ })).toBeTruthy();
     expect(screen.queryByText("Recent launches")).toBeNull();
@@ -82,6 +84,105 @@ describe("a work's launch block outside the Library", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("Wait for the fix to finish.");
   });
 });
+
+describe("a work's copy on this PC", () => {
+  it("offers the copy the scan found in place of Scan to install, the download as a link", async () => {
+    const { openScanner } = renderOffer({
+      entries: [],
+      here: {
+        pending: null,
+        copy: { sessionId: "scan", key: "copy", kind: "folder", name: "copy", fileCount: 3, sizeBytes: 4096, volumeCount: 1 },
+        archiveNewer: null,
+      },
+    });
+
+    expect(await screen.findByRole("button", { name: "Install from this PC" })).toBeTruthy();
+    expect(screen.getByText("Already on this PC")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "or download from the Archive" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Scan to install/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Download from the Archive/ })).toBeNull();
+    expect(openScanner).not.toHaveBeenCalled();
+  });
+
+  it("offers what a work without a copy gets when a Library entry's archive is gone", async () => {
+    renderOffer({
+      entries: [waitingEntry()],
+      here: { pending: { installationId: "waiting", present: false }, copy: null, archiveNewer: null },
+    });
+
+    expect(await screen.findByRole("button", { name: /Scan to install/ })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Download from the Archive/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Install from this PC" })).toBeNull();
+  });
+
+  it("installs a Library entry still waiting to be unpacked from the page, in one click", async () => {
+    const { installArchive } = renderOffer({
+      entries: [waitingEntry()],
+      here: { pending: { installationId: "waiting", present: true }, copy: null, archiveNewer: null },
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Install from this PC" }));
+
+    await waitFor(() => expect(installArchive).toHaveBeenCalledWith("waiting"));
+  });
+});
+
+function renderOffer({ entries, here }: { entries: Installation[]; here: WorkOnThisPc }) {
+  const gateway = {
+    listInstallationsForWork: vi.fn().mockResolvedValue(entries),
+    readPreparedPackages: vi.fn().mockResolvedValue([]),
+    listInstallationLaunchHistory: vi.fn().mockResolvedValue([]),
+  } as unknown as LibraryGateway;
+  const view: DeliveryView = { revision: 0, available: true, account: "demo", installFolder: "/games", jobs: [], progress: null };
+  const delivery = {
+    read: vi.fn().mockResolvedValue(view),
+    subscribe: () => () => undefined,
+  } as unknown as DeliveryGateway;
+  const installArchive = vi.fn(async () => ({ revision: 1, installFolder: "/games", installs: [] }));
+  const installs = {
+    readInstalls: vi.fn().mockResolvedValue({ revision: 0, installFolder: "/games", installs: [] }),
+    subscribeInstalls: vi.fn(async () => () => undefined),
+    selectInstallFolder: vi.fn(),
+    installArchive,
+    cancelInstall: vi.fn(),
+    findWorkOnThisPc: vi.fn().mockResolvedValue(here),
+  } as unknown as ScanInstallGateway;
+  const openScanner = vi.fn();
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <PresentationProvider>
+        <KeyBindingsProvider>
+          <MediaPlaybackProvider gateway={gateway}>
+            <WorkLocalActionButton
+              workCode="RJ00000001"
+              gateway={gateway}
+              deliveryGateway={delivery}
+              installs={installs}
+              onOpenScanner={openScanner}
+              onOpenInstallation={vi.fn()}
+              onOpenMedia={vi.fn()}
+            />
+          </MediaPlaybackProvider>
+        </KeyBindingsProvider>
+      </PresentationProvider>
+    </QueryClientProvider>,
+  );
+  return { openScanner, installArchive };
+}
+
+function waitingEntry(): Installation {
+  const entry = installation();
+  return {
+    ...entry,
+    id: "waiting",
+    status: "needs_review",
+    detection: {
+      ...entry.detection,
+      packageInspection: { safety: "safe" } as Installation["detection"]["packageInspection"],
+    },
+    overrides: { ...entry.overrides, preferredAction: null, reviewedAt: null },
+  };
+}
 
 const PREFERENCES_KEY = "dla-launcher:presentation:v1";
 
@@ -136,7 +237,6 @@ function renderBlock({
               onOpenScanner={vi.fn()}
               onOpenInstallation={vi.fn()}
               onOpenMedia={vi.fn()}
-              onOpenExternal={vi.fn()}
             />
           </MediaPlaybackProvider>
         </KeyBindingsProvider>

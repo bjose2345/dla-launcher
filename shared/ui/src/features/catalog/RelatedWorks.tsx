@@ -1,6 +1,7 @@
 import {
   BookOpen,
   Box,
+  Check,
   ChevronRight,
   Crown,
   Film,
@@ -47,6 +48,12 @@ const relationKinds: Record<string, RelationKind> = {
   remaster: { icon: Sparkles, family: "remaster" },
 };
 const fallbackKind: RelationKind = { icon: Link2, family: "other" };
+
+/** The family a relation's shelf belongs to, which gives it its colour wherever it is shown. */
+export function relationFamily(relationTypeCode: string): string {
+  return (relationKinds[relationTypeCode] ?? fallbackKind).family;
+}
+
 const familyRank: Record<string, number> = { base: 0, bonus: 1, dlc: 2, audio: 3, video: 4, cg: 5 };
 
 export function relatedWorkShelves(works: CatalogRelatedWork[], baseLabel: string): RelationShelf[] {
@@ -75,9 +82,12 @@ export function relatedWorkShelves(works: CatalogRelatedWork[], baseLabel: strin
 
 export function RelatedWorks({
   works,
+  installed,
   onOpenWork,
 }: {
   works: CatalogRelatedWork[];
+  /** The codes, in lower case, of the related works the Library has installed. */
+  installed?: ReadonlySet<string>;
   onOpenWork: (code: string) => void;
 }) {
   const { t } = usePresentation();
@@ -106,6 +116,12 @@ export function RelatedWorks({
                     <span className="related-copy">
                       <strong>{work.titleEnglish || work.title}</strong>
                       <small>{work.code}</small>
+                      {installed?.has(work.code.toLocaleLowerCase()) ? (
+                        <span className="related-installed">
+                          <Check aria-hidden="true" />
+                          {t("detail.installed")}
+                        </span>
+                      ) : null}
                     </span>
                     <span className="related-open">{t("detail.related.open")} <ChevronRight aria-hidden="true" /></span>
                   </button>

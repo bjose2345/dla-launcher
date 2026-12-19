@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PresentationProvider } from "../../preferences/PresentationProvider";
+import type { AddonBaseShown } from "../library/addons";
+import type { AddonBaseState, AddonNeed } from "../library/types";
 import { ScanFindingRow, type RowOutcome } from "./ScanFindingRow";
 import type { ScanFinding, ScanInstall } from "./types";
 
@@ -34,7 +36,15 @@ function archive(overrides: Partial<ScanFinding> = {}): ScanFinding {
 
 function renderRow(
   finding: ScanFinding,
-  options: { onUpdate?: (keepOld: boolean) => Promise<void>; outcome?: RowOutcome; install?: ScanInstall } = {},
+  options: {
+    onUpdate?: (keepOld: boolean) => Promise<void>;
+    outcome?: RowOutcome;
+    install?: ScanInstall;
+    need?: AddonNeed;
+    /** Where the page sees the base, when it knows more than the Library. */
+    baseShown?: AddonBaseShown;
+    onOpenWork?: (code: string) => void;
+  } = {},
 ) {
   const onAdd = vi.fn();
   render(
@@ -43,6 +53,10 @@ function renderRow(
         finding={finding}
         rootPath="/home/user/My Works"
         works={new Map()}
+        addonNeeds={options.need ? new Map([[options.need.workCode.toLowerCase(), options.need]]) : undefined}
+        addonBases={options.need && options.baseShown
+          ? new Map([[options.need.workCode.toLowerCase(), options.baseShown]])
+          : undefined}
         outcome={options.outcome}
         install={options.install}
         progress={null}
@@ -54,11 +68,158 @@ function renderRow(
         onUndo={vi.fn()}
         onManage={vi.fn()}
         onShowInLibrary={vi.fn()}
+        onOpenWork={options.onOpenWork}
       />
     </PresentationProvider>,
   );
   return { onAdd };
 }
+
+/** A DLC found by the Scanner, and the base work it needs. */
+const dlc = (baseState: AddonBaseState): AddonNeed => ({
+  workCode: "RJ01000002",
+  base: { code: "RJ01000001", title: "本編", titleEnglish: "Sample Base", relationType: "dlc", thumbnailUrls: [] },
+  baseState,
+});
+
+function addonArchive(overrides: Partial<ScanFinding> = {}): ScanFinding {
+  return archive({
+    key: "package:entry:dlc",
+    relativePath: "RJ01000002 dlc.zip",
+    workCode: "RJ01000002",
+    candidates: [{ workCode: "RJ01000002", confidence: "exact" }],
+    inLibrary: null,
+    release: null,
+    ...overrides,
+  });
+}
+
+describe("ScanFindingRow of an add-on", () => {
+  it("names what the work is and the base it needs, which the Library holds", () => {
+    const onOpenWork = vi.fn();
+    const { onAdd } = renderRow(addonArchive(), { need: dlc("installed"), onOpenWork });
+
+    const chips = [...document.querySelectorAll(".scan-finding-chip")].map((chip) => chip.textContent);
+    expect(chips).toEqual([expect.stringMatching(/^Archive · /), "DLC", "Exact match"]);
+    expect(document.querySelector(".addon-base-status")?.textContent)
+      .toBe("Requires Sample Base · In your Library");
+    fireEvent.click(screen.getByRole("button", { name: "Sample Base" }));
+    expect(onOpenWork).toHaveBeenCalledWith("RJ01000001");
+
+    const install = screen.getByRole("button", { name: "Install" }) as HTMLButtonElement;
+    expect(install.disabled).toBe(false);
+    expect(install.title).toBe("");
+    fireEvent.click(install);
+    expect(onAdd).toHaveBeenCalledWith({ key: "package:entry:dlc" });
+  });
+
+  it("greys out Install and says why while the Library lacks the base", () => {
+    const { onAdd } = renderRow(addonArchive(), { need: dlc("missing") });
+
+    const line = document.querySelector(".addon-base-status");
+    expect(line?.textContent).toBe("Requires Sample Base · Not in your Library");
+    const install = screen.getByRole("button", { name: "Install" }) as HTMLButtonElement;
+    expect(install.disabled).toBe(true);
+    expect(install.title).toBe("Add Sample Base to your Library first");
+    expect(install.getAttribute("aria-describedby")).toBe(line?.id);
+    fireEvent.click(install);
+    expect(onAdd).not.toHaveBeenCalled();
+  });
+
+  it("waits with no check while the base is still installing, in the queue's own words", () => {
+    const { onAdd } = renderRow(addonArchive(), { need: dlc("not_installed"), baseShown: "installing" });
+
+    const line = document.querySelector(".addon-base-status");
+    expect(line?.textContent).toBe("Requires Sample Base · Installing…");
+    expect(document.querySelector(".addon-base-held")).toBeNull();
+    const install = screen.getByRole("button", { name: "Install" }) as HTMLButtonElement;
+    expect(install.disabled).toBe(true);
+    expect(install.title).toBe("Sample Base is still installing");
+    fireEvent.click(install);
+    expect(onAdd).not.toHaveBeenCalled();
+    cleanup();
+
+    renderRow(addonArchive(), { need: dlc("missing"), baseShown: "queued" });
+    expect(document.querySelector(".addon-base-status")?.textContent).toBe("Requires Sample Base · Waiting to install");
+    expect((screen.getByRole("button", { name: "Install" }) as HTMLButtonElement).title).toBe("Sample Base is still installing");
+  });
+
+  it("says Not installed yet for a base that is found or listed but not in place", () => {
+    renderRow(addonArchive(), { need: dlc("not_installed") });
+
+    expect(document.querySelector(".addon-base-status")?.textContent).toBe("Requires Sample Base · Not installed yet");
+    expect(document.querySelector(".addon-base-missing")).toBeTruthy();
+    const install = screen.getByRole("button", { name: "Install" }) as HTMLButtonElement;
+    expect(install.disabled).toBe(true);
+    expect(install.title).toBe("Add Sample Base to your Library first");
+  });
+
+  it("says why the queue refused an add-on when its turn came, with no technical note", () => {
+    renderRow(addonArchive(), {
+      need: dlc("not_installed"),
+      outcome: { kind: "installing", installationId: "installation-2", workCode: null },
+      install: {
+        installationId: "installation-2",
+        rootId: "root-1",
+        key: "package:entry:dlc",
+        name: "RJ01000002 dlc.zip",
+        workCode: "RJ01000002",
+        status: "failed",
+        detail: "add the work this one needs first",
+        conflict: null,
+        refusal: "needs_base",
+      },
+    });
+
+    expect(screen.getByText("Add its base work first")).toBeTruthy();
+    expect(screen.queryByText("Couldn't install it")).toBeNull();
+    expect(screen.queryByText(/add the work this one needs first/)).toBeNull();
+    const again = screen.getByRole("button", { name: "Try again" }) as HTMLButtonElement;
+    expect(again.disabled).toBe(true);
+    expect(again.title).toBe("Add Sample Base to your Library first");
+  });
+
+  it("greys out Add for a folder, and Try again after a refusal, the same way", () => {
+    renderRow(addonArchive({ kind: "folder", relativePath: "RJ01000002", fileCount: 3 }), { need: dlc("missing") });
+    expect((screen.getByRole("button", { name: "Add" }) as HTMLButtonElement).disabled).toBe(true);
+    cleanup();
+
+    renderRow(addonArchive(), { need: dlc("missing"), outcome: { kind: "refused", refusal: "needs_base" } });
+    expect(screen.getByText("Add its base work first")).toBeTruthy();
+    const again = screen.getByRole("button", { name: "Try again" }) as HTMLButtonElement;
+    expect(again.disabled).toBe(true);
+    expect(again.title).toBe("Add Sample Base to your Library first");
+  });
+
+  it("says an installed add-on is in the Library, as any work", () => {
+    renderRow(addonArchive(), {
+      need: dlc("installed"),
+      outcome: { kind: "installing", installationId: "installation-2", workCode: null },
+      install: {
+        installationId: "installation-2",
+        rootId: "root-1",
+        key: "package:entry:dlc",
+        name: "RJ01000002 dlc.zip",
+        workCode: "RJ01000002",
+        status: "installed",
+        detail: null,
+        conflict: null,
+      },
+    });
+
+    expect(screen.getByText("Installed and in your Library")).toBeTruthy();
+    expect(screen.queryByText("Installed · choose what Play opens")).toBeNull();
+  });
+
+  it("looks as before for a work that is no add-on", () => {
+    renderRow(addonArchive());
+
+    expect([...document.querySelectorAll(".scan-finding-chip")].map((chip) => chip.textContent))
+      .toEqual([expect.stringMatching(/^Archive · /), "Exact match"]);
+    expect(document.querySelector(".addon-base-status")).toBeNull();
+    expect((screen.getByRole("button", { name: "Install" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});
 
 describe("ScanFindingRow", () => {
   it("offers an update for an archive that is newer than the version in the Library", async () => {

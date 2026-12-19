@@ -2,7 +2,7 @@
 
 .library-manage-layer {
   position: fixed;
-  z-index: 75;
+  z-index: var(--layer-window);
   inset: 0;
 }
 

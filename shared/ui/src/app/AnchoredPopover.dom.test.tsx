@@ -70,6 +70,7 @@ describe("AnchoredPopover", () => {
     const popover = screen.getByRole("dialog", { name: "Calendar" });
     expect(popover.parentElement).toBe(document.body);
     expect(popover.style.position).toBe("fixed");
+    expect(popover.style.zIndex).toBe("var(--layer-menu)");
     expect(popover.style.visibility).toBe("visible");
     expect(popover.style.left).toBe("38px");
 

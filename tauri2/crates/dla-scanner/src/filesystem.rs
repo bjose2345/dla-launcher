@@ -393,9 +393,9 @@ mod tests {
     #[test]
     fn walks_nested_entries_with_a_bounded_pool() {
         let directory = tempdir().expect("temporary directory");
-        fs::create_dir(directory.path().join("RJ01326398")).expect("work directory");
-        fs::write(directory.path().join("RJ01326398/game.exe"), b"game").expect("game file");
-        fs::write(directory.path().join("RJ01326398/readme.txt"), b"read me").expect("text file");
+        fs::create_dir(directory.path().join("RJ00000104")).expect("work directory");
+        fs::write(directory.path().join("RJ00000104/game.exe"), b"game").expect("game file");
+        fs::write(directory.path().join("RJ00000104/readme.txt"), b"read me").expect("text file");
         let access = Arc::new(ScanAccessRegistry::new());
         let approved = access.approve(directory.path()).expect("approved root");
         let scanner = DesktopFilesystem::new(access);
@@ -418,7 +418,7 @@ mod tests {
         paths.sort();
         assert_eq!(
             paths,
-            vec!["RJ01326398", "RJ01326398/game.exe", "RJ01326398/readme.txt"]
+            vec!["RJ00000104", "RJ00000104/game.exe", "RJ00000104/readme.txt"]
         );
         assert_eq!(counters.discovered_directories, 1);
         assert_eq!(counters.discovered_files, 2);

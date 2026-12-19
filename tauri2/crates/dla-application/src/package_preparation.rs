@@ -199,6 +199,18 @@ pub trait PackageInstaller: Send + Sync {
             "package repair is not supported by this installer",
         ))
     }
+
+    /// Deletes what unpacks of the installation that were cut short left in
+    /// `destination_parent`, all but the stage of the `running` operation,
+    /// and returns how many went.
+    fn remove_cut_short_unpacks(
+        &self,
+        _destination_parent: &str,
+        _installation_id: &InstallationId,
+        _running: Option<&str>,
+    ) -> Result<usize, PackagePreparationError> {
+        Ok(0)
+    }
 }
 
 pub trait PackagePreparationStore: Send + Sync {
@@ -269,6 +281,17 @@ impl PackagePreparationService {
             manifests,
             installer,
         }
+    }
+
+    /// Deletes what unpacks of the installation that were cut short left in
+    /// `destination_parent`. The caller makes sure no preparation of it runs.
+    pub fn remove_cut_short_unpacks(
+        &self,
+        installation_id: &InstallationId,
+        destination_parent: &str,
+    ) -> Result<usize, PackagePreparationError> {
+        self.installer
+            .remove_cut_short_unpacks(destination_parent, installation_id, None)
     }
 
     pub fn execute(
@@ -361,6 +384,16 @@ impl PackagePreparationService {
             source_set: source_set.clone(),
             setup_unpack,
         };
+        // One preparation runs at a time, so a stage of this installation
+        // that is not this operation's was left by an unpack cut short. It
+        // never stops this one.
+        self.installer
+            .remove_cut_short_unpacks(
+                &request.destination_parent,
+                &request.installation_id,
+                Some(&request.operation_id),
+            )
+            .ok();
         let extracted = self.installer.extract(&execution, cancellation, progress)?;
         if let Err(error) = cancellation.check() {
             let _ = self.installer.rollback(&extracted.destination_root);
@@ -820,9 +853,25 @@ mod tests {
         commits: AtomicUsize,
         deletes: AtomicUsize,
         deleted_from: Mutex<Vec<String>>,
+        cut_short: Mutex<Vec<(String, InstallationId, Option<String>)>>,
     }
 
     impl PackageInstaller for RecordingInstaller {
+        /// Fails, as a folder that cannot be deleted does.
+        fn remove_cut_short_unpacks(
+            &self,
+            destination_parent: &str,
+            installation_id: &InstallationId,
+            running: Option<&str>,
+        ) -> Result<usize, PackagePreparationError> {
+            self.cut_short.lock().expect("cut short").push((
+                destination_parent.to_owned(),
+                installation_id.clone(),
+                running.map(str::to_owned),
+            ));
+            Err(PackagePreparationError::adapter("permission denied"))
+        }
+
         fn inspect_destination(
             &self,
             request: &PackageDestinationInspection,
@@ -929,7 +978,7 @@ mod tests {
     fn exact_catalog_releases_use_stable_versioned_destination_names() {
         let mut installation = installation();
         installation.detection.catalog_identity = Some(dla_domain::installation::CatalogIdentity {
-            work_code: "RJ01678999".to_owned(),
+            work_code: "RJ00000110".to_owned(),
             confidence: dla_domain::scanner::ScanMatchConfidence::Exact,
             reason_codes: vec!["archive_sha256_match".to_owned()],
         });
@@ -941,7 +990,7 @@ mod tests {
             .catalog_release = Some(CatalogPackageRelease {
             rom_position: 0,
             rom_count: 2,
-            name: "RJ01678999.zip".to_owned(),
+            name: "RJ00000110.zip".to_owned(),
             version: "2.0".to_owned(),
             update_date: "2026-08-24".to_owned(),
         });
@@ -950,7 +999,7 @@ mod tests {
             .package_inspection
             .as_ref()
             .expect("inspection");
-        assert_eq!(destination_name(&installation, inspection), "RJ01678999");
+        assert_eq!(destination_name(&installation, inspection), "RJ00000110");
 
         installation
             .detection
@@ -960,7 +1009,7 @@ mod tests {
             .catalog_release = Some(CatalogPackageRelease {
             rom_position: 1,
             rom_count: 2,
-            name: "RJ01678999-old.zip".to_owned(),
+            name: "RJ00000110-old.zip".to_owned(),
             version: String::new(),
             update_date: "2020-02-02".to_owned(),
         });
@@ -973,7 +1022,7 @@ mod tests {
                     .as_ref()
                     .expect("inspection"),
             ),
-            "RJ01678999 (2020-02-02)"
+            "RJ00000110 (2020-02-02)"
         );
     }
 
@@ -1149,6 +1198,17 @@ mod tests {
             "/library/.dla-downloads/RJ000001"
         );
         assert_eq!(executions[1].destination_name, "RJ000001 (1.12)");
+        // Before each unpack, what one of the same entry cut short beside it
+        // goes, and a folder that cannot go stops nothing.
+        let cut_short = (
+            "/library".to_owned(),
+            InstallationId("installation".to_owned()),
+            Some("operation".to_owned()),
+        );
+        assert_eq!(
+            *installer.cut_short.lock().expect("cut short"),
+            [cut_short.clone(), cut_short]
+        );
         // The archives the work was first added from are the user's own.
         assert_eq!(
             installer
@@ -1454,6 +1514,7 @@ mod tests {
             commits: AtomicUsize::new(0),
             deletes: AtomicUsize::new(0),
             deleted_from: Mutex::new(Vec::new()),
+            cut_short: Mutex::new(Vec::new()),
         }
     }
 

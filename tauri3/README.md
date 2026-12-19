@@ -25,7 +25,25 @@ build script with its `chromium` feature, which:
   cleanly;
 - plays video and subtitles from `http://<scheme>.localhost` URLs, as on
   Windows, because Chromium gives each scheme an http origin and does not load
-  `file:` URLs into those pages.
+  `file:` URLs into those pages;
+- claims the Chromium profile before CEF starts (`Profile` in `chromium.rs`).
+  Chromium opens a profile in one process at a time, and the single-instance
+  plugin registers only after the runtime has started CEF, so a second start
+  used to reach CEF first, which refused it, and the process ended
+  (`WebviewRuntimeNotInstalled`, exit code 101) without showing the open
+  window. Now a start takes a lock beside the profile; when the lock is taken,
+  it hands its arguments to the open launcher through the plugin's D-Bus call
+  and ends with code 0. The plugin's name and the lock carry a key of the data
+  and profile folders, so a launcher with its own folders never reaches
+  another one. A closing launcher gives up its name, and a start then waits
+  for it to end and opens its own.
+
+`src-tauri/src/main.rs` also sets GLib's program name to the program's name
+(`dla-launcher`) before GTK starts. GTK 4 takes each window's X11 class from
+it and, unlike GTK 3, never sets it from the command line; without it the
+class was empty, and GNOME showed the launcher under a second, generic dock
+icon instead of the desktop entry's. The entry's `StartupWMClass` is the
+program's name too.
 
 The CEF runtime itself is built from a vendored copy with the launcher's
 patches (`patches/tauri-runtime-cef-*.patch`, applied into the gitignored
@@ -37,6 +55,14 @@ layout, which on mutter once kept a maximized window's old size after it went
 fullscreen, leaving a band at the bottom where the page showed through the
 video (the second patch sizes the host from the X server when GDK disagrees
 for longer than half a second, and logs it). Both are proposed upstream.
+The third patch keeps the keyboard in the page: whenever the window manager
+focuses the window, GTK 4 puts the X11 input focus on its own focus proxy and
+drops the keys, so in some runs no key reached the page while clicks did. While
+the window counts as focused and GTK holds the X focus, the patch hands it to
+the browser (tauri-apps/tauri#16251, open upstream). The fourth patch sends the
+X server's time with the runtime's activation request; without a time, mutter
+did not switch to the launcher's workspace when a second start brought the
+launcher forward from another workspace.
 
 The UI is `tauri2/ui` built with `DLA_WEBVIEW=chromium` into `ui-dist/`. Video
 plays in the page's own `<video>` element on the CEF the project builds itself
@@ -49,8 +75,9 @@ of its GTK 3 dialogs.
 
 `crates/dla-android-package-tauri` builds the plugin of the same name from
 `tauri2/` against Tauri 3. Every other crate is used as it is. Both builds
-have the same identifier, so they open the same library; only one runs at a
-time.
+have the same identifier, so they open the same library; run only one at a
+time. They do not stop each other: the Chromium build's single-instance name
+carries its profile key, and the WebKitGTK build's does not.
 
 ## Build and run on Linux
 
@@ -132,6 +159,16 @@ from npm fails the same way.
   carry itself (from `ldd dla-gamescope`, plus `xwayland`, `xkb-data` and
   `libegl1`). The system's `gamescope` is no longer recommended.
 - The CLI appends `libgtk-3-0` to the depends of every Linux deb; harmless here.
+- The deb carries the polkit policy for the launcher's one-click update
+  (`tauri2/src-tauri/linux/launcher-update.policy`, installed as
+  `/usr/share/polkit-1/actions/org.dlaproject.launcher.install-update.policy`
+  through `bundle.linux.deb.files`) and recommends `pkexec`, so the system's
+  password box names DLA Launcher and the update. `main.rs` tells apart the
+  privileged step `pkexec` starts (`--install-launcher-update`) before CEF's
+  helper processes, which is why it writes out what the `cef_entry_point`
+  attribute does instead of using it. The policy names `/usr/bin/dla-launcher`,
+  the symlink the update hands `pkexec`; polkit matches that path as given,
+  without resolving it.
 - An AppImage builds too (`--bundles appimage`, through quick-sharun as pinned
   by the bundler) but is not part of the release. Without a terminal set
   `STRACE_MODE=0`, and set

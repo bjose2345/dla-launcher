@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
@@ -14,19 +14,24 @@ const NOTICE_MS = 10_000;
 
 /**
  * A short confirmation at the bottom right, with up to two actions such as
- * Undo and Open. It closes by itself unless the pointer or focus is on it.
+ * Undo and Open. It closes by itself unless the pointer or focus is on it,
+ * or it is told to stay until one of its buttons answers it.
  */
 export function Notice({
   tone = "success",
   title,
   detail,
   actions = [],
+  stay = false,
   onClose,
 }: {
-  tone?: "success" | "problem";
+  /** `info` is for news that is neither a success nor a problem. */
+  tone?: "success" | "problem" | "info";
   title: ReactNode;
   detail?: ReactNode;
   actions?: NoticeAction[];
+  /** For a notice that must not pass unseen: it never closes by itself. */
+  stay?: boolean;
   onClose: () => void;
 }) {
   const { t } = usePresentation();
@@ -35,12 +40,12 @@ export function Notice({
   close.current = onClose;
 
   useEffect(() => {
-    if (held) return undefined;
+    if (held || stay) return undefined;
     const timer = window.setTimeout(() => close.current(), NOTICE_MS);
     return () => window.clearTimeout(timer);
-  }, [held, title]);
+  }, [held, stay, title]);
 
-  const Icon = tone === "problem" ? AlertTriangle : CheckCircle2;
+  const Icon = tone === "problem" ? AlertTriangle : tone === "info" ? Info : CheckCircle2;
   return createPortal(
     <div
       className={`app-notice is-${tone}`}

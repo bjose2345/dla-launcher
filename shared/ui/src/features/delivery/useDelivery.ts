@@ -3,6 +3,7 @@ import { useEffect } from "react";
 
 import { newestView } from "../../app/revisionedView";
 import { archiveTranslationKey } from "../translation/archiveKeys";
+import { transferHistory } from "./transferHistory";
 import type { DeliveryGateway, DeliveryView } from "./types";
 
 export const DELIVERY_QUERY_KEY = ["delivery"] as const;
@@ -35,12 +36,17 @@ export function useDelivery(gateway: DeliveryGateway | undefined) {
       return newestView(queryClient.getQueryData(DELIVERY_QUERY_KEY), read);
     },
     enabled: gateway !== undefined,
+    // A download that stopped for a review shows as installed once it is set
+    // up in the Library, which no delivery event tells: each place that
+    // shows the downloads reads them again when it opens.
+    refetchOnMount: "always",
   });
   useEffect(() => {
     if (!gateway) return undefined;
     return gateway.subscribe({
       onChange: (view) => acceptDeliveryView(queryClient, view),
       onProgress: (progress) => {
+        transferHistory(queryClient).record(progress);
         queryClient.setQueryData<DeliveryView>(DELIVERY_QUERY_KEY, (current) => (
           current ? { ...current, progress } : current
         ));

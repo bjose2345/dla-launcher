@@ -1,12 +1,14 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import { useCatalogFacetFilters } from "./CatalogFacetFiltersProvider";
+import { CatalogFiltersDrawer } from "./CatalogFiltersDrawer";
 import { CatalogResults } from "./CatalogResults";
 import { CatalogEmptyState, catalogSnapshotIsEmpty } from "./CatalogEmptyState";
 import { catalogKeys } from "./catalogQueryKeys";
 import { catalogRequest, nextCatalogOffset } from "./query";
 import type { CatalogGateway, CatalogRouteState, CatalogTimeline } from "./types";
+import { useCatalogFacets } from "./useCatalogFacets";
 import { errorMessage } from "../../app/errorMessage";
 import { usePresentation } from "../../preferences/PresentationProvider";
 import { CatalogMonthlyPage } from "./CatalogMonthlyPage";
@@ -26,7 +28,7 @@ export function CatalogPage(props: CatalogPageProps) {
     return (
       <CatalogMonthlyPage
         route={props.filters}
-        gateway={{ browse: props.gateway.browse, context: props.gateway.context }}
+        gateway={{ browse: props.gateway.browse, context: props.gateway.context, facets: props.gateway.facets }}
         onOpenWork={props.onOpenWork}
         onRouteChange={props.onRouteChange}
       />
@@ -39,6 +41,10 @@ function LegacyCatalogPage({ filters, gateway, onOpenWork }: Omit<CatalogPagePro
   const { locale, t } = usePresentation();
   const [timeline, setTimeline] = useState<CatalogTimeline>("added");
   const { filters: facetFilters, setFilters: setFacetFilters } = useCatalogFacetFilters();
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const openFilters = useCallback(() => setFiltersOpen(true), []);
+  const closeFilters = useCallback(() => setFiltersOpen(false), []);
+  const { facets, facetName } = useCatalogFacets(gateway, true);
   const catalog = useInfiniteQuery({
     queryKey: catalogKeys.browse(filters, facetFilters, timeline),
     initialPageParam: 0,
@@ -71,8 +77,8 @@ function LegacyCatalogPage({ filters, gateway, onOpenWork }: Omit<CatalogPagePro
           total={total}
           sort={filters.sort}
           timeline={timeline}
-          facets={firstPage.facets}
           facetFilters={facetFilters}
+          facetName={facetName}
           englishLabels={locale !== "ja-JP"}
           hasMore={!catalog.isPlaceholderData && catalog.hasNextPage}
           fetchingMore={catalog.isFetchingNextPage}
@@ -80,8 +86,17 @@ function LegacyCatalogPage({ filters, gateway, onOpenWork }: Omit<CatalogPagePro
           onOpenWork={onOpenWork}
           onTimelineChange={setTimeline}
           onFacetFiltersChange={setFacetFilters}
+          onOpenFilters={openFilters}
         />
       ) : null}
+      <CatalogFiltersDrawer
+        open={filtersOpen}
+        facets={facets}
+        facetName={facetName}
+        filters={facetFilters}
+        onChange={setFacetFilters}
+        onClose={closeFilters}
+      />
     </main>
   );
 }

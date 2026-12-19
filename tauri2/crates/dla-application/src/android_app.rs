@@ -547,7 +547,7 @@ mod tests {
         ) -> Result<Vec<CatalogWork>, CatalogIdentityError> {
             Ok(codes
                 .iter()
-                .filter(|code| code.eq_ignore_ascii_case("RJ01326398"))
+                .filter(|code| code.eq_ignore_ascii_case("RJ00000104"))
                 .map(|code| work(&code.to_ascii_uppercase()))
                 .collect())
         }
@@ -624,13 +624,13 @@ mod tests {
         let service = AndroidAppService::new(store.clone(), Arc::new(Catalog), platform.clone());
         let associated = service
             .associate_installed(
-                "rj01326398",
+                "rj00000104",
                 AndroidAppAssociationId("android-app-1234567890".to_owned()),
                 "2026-08-22T12:00:00Z",
                 &installed_state(),
             )
             .expect("associate");
-        assert_eq!(associated.association.work_code, "RJ01326398");
+        assert_eq!(associated.association.work_code, "RJ00000104");
         assert_eq!(associated.runtime.state, AndroidAppRuntimeState::Ready);
 
         let launched = service
@@ -653,7 +653,7 @@ mod tests {
         let service = AndroidAppService::new(store, Arc::new(Catalog), platform.clone());
         let associated = service
             .associate_installed(
-                "RJ01326398",
+                "RJ00000104",
                 AndroidAppAssociationId("android-app-1234567890".to_owned()),
                 "2026-08-22T12:00:00Z",
                 &installed_state(),

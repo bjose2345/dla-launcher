@@ -36,6 +36,8 @@ import { useCatalogFacetFilters } from "./CatalogFacetFiltersProvider";
 import { setCatalogFacetState } from "./catalogFilters";
 import { useHeroBackdropParallax, WorkHeroAmbient } from "./WorkHeroAmbient";
 import { readInstallationLibraryAction, readWorkLibraryAction, type WorkLibraryAction } from "./workLibraryAction";
+import { AddonRequiresRow } from "../library/AddonParts";
+import { useWorkAddons } from "../library/addons";
 import { playTimeLabel } from "../library/LibraryPlayTime";
 import { lastPlayedDay } from "../library/libraryHome";
 import { isMediaLaunchAction, mediaActionMessageKey } from "../library/mediaSession";
@@ -46,9 +48,14 @@ import type { LaunchActivity, LibraryGateway, WorkPreference } from "../library/
 import { launchActivityIsActive } from "../library/types";
 import { launchPollInterval } from "../library/ActiveLaunchPill";
 import type { DeliveryGateway } from "../delivery/types";
-import type { ScanInstallGateway } from "../scanner/types";
+import { workOnThisPcKey, type ScanInstallGateway, type WorkOnThisPc } from "../scanner/types";
 import { GameUpdateNotice } from "../delivery/GameUpdateNotice";
 import { WorkInstall } from "../delivery/WorkInstall";
+import {
+  WorkInstalledFromThisPc,
+  WorkInstallFromThisPc,
+  type ThisPcStarted,
+} from "../delivery/WorkInstallFromThisPc";
 
 interface WorkDetailPageProps {
   code: string;
@@ -217,6 +224,11 @@ function WorkDetail({
   }, [onOpenCatalog, setFilters]);
   const releaseYear = /^\d{4}/.exec(work.releaseDate)?.[0] ?? "";
   const archive = useMemo(() => archiveTotals(work.roms), [work.roms]);
+  const addons = useWorkAddons(libraryGateway, work.code);
+  const installedRelated = useMemo(
+    () => new Set(addons.installedRelated.map((code) => code.toLocaleLowerCase())),
+    [addons.installedRelated],
+  );
   return (
     <main className="work-detail-shell">
       <div className="work-detail-content">
@@ -298,6 +310,14 @@ function WorkDetail({
                 values={work.categories.map((category) => ({ key: category.code, label: localizedName(category.name, category.nameEnglish, preferEnglish) }))}
                 onSelect={(key) => openFacet("categories", key)}
               />
+              {work.voiceActors.length > 0 && (
+                <MetadataRow
+                  label={t("facet.voiceActors")}
+                  tone="secondary"
+                  values={work.voiceActors.map((name) => ({ key: name, label: name }))}
+                  onSelect={(key) => openFacet("voiceActors", key)}
+                />
+              )}
               <MetadataRow
                 label={t("detail.fileFormat")}
                 tone="blue"
@@ -335,6 +355,7 @@ function WorkDetail({
                 <DataRow label={t("detail.versions")} value={archive.versions.toLocaleString(locale)} />
               )}
               <WorkPlayedRows workCode={work.code} gateway={libraryGateway} />
+              {addons.base ? <AddonRequiresRow base={addons.base} onOpenBase={onOpenWork} /> : null}
               <WorkLibraryRow
                 workCode={work.code}
                 gateway={libraryGateway}
@@ -373,7 +394,6 @@ function WorkDetail({
                 onOpenScanner={onOpenScanner}
                 onOpenInstallation={onOpenInstallation}
                 onOpenMedia={onOpenMedia}
-                onOpenExternal={onOpenExternal}
               />
             </div>
             {sourceError && (
@@ -385,7 +405,7 @@ function WorkDetail({
         </section>
 
         <WorkDetailSection title={t("detail.relatedWorks")} count={work.relatedWorks.length}>
-          <RelatedWorks works={work.relatedWorks} onOpenWork={onOpenWork} />
+          <RelatedWorks works={work.relatedWorks} installed={installedRelated} onOpenWork={onOpenWork} />
         </WorkDetailSection>
         <WorkDetailSection title={t("detail.filesInfo")} count={work.roms.length}>
           <WorkFilesInfo workCode={work.code} roms={work.roms} releaseDate={work.releaseDate} gateway={gateway} />
@@ -536,7 +556,7 @@ export function WorkLibraryRow({
   if (action?.kind !== "play" && action?.kind !== "installed") return null;
   return (
     <div className="work-data-wide">
-      <dt>{t("nav.library")}</dt>
+      <dt>{t("detail.inLibrary")}</dt>
       <dd>
         <button
           className="work-library-link"
@@ -544,7 +564,7 @@ export function WorkLibraryRow({
           aria-label={t("detail.openInLibrary")}
           onClick={() => onOpen(action.installationId)}
         >
-          {t("detail.related.open")} <span aria-hidden="true">→</span>
+          <span>{t("detail.related.open")}</span> <span aria-hidden="true">→</span>
         </button>
       </dd>
     </div>
@@ -565,7 +585,6 @@ export function WorkLocalActionButton({
   onOpenScanner,
   onOpenInstallation,
   onOpenMedia,
-  onOpenExternal,
 }: {
   workCode?: string;
   /** The work's title, for the window that asks before an update. */
@@ -581,13 +600,21 @@ export function WorkLocalActionButton({
   onOpenScanner: () => void;
   onOpenInstallation: (installationId: string, intent: "install" | "review") => void;
   onOpenMedia: (installationId: string) => void;
-  onOpenExternal: (url: string) => Promise<void>;
 }) {
   const { t } = usePresentation();
   const playback = useMediaPlayback();
   const queryClient = useQueryClient();
   const query = useWorkLibraryAction(gateway, workCode, libraryEntry);
-  const action: WorkLibraryAction | null = query.data ?? null;
+  const here = useWorkOnThisPc(installs, workCode, query.data?.kind);
+  // A Library entry whose archive is gone is no copy: the page offers what it offers without one.
+  const action: WorkLibraryAction | null = query.data?.kind === "install" && here.data
+    && here.data.pending?.present === false && !here.data.copy
+    ? { kind: "scan" }
+    : query.data ?? null;
+  const offersThisPc = (action?.kind === "scan" || action?.kind === "install")
+    && Boolean(here.data?.pending?.present || here.data?.copy);
+  const [startedHere, setStartedHere] = useState<{ workCode: string; started: ThisPcStarted } | null>(null);
+  const thisPcStarted = startedHere && startedHere.workCode === workCode ? startedHere.started : null;
   const mediaAction = action?.kind === "play" && isMediaLaunchAction(action.action)
     ? action.action
     : null;
@@ -617,7 +644,7 @@ export function WorkLocalActionButton({
       : [];
   const activeActivity = activities.find((activity) => launchActivityIsActive(activity.status)) ?? null;
   const latestActivity = activities[0] ?? null;
-  const messageKey = query.isPending
+  const messageKey = query.isPending || here.isLoading
     ? "detail.checkingLibrary"
     : query.isError
       ? "detail.libraryUnavailable"
@@ -635,6 +662,7 @@ export function WorkLocalActionButton({
   const operationError = launch.error ?? stopLaunch.error;
   const stopping = stopLaunch.isPending || activeActivity?.status === "stopping";
   const disabled = query.isPending
+    || here.isLoading
     || query.isError
     || launch.isPending
     || stopping
@@ -674,24 +702,50 @@ export function WorkLocalActionButton({
 
   return (
     <>
-      <button
-        className={`work-local-button work-local-button-${action?.kind ?? "loading"}${launch.isPending || stopping ? " work-local-button-launching" : ""}`}
-        type="button"
-        disabled={disabled}
-        title={title}
-        aria-busy={launch.isPending || stopping}
-        onClick={activate}
-      >
-        {t(buttonKey)} <span aria-hidden="true">→</span>
-      </button>
-      {deliveryGateway && action && workCode && (
-        <WorkInstall
+      {offersThisPc && installs && workCode && here.data ? (
+        <WorkInstallFromThisPc
           workCode={workCode}
-          gateway={deliveryGateway}
-          hasLocalCopy={action.kind !== "scan"}
-          onOpenInstallation={(installationId) => onOpenInstallation(installationId, "review")}
-          onOpenExternal={onOpenExternal}
+          workTitle={workTitle || workCode}
+          here={here.data}
+          installs={installs}
+          progressGateway={gateway}
+          deliveryGateway={deliveryGateway}
+          started={thisPcStarted}
+          onStarted={(started) => setStartedHere({ workCode, started })}
+          onOpenInstallation={onOpenInstallation}
         />
+      ) : (
+        <>
+          <button
+            className={`work-local-button work-local-button-${action?.kind ?? "loading"}${launch.isPending || stopping ? " work-local-button-launching" : ""}`}
+            type="button"
+            disabled={disabled}
+            title={title}
+            aria-busy={launch.isPending || stopping}
+            onClick={activate}
+          >
+            {t(buttonKey)} <span aria-hidden="true">→</span>
+          </button>
+          {deliveryGateway && action && workCode && (
+            <WorkInstall
+              workCode={workCode}
+              workTitle={workTitle}
+              gateway={deliveryGateway}
+              installs={installs}
+              hasLocalCopy={action.kind !== "scan" || here.isLoading}
+              onOpenInstallation={(installationId) => onOpenInstallation(installationId, "review")}
+            />
+          )}
+          {thisPcStarted && installs && workCode ? (
+            <WorkInstalledFromThisPc
+              workCode={workCode}
+              started={thisPcStarted}
+              installs={installs}
+              progressGateway={gateway}
+              onOpenInstallation={onOpenInstallation}
+            />
+          ) : null}
+        </>
       )}
       {launchError && (
         <p className="work-launch-feedback is-error" role="alert">{launchError}</p>
@@ -709,11 +763,31 @@ export function WorkLocalActionButton({
           deliveryGateway={deliveryGateway}
           installs={installs}
           onFindOnThisPc={onFindUpdateOnThisPc ?? onOpenScanner}
-          onOpenExternal={onOpenExternal}
         />
       ) : null}
     </>
   );
+}
+
+/**
+ * What of a work can be installed from this PC, asked while the Library has
+ * no installed copy of it. The answer follows the scan's findings and the
+ * kind of Library action, so a new scan or a new entry asks again.
+ */
+function useWorkOnThisPc(
+  installs: ScanInstallGateway | undefined,
+  workCode: string | undefined,
+  kind: WorkLibraryAction["kind"] | undefined,
+) {
+  const enabled = Boolean(installs?.findWorkOnThisPc && workCode && (kind === "scan" || kind === "install"));
+  return useQuery<WorkOnThisPc>({
+    queryKey: [...workOnThisPcKey(workCode ?? ""), kind ?? null],
+    queryFn: () => installs!.findWorkOnThisPc!(workCode!),
+    enabled,
+    refetchOnMount: "always",
+    // The offer stays while a new kind of action asks again, so it does not flash away mid-install.
+    placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[3] === workCode ? previous : undefined),
+  });
 }
 
 /** The size of the archives of the catalog's newest release, when every one has a size. */

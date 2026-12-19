@@ -9,10 +9,7 @@ use dla_domain::delivery::DeliveryProblem;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use ureq::Agent;
 
-use crate::{
-    DeliveryClient, Endpoint,
-    client::{expect_success, unreachable},
-};
+use crate::{DeliveryClient, Endpoint, client::unreachable};
 
 /// Read-only overlay files on their own service, using the current Install
 /// session. Signing out also removes this client's authority to make requests.
@@ -63,7 +60,7 @@ impl OverlayClient {
             .header("Authorization", authorization.as_str())
             .call()
             .map_err(unreachable)?;
-        let mut response = expect_success(response)?;
+        let mut response = self.session.accepted(&authorization, response)?;
         let mut bytes = Vec::new();
         response
             .body_mut()

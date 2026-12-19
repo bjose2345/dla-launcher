@@ -7,6 +7,7 @@ import { receivedBytes, totalBytes } from "./types";
 type Translate = (key: MessageKey, values?: Record<string, string | number>) => string;
 
 export function problemText(t: Translate, problem: DeliveryProblem): string {
+  if (problem === "needs_base") return t("scanner.refused.needsBase");
   return t(`delivery.problem.${problem}` as MessageKey);
 }
 
@@ -71,4 +72,18 @@ export function jobProgressFraction(job: DeliveryJob, progress: DeliveryProgress
 export function remainingText(t: Translate, remainingBytes: number, bytesPerSecond: number): string | null {
   if (!(bytesPerSecond > 0) || remainingBytes <= 0) return null;
   return timeLeftText(t, remainingBytes / bytesPerSecond);
+}
+
+/** A speed in bytes per second, as "12.3 MiB/s". */
+export function speedText(t: Translate, locale: string, bytesPerSecond: number): string {
+  return t("delivery.speed", { size: formatByteSize(Math.max(bytesPerSecond, 0), locale) });
+}
+
+/** Remaining time for a measured rate as a bare duration, "12 min"; null while unknown. */
+export function leftText(t: Translate, remainingBytes: number, bytesPerSecond: number): string | null {
+  if (!(bytesPerSecond > 0) || remainingBytes <= 0) return null;
+  const minutes = Math.ceil(remainingBytes / bytesPerSecond / 60);
+  if (minutes <= 1) return t("delivery.left.soon");
+  if (minutes < 60) return t("delivery.left.minutes", { minutes });
+  return t("delivery.left.hours", { hours: Math.floor(minutes / 60), minutes: minutes % 60 });
 }

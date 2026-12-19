@@ -235,6 +235,22 @@ impl PackageInstaller for DesktopPackageInstaller {
         result
     }
 
+    fn remove_cut_short_unpacks(
+        &self,
+        destination_parent: &str,
+        installation_id: &dla_domain::installation::InstallationId,
+        running: Option<&str>,
+    ) -> Result<usize, PackagePreparationError> {
+        if fs::symlink_metadata(destination_parent)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Ok(0);
+        }
+        let parent = validate_destination_parent(destination_parent)?;
+        crate::maintenance::remove_cut_short_unpacks(&parent, installation_id, running)
+            .map_err(PackagePreparationError::adapter)
+    }
+
     fn rollback(&self, destination_root: &str) -> Result<(), PackagePreparationError> {
         let destination = Path::new(destination_root);
         let metadata =

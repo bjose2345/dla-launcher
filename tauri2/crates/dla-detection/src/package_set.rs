@@ -302,16 +302,16 @@ mod tests {
 
     #[test]
     fn finds_a_volume_whose_name_lost_its_punctuation() {
-        let name = MultipartVolumeName::parse("RJ321730.part1.exe").expect("volume");
+        let name = MultipartVolumeName::parse("RJ000115.part1.exe").expect("volume");
 
-        assert_eq!(name.misnamed_part("RJ321730part2.rar"), Some(2));
-        assert_eq!(name.misnamed_part("rj321730 part 3.RAR"), Some(3));
-        assert_eq!(name.misnamed_part("RJ321730_part02.rar"), Some(2));
-        assert_eq!(name.misnamed_part("RJ321730.part2.rar"), None);
-        assert_eq!(name.misnamed_part("other/RJ321730part2.rar"), None);
+        assert_eq!(name.misnamed_part("RJ000115part2.rar"), Some(2));
+        assert_eq!(name.misnamed_part("rj000115 part 3.RAR"), Some(3));
+        assert_eq!(name.misnamed_part("RJ000115_part02.rar"), Some(2));
+        assert_eq!(name.misnamed_part("RJ000115.part2.rar"), None);
+        assert_eq!(name.misnamed_part("other/RJ000115part2.rar"), None);
         assert_eq!(name.misnamed_part("RJ321731part2.rar"), None);
-        assert_eq!(name.misnamed_part("RJ321730part2.zip"), None);
-        assert_eq!(name.misnamed_part("RJ321730 bonus.rar"), None);
+        assert_eq!(name.misnamed_part("RJ000115part2.zip"), None);
+        assert_eq!(name.misnamed_part("RJ000115 bonus.rar"), None);
     }
 
     #[test]

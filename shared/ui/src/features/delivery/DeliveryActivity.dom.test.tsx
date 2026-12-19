@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PresentationProvider } from "../../preferences/PresentationProvider";
@@ -86,5 +86,40 @@ describe("DeliveryActivity", () => {
     // The code shows until the catalog title arrives.
     await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Title RJ02"));
     expect(screen.getByRole("status").textContent).not.toContain("Title RJ00");
+  });
+
+  it("announces a job that stops for a review, but not the review done later in the Library", async () => {
+    const { loaded, emit } = renderActivity(view([job("1", "RJ01", "installing")]));
+    await loaded();
+    const review = { ...job("1", "RJ01", "needs_review"), installationId: "installation-1" };
+    const notice = async (title: string) => {
+      await waitFor(() => expect(screen.getByRole("status").textContent).toContain(title));
+      const text = screen.getByRole("status").textContent;
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      return text;
+    };
+
+    await emit(view([review], 1));
+    expect(await notice("Title RJ01")).toContain("needs a quick check");
+
+    // Another job settles in the same view: it is the news, not the review.
+    await emit(view([job("1", "RJ01", "installed"), job("2", "RJ02", "installed")], 2));
+    expect(await notice("Title RJ02")).not.toContain("RJ01");
+    // Nor the other way, once the work leaves the Library.
+    await emit(view([review, job("2", "RJ02", "installed"), job("3", "RJ03", "installed")], 3));
+    expect(await notice("Title RJ03")).not.toContain("RJ01");
+  });
+
+  it("says nothing of a download that was cancelled: it just leaves", async () => {
+    const { loaded, emit } = renderActivity(view([job("1", "RJ01", "downloading"), job("2", "RJ02", "queued")]));
+    await loaded();
+    expect(await screen.findByText("Title RJ01")).toBeTruthy();
+
+    await emit(view([job("2", "RJ02", "downloading")], 1));
+    await waitFor(() => expect(screen.queryByText("Title RJ01")).toBeNull());
+    // The next change that is news is the one announced.
+    await emit(view([job("2", "RJ02", "installed")], 2));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Title RJ02"));
+    expect(screen.getByRole("status").textContent).not.toContain("RJ01");
   });
 });

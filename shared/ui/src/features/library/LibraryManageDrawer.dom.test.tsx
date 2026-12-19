@@ -31,7 +31,7 @@ describe("LibraryManageDrawer", () => {
     const gateway = libraryGateway();
     renderDrawer(gateway);
 
-    expect(await screen.findByRole("dialog", { name: "Kunoichi Red" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "Kumquat Moths" })).toBeTruthy();
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["General", "Installed files"]);
     expect(screen.getByText("Changes save as you make them")).toBeTruthy();
 
@@ -199,7 +199,7 @@ describe("LibraryManageDrawer", () => {
     };
     renderDrawer(libraryGateway({ installation, own }));
 
-    const dialog = await screen.findByRole("dialog", { name: "KUNOICHI RED" });
+    const dialog = await screen.findByRole("dialog", { name: "KUMQUAT MOTHS" });
     expect(await within(dialog).findByText("My circle · D_123456")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Metadata" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Game" }).getAttribute("aria-pressed")).toBe("true");
@@ -212,7 +212,7 @@ describe("LibraryManageDrawer", () => {
     installation.overrides.catalogIdentity = { kind: "unidentified" };
     renderDrawer(libraryGateway({ installation }));
 
-    expect(await screen.findByRole("dialog", { name: "KUNOICHI RED" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "KUMQUAT MOTHS" })).toBeTruthy();
     expect(screen.getAllByText("Unknown work").length).toBeGreaterThan(0);
     expect(screen.getAllByText("?").length).toBe(2);
     expect(screen.getByRole("button", { name: "Find in catalog…" })).toBeTruthy();
@@ -282,12 +282,12 @@ describe("LibraryManageDrawer", () => {
       "Game.exe · Launch executable (recommended)",
       "Config.exe · Launch executable",
     ]);
-    fireEvent.change(startsWith, { target: { value: "launch_executable|path:KUNOICHI RED/Config.exe" } });
+    fireEvent.change(startsWith, { target: { value: "launch_executable|path:KUMQUAT MOTHS/Config.exe" } });
 
     await waitFor(() => expect(gateway.saveReview).toHaveBeenCalledOnce());
     expect(savedRequest(gateway).preferredAction).toEqual({
       action: "launch_executable",
-      target: { kind: "relative_path", path: "KUNOICHI RED/Config.exe" },
+      target: { kind: "relative_path", path: "KUMQUAT MOTHS/Config.exe" },
     });
   });
 
@@ -297,10 +297,10 @@ describe("LibraryManageDrawer", () => {
     const gateway = libraryGateway({ installation });
     gateway.readStartPrograms = vi.fn().mockResolvedValue({
       programs: [
-        { path: "RJ137267/Game.exe", label: "Game.exe", recommended: true },
-        { path: "RJ137267/startup.exe", label: "startup.exe", recommended: false },
+        { path: "RJ000113/Game.exe", label: "Game.exe", recommended: true },
+        { path: "RJ000113/startup.exe", label: "startup.exe", recommended: false },
       ],
-      current: "RJ137267/Game.exe",
+      current: "RJ000113/Game.exe",
       chosenByPlayer: false,
     });
     renderDrawer(gateway, { field: "start" });
@@ -313,11 +313,11 @@ describe("LibraryManageDrawer", () => {
     expect(startsWith.value).toBe("");
     await waitFor(() => expect(document.activeElement).toBe(startsWith));
 
-    fireEvent.change(startsWith, { target: { value: "launch_executable|path:RJ137267/startup.exe" } });
+    fireEvent.change(startsWith, { target: { value: "launch_executable|path:RJ000113/startup.exe" } });
     await waitFor(() => expect(gateway.saveReview).toHaveBeenCalledOnce());
     expect(savedRequest(gateway).preferredAction).toEqual({
       action: "launch_executable",
-      target: { kind: "relative_path", path: "RJ137267/startup.exe" },
+      target: { kind: "relative_path", path: "RJ000113/startup.exe" },
     });
 
     fireEvent.change(startsWith, { target: { value: "" } });
@@ -331,7 +331,7 @@ describe("LibraryManageDrawer", () => {
     const gateway = libraryGateway({ installation });
     renderDrawer(gateway, { tab: "files" });
 
-    expect(await screen.findByText("D:\\Games\\KUNOICHI RED")).toBeTruthy();
+    expect(await screen.findByText("D:\\Games\\KUMQUAT MOTHS")).toBeTruthy();
     expect(screen.getByText("2 files · 200 B · Executable 2")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
     await waitFor(() => expect(gateway.openInstallationFolder).toHaveBeenCalledWith("installation-1"));
@@ -339,7 +339,7 @@ describe("LibraryManageDrawer", () => {
 
   it("counts a single file in the singular", async () => {
     const installation = gameInstallation();
-    installation.detection.contentItems = [contentItem("KUNOICHI RED/Game.exe")];
+    installation.detection.contentItems = [contentItem("KUMQUAT MOTHS/Game.exe")];
     renderDrawer(libraryGateway({
       installation,
       health: healthReport({ expectedFiles: 1, presentFiles: 1 }),
@@ -363,7 +363,7 @@ describe("LibraryManageDrawer", () => {
 
   it("finds a file by name, changes its type and puts it back", async () => {
     const installation = gameInstallation();
-    installation.detection.contentItems.push({ ...contentItem("KUNOICHI RED/img/title.png"), mediaType: "image" });
+    installation.detection.contentItems.push({ ...contentItem("KUMQUAT MOTHS/img/title.png"), mediaType: "image" });
     const gateway = libraryGateway({ installation });
     renderDrawer(gateway, { tab: "files" });
 
@@ -374,10 +374,10 @@ describe("LibraryManageDrawer", () => {
     fireEvent.click(await screen.findByText("Config.exe"));
     expect(screen.queryByText("title.png")).toBeNull();
 
-    const editor = await screen.findByRole("group", { name: "KUNOICHI RED/Config.exe" });
+    const editor = await screen.findByRole("group", { name: "KUMQUAT MOTHS/Config.exe" });
     fireEvent.change(within(editor).getByRole("combobox", { name: "Type" }), { target: { value: "unknown" } });
     await waitFor(() => expect(savedRequest(gateway).contentItems).toEqual([
-      { relativePath: "KUNOICHI RED/Config.exe", mediaType: "unknown", ignored: false, order: null },
+      { relativePath: "KUMQUAT MOTHS/Config.exe", mediaType: "unknown", ignored: false, order: null },
     ]));
     expect(await screen.findByText("Unknown content", { selector: ".library-changed-what" })).toBeTruthy();
 
@@ -392,11 +392,11 @@ describe("LibraryManageDrawer", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Open all folders" }));
     fireEvent.click(await screen.findByText("Game.exe"));
-    fireEvent.click(within(await screen.findByRole("group", { name: "KUNOICHI RED/Game.exe" }))
+    fireEvent.click(within(await screen.findByRole("group", { name: "KUMQUAT MOTHS/Game.exe" }))
       .getByRole("checkbox", { name: "Hide in the Library" }));
 
     await waitFor(() => expect(savedRequest(gateway).contentItems).toEqual([
-      { relativePath: "KUNOICHI RED/Game.exe", mediaType: null, ignored: true, order: null },
+      { relativePath: "KUMQUAT MOTHS/Game.exe", mediaType: null, ignored: true, order: null },
     ]));
     expect(await screen.findByText("Hidden in the Library", { selector: ".library-changed-what" })).toBeTruthy();
   });
@@ -877,22 +877,22 @@ describe("LibraryManageDrawer", () => {
       installationId: "installation-1",
       rootId: null,
       key: "",
-      name: "RJ137267.zip",
-      workCode: "RJ137267",
+      name: "RJ000113.zip",
+      workCode: "RJ000113",
       status: "failed",
-      detail: "the install folder already has a folder named RJ137267",
-      conflict: { folderName: "RJ137267", keepBothName: "RJ137267 (2)", replaceable: true },
+      detail: "the install folder already has a folder named RJ000113",
+      conflict: { folderName: "RJ000113", keepBothName: "RJ000113 (2)", replaceable: true },
     }]);
     renderDrawer(libraryGateway({ installation }), { tab: "files", installs });
 
-    expect(await screen.findByText("Your install folder already has a folder named RJ137267.")).toBeTruthy();
-    expect(screen.getByText("Keep both installs this work as RJ137267 (2) and leaves the other folder as it is.")).toBeTruthy();
+    expect(await screen.findByText("Your install folder already has a folder named RJ000113.")).toBeTruthy();
+    expect(screen.getByText("Keep both installs this work as RJ000113 (2) and leaves the other folder as it is.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Replace" }));
     expect(installs.installArchive).not.toHaveBeenCalled();
     const confirm = screen.getByRole("alertdialog", {
-      name: "Delete the folder RJ137267 and everything in it, saves included, and install this work in its place?",
+      name: "Delete the folder RJ000113 and everything in it, saves included, and install this work in its place?",
     });
     fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
 
@@ -903,13 +903,13 @@ describe("LibraryManageDrawer", () => {
   it("replaces a taken folder only after the warning, and never another work's", async () => {
     const installation = gameInstallation();
     installation.detection.packageInspection = packageInspection();
-    const conflict = { folderName: "RJ137267", keepBothName: "RJ137267 (2)", replaceable: true };
+    const conflict = { folderName: "RJ000113", keepBothName: "RJ000113 (2)", replaceable: true };
     const failed: ScanInstall = {
       installationId: "installation-1",
       rootId: null,
       key: "",
-      name: "RJ137267.zip",
-      workCode: "RJ137267",
+      name: "RJ000113.zip",
+      workCode: "RJ000113",
       status: "failed",
       detail: null,
       conflict,
@@ -949,20 +949,20 @@ describe("LibraryManageDrawer", () => {
     const onClose = vi.fn();
     renderDrawer(libraryGateway(), { onClose });
 
-    await screen.findByRole("dialog", { name: "Kunoichi Red" });
+    await screen.findByRole("dialog", { name: "Kumquat Moths" });
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalled();
   });
 
   it("recommends the most confident start action, the first among equals", () => {
     const candidates = gameInstallation().detection.launchCandidates;
-    expect(recommendedKey(candidates)).toBe("launch_executable|path:KUNOICHI RED/Game.exe");
+    expect(recommendedKey(candidates)).toBe("launch_executable|path:KUMQUAT MOTHS/Game.exe");
     expect(recommendedKey([])).toBeNull();
   });
 });
 
 const works: Record<string, CatalogWork> = {
-  RJ01000002: work("RJ01000002", "Kunoichi Red"),
+  RJ01000002: work("RJ01000002", "Kumquat Moths"),
   RJ01000004: work("RJ01000004", "Her Secret"),
 };
 
@@ -1092,14 +1092,14 @@ function gameInstallation(): Installation {
       catalogIdentity: { workCode: "RJ01000002", confidence: "strong", reasonCodes: ["code_in_directory_name"] },
       suggestedStatus: "needs_review",
       contentItems: [
-        contentItem("KUNOICHI RED/Config.exe"),
-        contentItem("KUNOICHI RED/Game.exe"),
+        contentItem("KUMQUAT MOTHS/Config.exe"),
+        contentItem("KUMQUAT MOTHS/Game.exe"),
       ],
       launchCandidates: [
         {
           id: "launch-game",
           action: "launch_executable",
-          target: { kind: "relative_path", path: "KUNOICHI RED/Game.exe" },
+          target: { kind: "relative_path", path: "KUMQUAT MOTHS/Game.exe" },
           supportedPlatforms: ["windows"],
           confidence: "high",
           reasonCodes: ["preferred_executable_name"],
@@ -1107,7 +1107,7 @@ function gameInstallation(): Installation {
         {
           id: "launch-config",
           action: "launch_executable",
-          target: { kind: "relative_path", path: "KUNOICHI RED/Config.exe" },
+          target: { kind: "relative_path", path: "KUMQUAT MOTHS/Config.exe" },
           supportedPlatforms: ["windows"],
           confidence: "medium",
           reasonCodes: ["executable_candidate"],
@@ -1120,7 +1120,7 @@ function gameInstallation(): Installation {
       customTitle: null,
       preferredAction: {
         action: "launch_executable",
-        target: { kind: "relative_path", path: "KUNOICHI RED/Game.exe" },
+        target: { kind: "relative_path", path: "KUMQUAT MOTHS/Game.exe" },
       },
       contentItems: [],
       reviewedAt: "2026-10-08T09:00:00Z",

@@ -3,7 +3,7 @@
 //! install folder, archives unpacked and folders moved, before they join the
 //! Library.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use dla_domain::{
     installation::InstallationId, package::ArchiveRetentionPolicy, scanner::ScanSessionId,
@@ -13,7 +13,10 @@ use thiserror::Error;
 
 use crate::{
     package_preparation::sanitize_directory_name,
-    scan_findings::{ROOT_FINDING_KEY, ScanFinding, ScanFindingKind, ScanFindingState},
+    scan_findings::{
+        AddScanFinding, ROOT_FINDING_KEY, ScanFinding, ScanFindingKind, ScanFindingState,
+        work_to_add,
+    },
 };
 
 /// What the user asked to pick.
@@ -296,6 +299,45 @@ pub struct PlannedLibraryAddJob {
     pub item: LibraryAddItem,
 }
 
+/// The order the jobs run in: a base before the add-ons of the same batch
+/// that need it, so that they find it in the Library (ADR 0106); otherwise
+/// the order of the review list. `works` names each job's catalog work and
+/// `bases` the base of each add-on, by the add-on's code in lower case.
+pub fn bases_first(
+    planned: Vec<PlannedLibraryAddJob>,
+    works: &[Option<String>],
+    bases: &HashMap<String, String>,
+) -> Vec<PlannedLibraryAddJob> {
+    let mut job_of = HashMap::new();
+    for (index, work) in works.iter().enumerate() {
+        if let Some(work) = work {
+            job_of.entry(work.to_lowercase()).or_insert(index);
+        }
+    }
+    // How many bases of the batch come before a job; a cycle counts once.
+    let depth = |start: usize| {
+        let mut seen = HashSet::from([start]);
+        let mut current = start;
+        while let Some(next) = works
+            .get(current)
+            .and_then(Option::as_ref)
+            .and_then(|work| bases.get(&work.to_lowercase()))
+            .and_then(|base| job_of.get(&base.to_lowercase()).copied())
+            && seen.insert(next)
+        {
+            current = next;
+        }
+        seen.len() - 1
+    };
+    let mut ordered = planned
+        .into_iter()
+        .enumerate()
+        .map(|(index, job)| (depth(index), index, job))
+        .collect::<Vec<_>>();
+    ordered.sort_by_key(|(depth, index, _)| (*depth, *index));
+    ordered.into_iter().map(|(_, _, job)| job).collect()
+}
+
 /// One "+ Add": the picked sources, what scanning them found, and the jobs
 /// that bring the chosen works in. Each change bumps the revision.
 #[derive(Clone, Debug)]
@@ -453,6 +495,33 @@ impl LibraryAddBatch {
         self.settle_adding();
         self.touch();
         Ok(planned)
+    }
+
+    /// The catalog work each planned job would give the Library an entry
+    /// of, as the add-on rule reads it (ADR 0106); none for a work added as
+    /// unknown.
+    pub fn planned_works(&self, planned: &[PlannedLibraryAddJob]) -> Vec<Option<String>> {
+        planned
+            .iter()
+            .map(|job| {
+                self.view
+                    .findings
+                    .iter()
+                    .find(|found| {
+                        found.source_id == job.item.source_id && found.finding.key == job.item.key
+                    })
+                    .and_then(|found| {
+                        work_to_add(
+                            &found.finding,
+                            &AddScanFinding {
+                                key: job.item.key.clone(),
+                                work_code: job.item.work_code.clone(),
+                                unknown: job.item.unknown,
+                            },
+                        )
+                    })
+            })
+            .collect()
     }
 
     pub fn job_running(&mut self, index: usize) {
@@ -626,6 +695,91 @@ mod tests {
             work_code: None,
             unknown: false,
         }
+    }
+
+    fn planned(keys: &[&str]) -> Vec<PlannedLibraryAddJob> {
+        keys.iter()
+            .enumerate()
+            .map(|(index, key)| PlannedLibraryAddJob {
+                index,
+                item: item("source-1", key),
+            })
+            .collect()
+    }
+
+    fn keys(planned: &[PlannedLibraryAddJob]) -> Vec<&str> {
+        planned.iter().map(|job| job.item.key.as_str()).collect()
+    }
+
+    #[test]
+    fn bases_run_before_the_add_ons_of_the_same_batch_that_need_them() {
+        let works = ["RJ01000003", "RJ01000005", "RJ01000002", "RJ01000001"]
+            .map(|code| Some(code.to_owned()));
+        let bases = HashMap::from([
+            ("rj01000003".to_owned(), "RJ01000002".to_owned()),
+            ("rj01000002".to_owned(), "rj01000001".to_owned()),
+            ("rj01000005".to_owned(), "RJ01000009".to_owned()),
+        ]);
+
+        let ordered = bases_first(
+            planned(&["third", "alone", "second", "first"]),
+            &works,
+            &bases,
+        );
+
+        assert_eq!(keys(&ordered), ["alone", "first", "second", "third"]);
+        assert_eq!(
+            ordered.iter().map(|job| job.index).collect::<Vec<_>>(),
+            [1, 3, 2, 0]
+        );
+    }
+
+    #[test]
+    fn a_batch_without_add_ons_runs_in_the_order_of_its_list() {
+        let works = [
+            Some("RJ01000002".to_owned()),
+            None,
+            Some("RJ01000001".to_owned()),
+        ];
+        let ordered = bases_first(planned(&["b", "own", "a"]), &works, &HashMap::new());
+        assert_eq!(keys(&ordered), ["b", "own", "a"]);
+
+        // Add-ons that need each other keep their order; neither is let in.
+        let works = [Some("RJ01000002".to_owned()), Some("RJ01000003".to_owned())];
+        let bases = HashMap::from([
+            ("rj01000002".to_owned(), "RJ01000003".to_owned()),
+            ("rj01000003".to_owned(), "RJ01000002".to_owned()),
+        ]);
+        let ordered = bases_first(planned(&["x", "y"]), &works, &bases);
+        assert_eq!(keys(&ordered), ["x", "y"]);
+    }
+
+    #[test]
+    fn a_planned_job_names_the_work_it_adds_and_none_when_added_as_unknown() {
+        let mut batch = batch();
+        batch.source_done(
+            "source-1",
+            ScanSessionId("session-1".to_owned()),
+            vec![
+                found("source-1", "a", LibraryAddPlacement::Move),
+                found("source-1", "b", LibraryAddPlacement::Unpack),
+            ],
+        );
+        batch.source_done(
+            "source-2",
+            ScanSessionId("session-2".to_owned()),
+            Vec::new(),
+        );
+        let mut own = item("source-1", "b");
+        own.unknown = true;
+        let mut picked = item("source-1", "a");
+        picked.work_code = Some("RJ01000004".to_owned());
+        let planned = batch.confirm(vec![picked, own], false).expect("confirmed");
+
+        assert_eq!(
+            batch.planned_works(&planned),
+            [Some("RJ01000004".to_owned()), None]
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PresentationProvider } from "../../preferences/PresentationProvider";
 import type { Installation } from "../library/types";
 import type { ScanInstallGateway, UpdateOnThisPc } from "../scanner/types";
+import { DeliverySignInProvider } from "./DeliverySignInProvider";
 import { GameUpdateNotice } from "./GameUpdateNotice";
 import type { DeliveryGateway, DeliveryJob, DeliveryView } from "./types";
 
@@ -16,7 +17,7 @@ afterEach(() => {
 });
 
 const installation = {
-  rootPath: "/games/.dla-downloads/RJ01641149",
+  rootPath: "/games/.dla-downloads/RJ00000107",
   detection: {
     packageInspection: {
       catalogRelease: { romPosition: 0, romCount: 2, name: "x.zip", version: "1.11", updateDate: "2026-11-12" },
@@ -38,7 +39,8 @@ function gateways(delivery: DeliveryView) {
     delivery: {
       read: vi.fn().mockResolvedValue(delivery),
       subscribe: vi.fn().mockReturnValue(() => undefined),
-      updateInstallation: vi.fn().mockResolvedValue({ ...delivery, revision: 2 }),
+      signIn: vi.fn().mockResolvedValue({ ...delivery, account: "dla-user", revision: 2 }),
+      updateInstallation: vi.fn().mockResolvedValue({ ...delivery, revision: 3 }),
     } as unknown as DeliveryGateway,
   };
 }
@@ -55,7 +57,7 @@ function Providers({ children }: { children: ReactNode }) {
 const archiveOnThisPc: UpdateOnThisPc = {
   sessionId: "session-1",
   key: "package:entry:new",
-  name: "RJ01641149 new.zip",
+  name: "RJ00000107 new.zip",
   folder: "/home/user/My Works",
   release: { day: "2026-12-01", version: "1.12" },
 };
@@ -78,17 +80,19 @@ function renderNotice(
 ) {
   return render(
     <Providers>
-      <GameUpdateNotice
-        installationId="installation-1"
-        workCode="RJ01641149"
-        latest={newest}
-        downloadBytes={1503238553}
-        showsProgress={showsProgress}
-        installs={onThisPc.installs}
-        onFindOnThisPc={onThisPc.onFindOnThisPc}
-        gateway={gateway.library}
-        deliveryGateway={gateway.delivery}
-      />
+      <DeliverySignInProvider gateway={gateway.delivery}>
+        <GameUpdateNotice
+          installationId="installation-1"
+          workCode="RJ00000107"
+          latest={newest}
+          downloadBytes={1503238553}
+          showsProgress={showsProgress}
+          installs={onThisPc.installs}
+          onFindOnThisPc={onThisPc.onFindOnThisPc}
+          gateway={gateway.library}
+          deliveryGateway={gateway.delivery}
+        />
+      </DeliverySignInProvider>
     </Providers>,
   );
 }
@@ -145,7 +149,7 @@ describe("GameUpdateNotice", () => {
     first.unmount();
 
     const running = gateways(view({
-      jobs: [{ id: "job", workCode: "RJ01641149", status: "downloading" } as unknown as DeliveryJob],
+      jobs: [{ id: "job", workCode: "RJ00000107", status: "downloading" } as unknown as DeliveryJob],
     }));
     const second = renderNotice(running);
     await waitFor(() => expect(running.library.readInstallation).toHaveBeenCalled());
@@ -168,7 +172,7 @@ describe("GameUpdateNotice", () => {
 
     const question = updateWindow();
     expect(within(question).getByRole("button", {
-      name: /This PC.*RJ01641149 new\.zip in My Works\. The file stays where it is\./,
+      name: /This PC.*RJ00000107 new\.zip in My Works\. The file stays where it is\./,
     })).toHaveProperty("ariaPressed", "true");
     expect(within(question).getByRole("button", { name: /Sign in to the Archive/ }))
       .toHaveProperty("ariaPressed", "false");
@@ -197,6 +201,25 @@ describe("GameUpdateNotice", () => {
     expect(gateway.delivery.updateInstallation).not.toHaveBeenCalled();
   });
 
+  it("signs in through the launcher's one sign-in window, then downloads as answered", async () => {
+    const gateway = gateways(view({ account: null }));
+    renderNotice(gateway);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Update" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Delete it once the new version is in place" }));
+    confirm();
+
+    const signIn = await screen.findByRole("dialog", { name: "Sign in to the Archive" });
+    expect(screen.getAllByRole("dialog", { name: "Sign in to the Archive" })).toHaveLength(1);
+    fireEvent.change(within(signIn).getByLabelText("Username"), { target: { value: "dla-user" } });
+    fireEvent.change(within(signIn).getByLabelText("Password"), { target: { value: "correct-horse-7319" } });
+    fireEvent.click(within(signIn).getByRole("button", { name: "Sign in" }));
+
+    await waitFor(() => expect(gateway.delivery.updateInstallation).toHaveBeenCalledWith("installation-1", false));
+    expect(gateway.delivery.signIn).toHaveBeenCalledWith("dla-user", "correct-horse-7319", false);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("downloads for someone signed in, and still offers a scan of this computer", async () => {
     const gateway = gateways(view());
     const onFindOnThisPc = vi.fn();
@@ -214,7 +237,7 @@ describe("GameUpdateNotice", () => {
     const running = gateways(view({
       jobs: [{
         id: "job",
-        workCode: "RJ01641149",
+        workCode: "RJ00000107",
         status: "installing",
         archives: [],
         receivedBytes: 0,

@@ -3,7 +3,7 @@
 .reader-overlay {
   position: fixed;
   inset: 0;
-  z-index: 120;
+  z-index: var(--layer-window);
   display: flex;
   background: var(--reader-ground, #0b0a0e);
   animation: reader-overlay-in 180ms cubic-bezier(0, 0, 0.2, 1);
@@ -665,7 +665,7 @@
 
 .reader-open-error {
   position: fixed;
-  z-index: 130;
+  z-index: var(--layer-notice);
   right: 24px;
   bottom: 24px;
   display: flex;

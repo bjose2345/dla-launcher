@@ -1025,7 +1025,14 @@ mod tests {
         let file = File::open(destination).expect("open bundle");
         let mut archive = zip::ZipArchive::new(file).expect("read bundle");
         let names = (0..archive.len())
-            .map(|index| archive.by_index(index).expect("entry").name().to_owned())
+            .map(|index| {
+                archive
+                    .by_index(index)
+                    .expect("entry")
+                    .name()
+                    .expect("name")
+                    .into_owned()
+            })
             .collect::<Vec<_>>();
         assert!(names.iter().any(|name| name == "report.txt"));
         assert!(names.iter().any(|name| name == "manifest.json"));

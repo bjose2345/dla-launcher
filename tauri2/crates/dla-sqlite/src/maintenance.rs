@@ -1,6 +1,6 @@
 use dla_application::maintenance::{LibraryMaintenanceError, LibraryMaintenanceStore};
 use dla_domain::{
-    installation::InstallationId,
+    installation::{InstallationId, InstallationOverrides},
     maintenance::{InstallationHealthIssue, InstallationHealthReport, InstallationHealthState},
 };
 use rusqlite::{OptionalExtension, Row, params, params_from_iter, types::Type};
@@ -8,7 +8,18 @@ use rusqlite::{OptionalExtension, Row, params, params_from_iter, types::Type};
 use crate::{
     SqliteLibraryStore,
     applied_fix::{FIX_CHANGING, IN_PLAY},
+    installation::read_full_installation,
 };
+
+/// The tables a scan writes for an installation, and the health report the
+/// launcher writes for it: none of them holds anything of the player's.
+const READING_TABLES: [&str; 5] = [
+    "library_content_item",
+    "library_launch_candidate",
+    "library_package_inspection",
+    "library_installation_override",
+    "library_installation_health",
+];
 
 impl LibraryMaintenanceStore for SqliteLibraryStore {
     fn read_installation_health(
@@ -141,6 +152,53 @@ impl LibraryMaintenanceStore for SqliteLibraryStore {
             } else {
                 Err(rusqlite::Error::QueryReturnedNoRows)
             }
+        })
+        .map_err(LibraryMaintenanceError::persistence)
+    }
+
+    fn remove_unused_reading(
+        &self,
+        installation_id: &InstallationId,
+    ) -> Result<bool, LibraryMaintenanceError> {
+        self.with_connection(|connection| {
+            let transaction = connection.transaction()?;
+            let Some(installation) = read_full_installation(&transaction, installation_id)? else {
+                return Ok(false);
+            };
+            if installation.overrides != InstallationOverrides::default() {
+                return Ok(false);
+            }
+            // Every table that refers to installations, also those added
+            // after this rule was written, counts unless a scan wrote it.
+            let referring = transaction
+                .prepare(
+                    "SELECT m.name, f.\"from\"
+                     FROM sqlite_master AS m, pragma_foreign_key_list(m.name) AS f
+                     WHERE m.type = 'table' AND f.\"table\" = 'library_installation'",
+                )?
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (table, column) in referring {
+                if READING_TABLES.contains(&table.as_str()) {
+                    continue;
+                }
+                let held: bool = transaction.query_row(
+                    &format!("SELECT EXISTS(SELECT 1 FROM \"{table}\" WHERE \"{column}\" = ?1)"),
+                    params![installation_id.0],
+                    |row| row.get(0),
+                )?;
+                if held {
+                    return Ok(false);
+                }
+            }
+            transaction.execute(
+                "DELETE FROM library_installation WHERE installation_id = ?1",
+                params![installation_id.0],
+            )?;
+            transaction.commit()?;
+            Ok(true)
         })
         .map_err(LibraryMaintenanceError::persistence)
     }
@@ -356,6 +414,87 @@ mod tests {
                 .expect("read removed health")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_reading_goes_only_while_the_player_has_nothing_on_it() {
+        let directory = tempdir().expect("temporary directory");
+        let store = SqliteLibraryStore::open(&directory.path().join("library.sqlite"))
+            .expect("library store");
+        let reading = |id: &str| {
+            let reading = Installation {
+                id: InstallationId(id.to_owned()),
+                overrides: InstallationOverrides::default(),
+                ..installation()
+            };
+            InstallationStore::create(&store, &reading).expect("create reading");
+            reading.id
+        };
+        let remove = |id: &InstallationId| {
+            LibraryMaintenanceStore::remove_unused_reading(&store, id).expect("remove reading")
+        };
+        let present =
+            |id: &InstallationId| InstallationStore::read(&store, id).expect("read").is_some();
+
+        let untouched = reading("untouched");
+        assert!(remove(&untouched));
+        assert!(!present(&untouched));
+        assert!(!remove(&untouched));
+
+        // What the launcher works out for itself goes with it.
+        let checked = reading("checked");
+        LibraryMaintenanceStore::save_installation_health(
+            &store,
+            &InstallationHealthReport {
+                installation_id: checked.clone(),
+                state: InstallationHealthState::Repairable,
+                managed: false,
+                repairable: false,
+                checked_root: "/library/work".to_owned(),
+                expected_files: 1,
+                present_files: 0,
+                missing_files: 1,
+                modified_files: 0,
+                inaccessible_files: 0,
+                unexpected_files: 0,
+                issues: Vec::new(),
+                checked_at: "2026-08-16T01:00:00Z".to_owned(),
+            },
+        )
+        .expect("save health");
+        assert!(remove(&checked));
+        assert!(!present(&checked));
+
+        let reviewed = reading("reviewed");
+        InstallationStore::replace_overrides(
+            &store,
+            &reviewed,
+            &InstallationOverrides {
+                reviewed_at: Some("2026-08-16T01:00:00Z".to_owned()),
+                ..InstallationOverrides::default()
+            },
+            InstallationStatus::NeedsReview,
+            "2026-08-16T01:00:00Z",
+        )
+        .expect("review");
+        assert!(!remove(&reviewed));
+        assert!(present(&reviewed));
+
+        let read = reading("read");
+        store
+            .with_connection(|connection| {
+                connection.execute(
+                    "INSERT INTO library_media_resume
+                     (installation_id, action_kind, relative_path, position_ms, duration_ms,
+                      completed, updated_at)
+                     VALUES (?1, 'read_images', 'page-01.png', 7, 20, 0, ?2)",
+                    params![read.0, "2026-08-16T01:00:00Z"],
+                )?;
+                Ok(())
+            })
+            .expect("resume state");
+        assert!(!remove(&read));
+        assert!(present(&read));
     }
 
     fn installation() -> Installation {

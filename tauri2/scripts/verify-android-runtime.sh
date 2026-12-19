@@ -86,7 +86,7 @@ start_link() {
 
 printf 'Installing Android debug APK\n'
 "${adb[@]}" install -r "${apk}" >/dev/null
-cold_link="dla-launcher://works/RJ01326398"
+cold_link="dla-launcher://works/RJ00000104"
 cold_pid=""
 for cycle in $(seq 1 "${cold_cycles}"); do
   printf 'Checking a clean cold read-only Intent (%s/%s)\n' "${cycle}" "${cold_cycles}"
@@ -96,7 +96,7 @@ for cycle in $(seq 1 "${cold_cycles}"); do
   start_link android.intent.action.VIEW "${cold_link}"
   cold_pid="$(android_wait_for_pid "${package}")"
   android_connect_webview "${cold_pid}" "${cdp_port}"
-  wait_for_route "http://tauri.localhost/works/RJ01326398"
+  wait_for_route "http://tauri.localhost/works/RJ00000104"
   wait_for_delivery
 done
 
@@ -107,9 +107,9 @@ fi
 
 printf 'Checking a warm read-only Intent\n'
 "${adb[@]}" logcat -c
-start_link android.intent.action.VIEW "dla-launcher://works/BJ009272"
+start_link android.intent.action.VIEW "dla-launcher://works/BJ000101"
 warm_pid="$(android_wait_for_pid "${package}")"
-wait_for_route "http://tauri.localhost/works/BJ009272"
+wait_for_route "http://tauri.localhost/works/BJ000101"
 wait_for_delivery
 if [[ "${warm_pid}" != "${cold_pid}" ]]; then
   echo "warm Intent restarted the launcher process" >&2
@@ -119,15 +119,15 @@ fi
 printf 'Checking malformed and write-capable Intent rejection\n'
 "${adb[@]}" logcat -c
 invalid_links=(
-  'dla-launcher://works/RJ01326398?launch=true'
-  'dla-launcher://works/RJ01326398#section'
-  'dla-launcher://works/RJ01326398/'
-  'dla-launcher://works/RJ01326398/extra'
-  'dla-launcher://works/%52J01326398'
-  'dla-launcher://works/%2e/RJ01326398'
-  'dla-launcher://scanner/RJ01326398'
-  'dla-launcher://import/RJ01326398'
-  'dla-launcher://launch/RJ01326398'
+  'dla-launcher://works/RJ00000104?launch=true'
+  'dla-launcher://works/RJ00000104#section'
+  'dla-launcher://works/RJ00000104/'
+  'dla-launcher://works/RJ00000104/extra'
+  'dla-launcher://works/%52J00000104'
+  'dla-launcher://works/%2e/RJ00000104'
+  'dla-launcher://scanner/RJ00000104'
+  'dla-launcher://import/RJ00000104'
+  'dla-launcher://launch/RJ00000104'
   'dla-launcher://works/RJ1234'
 )
 for link in "${invalid_links[@]}"; do
@@ -137,7 +137,7 @@ for link in "${invalid_links[@]}"; do
     -a android.intent.action.VIEW \
     -c android.intent.category.BROWSABLE \
     -d "${link}" >/dev/null
-  wait_for_route "http://tauri.localhost/works/BJ009272"
+  wait_for_route "http://tauri.localhost/works/BJ000101"
 done
 if "${adb[@]}" logcat -d -v brief | grep -q 'read_only_deep_link_delivered'; then
   echo "an unsupported Intent crossed the native navigation boundary" >&2

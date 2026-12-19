@@ -20,6 +20,9 @@ export { manageTabs, type ManageTab } from "./types";
 export { MediaSessionPage } from "./MediaSessionPage";
 export { LaunchActivityList, formatDuration, launchStatusLabel } from "./LaunchHistory";
 export type {
+  AddonNeed,
+  AddonRelationType,
+  AddonWork,
   ArchiveRetentionPolicy,
   AudioWaveform,
   FileNameReport,
@@ -81,6 +84,9 @@ export type {
   QuickExitOffer,
   StartProgramChoice,
   StartProgramOption,
+  InstalledAddon,
+  LibraryAddon,
+  WorkAddons,
   PersonalizedRecommendationItem,
   PackageDestinationConflictPolicy,
   PackageDestinationPreview,

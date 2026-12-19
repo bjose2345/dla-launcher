@@ -9,3 +9,9 @@ export {
   type SettingsRouteSearch,
   type SettingsTab,
 } from "./settingsRoute";
+export { LauncherUpdateNotice } from "./LauncherUpdateNotice";
+export {
+  launcherUpdateWaits,
+  useLauncherUpdate,
+  type LauncherUpdateGateway,
+} from "./launcherUpdate";

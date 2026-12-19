@@ -17,9 +17,11 @@ use walkdir::WalkDir;
 
 use crate::installer::{
     INSTALLATION_MARKER, REPLACEMENT_MARKER, SOURCE_CLEANUP_MARKER, STAGING_MARKER,
-    SourceCleanupMarker, commit_replacement, read_installation_marker, read_staging_marker,
-    validate_owned_installation,
+    SourceCleanupMarker, StagingMarker, commit_replacement, read_installation_marker,
+    read_staging_marker, validate_owned_installation,
 };
+
+const STAGE_PREFIX: &str = ".dla-stage-";
 
 #[derive(Default)]
 pub struct DesktopLibraryMaintenance;
@@ -391,15 +393,9 @@ fn cleanup_destination_parent(
         if !metadata.is_dir() || metadata.file_type().is_symlink() {
             continue;
         }
-        if name.starts_with(".dla-stage-") {
-            let operation_id = abandoned_operation_id(&name, ".dla-stage-");
-            let marker = read_staging_marker(&path).ok();
-            let owned = operation_id
-                .zip(marker.as_ref())
-                .is_some_and(|(operation_id, marker)| {
-                    marker.operation_id == operation_id
-                        && known_installations.contains(&marker.installation_id)
-                });
+        if name.starts_with(STAGE_PREFIX) {
+            let owned = stage_marker(&path, &name)
+                .is_some_and(|marker| known_installations.contains(&marker.installation_id));
             if owned {
                 fs::remove_dir_all(&path).map_err(LibraryMaintenanceError::adapter)?;
                 report.removed_staging_directories += 1;
@@ -437,6 +433,64 @@ fn cleanup_destination_parent(
         }
     }
     Ok(())
+}
+
+/// The marker of a stage folder an unpack made, when the operation its name
+/// carries is the one its marker names.
+fn stage_marker(path: &Path, name: &str) -> Option<StagingMarker> {
+    let operation_id = abandoned_operation_id(name, STAGE_PREFIX)?;
+    read_staging_marker(path)
+        .ok()
+        .filter(|marker| marker.operation_id == operation_id)
+}
+
+/// Deletes the stage folders that unpacks of `installation_id` cut short
+/// left directly in `parent`, all but the one of the `running` operation.
+/// Links and anything without a matching marker stay. Every folder is tried;
+/// the first failure is returned.
+pub(crate) fn remove_cut_short_unpacks(
+    parent: &Path,
+    installation_id: &InstallationId,
+    running: Option<&str>,
+) -> std::io::Result<usize> {
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    let mut abandoned = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(STAGE_PREFIX) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            continue;
+        }
+        if stage_marker(&path, &name).is_some_and(|marker| {
+            &marker.installation_id == installation_id
+                && running != Some(marker.operation_id.as_str())
+        }) {
+            abandoned.push(path);
+        }
+    }
+    let mut removed = 0;
+    let mut failed = None;
+    for path in abandoned {
+        match fs::remove_dir_all(&path) {
+            Ok(()) => removed += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                failed.get_or_insert(error);
+            }
+        }
+    }
+    failed.map_or(Ok(removed), Err)
 }
 
 fn abandoned_operation_id<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
@@ -550,12 +604,17 @@ fn restore_source_quarantine(
 mod tests {
     use std::fs::File;
 
-    use dla_application::maintenance::LibraryMaintenanceFilesystem;
+    use dla_application::{
+        maintenance::LibraryMaintenanceFilesystem, package_preparation::PackageInstaller,
+    };
     use dla_domain::maintenance::ExpectedInstallationFile;
     use tempfile::tempdir;
 
     use super::*;
-    use crate::installer::{InstallationMarker, SourceCleanupMarker, StagingMarker};
+    use crate::{
+        DesktopPackageInstaller,
+        installer::{InstallationMarker, SourceCleanupMarker},
+    };
 
     #[test]
     fn verification_reports_missing_and_modified_files_without_counting_metadata() {
@@ -738,6 +797,121 @@ mod tests {
         assert!(!quarantine.exists());
         assert_eq!(report.restored_source_files, 1);
         assert!(report.retained_paths.is_empty());
+    }
+
+    /// A stage folder as an unpack makes it, with what it unpacked so far.
+    fn stage(parent: &Path, operation_id: &str, installation_id: &str) -> PathBuf {
+        let stage = parent.join(format!("{STAGE_PREFIX}{operation_id}-{}", Uuid::new_v4()));
+        fs::create_dir_all(stage.join("data")).expect("stage");
+        serde_json::to_writer(
+            File::create(stage.join(STAGING_MARKER)).expect("staging marker"),
+            &StagingMarker {
+                operation_id: operation_id.to_owned(),
+                installation_id: InstallationId(installation_id.to_owned()),
+            },
+        )
+        .expect("write staging marker");
+        fs::write(stage.join("data/partial.bin"), b"partial").expect("partial");
+        stage
+    }
+
+    #[test]
+    fn only_the_cut_short_unpacks_of_one_installation_go() {
+        let directory = tempdir().expect("temporary directory");
+        let parent = directory.path().join("games");
+        fs::create_dir(&parent).expect("install folder");
+        let work = InstallationId("installation-work".to_owned());
+        let operation = || Uuid::new_v4().to_string();
+
+        let cut_short = [
+            stage(&parent, &operation(), &work.0),
+            stage(&parent, &operation(), &work.0),
+        ];
+        let running_operation = operation();
+        let running = stage(&parent, &running_operation, &work.0);
+        let another_work = stage(&parent, &operation(), "installation-other");
+        let unmarked = parent.join(format!("{STAGE_PREFIX}{}-{}", operation(), Uuid::new_v4()));
+        fs::create_dir(&unmarked).expect("unmarked");
+        let renamed = stage(&parent, &operation(), &work.0);
+        let mismatched = parent.join(format!("{STAGE_PREFIX}{}-{}", operation(), Uuid::new_v4()));
+        fs::rename(&renamed, &mismatched).expect("rename");
+        // Other folders the launcher leaves beside games, with a marker that
+        // would match.
+        let others = [
+            format!("{STAGE_PREFIX}add-{}", Uuid::new_v4()),
+            format!(".dla-backup-{}-{}", operation(), Uuid::new_v4()),
+            format!(".dla-repair-{}-{}", operation(), Uuid::new_v4()),
+            format!(".dla-fix-{}", operation()),
+        ]
+        .map(|name| {
+            let made = stage(directory.path(), &operation(), &work.0);
+            let path = parent.join(name);
+            fs::rename(made, &path).expect("other folder");
+            path
+        });
+        let file = parent.join(format!("{STAGE_PREFIX}{}-{}", operation(), Uuid::new_v4()));
+        fs::write(&file, b"a file").expect("file");
+        let deeper = stage(&parent.join("Work"), &operation(), &work.0);
+        // The version in use, which an update unpacks beside.
+        let installed = parent.join("RJ01000001 (1.0)");
+        fs::create_dir_all(&installed).expect("installed");
+        write_installation_marker(&installed, &work);
+        fs::write(installed.join("Game.exe"), b"game").expect("game");
+        let elsewhere = tempdir().expect("elsewhere");
+        let linked = stage(elsewhere.path(), &operation(), &work.0);
+        #[cfg(unix)]
+        let link = {
+            let link = parent.join(format!("{STAGE_PREFIX}{}-{}", operation(), Uuid::new_v4()));
+            std::os::unix::fs::symlink(&linked, &link).expect("link");
+            link
+        };
+
+        let removed = DesktopPackageInstaller::new()
+            .remove_cut_short_unpacks(&parent.to_string_lossy(), &work, Some(&running_operation))
+            .expect("removed");
+
+        assert_eq!(removed, 2);
+        assert!(cut_short.iter().all(|stage| !stage.exists()));
+        for kept in [&running, &another_work, &mismatched, &deeper, &linked]
+            .into_iter()
+            .chain(&others)
+        {
+            assert!(kept.join("data/partial.bin").is_file(), "{kept:?}");
+        }
+        assert!(unmarked.is_dir());
+        assert_eq!(fs::read(&file).expect("file"), b"a file");
+        assert_eq!(fs::read(installed.join("Game.exe")).expect("game"), b"game");
+        #[cfg(unix)]
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("link")
+                .file_type()
+                .is_symlink()
+        );
+
+        // Nothing is read through a linked folder, and a folder that is not
+        // there holds nothing to delete.
+        #[cfg(unix)]
+        {
+            let linked_parent = directory.path().join("linked games");
+            std::os::unix::fs::symlink(elsewhere.path(), &linked_parent).expect("link");
+            assert!(
+                DesktopPackageInstaller::new()
+                    .remove_cut_short_unpacks(&linked_parent.to_string_lossy(), &work, None)
+                    .is_err()
+            );
+            assert!(linked.is_dir());
+        }
+        assert_eq!(
+            DesktopPackageInstaller::new()
+                .remove_cut_short_unpacks(
+                    &directory.path().join("gone").to_string_lossy(),
+                    &work,
+                    None,
+                )
+                .expect("nothing"),
+            0
+        );
     }
 
     fn write_installation_marker(root: &Path, installation_id: &InstallationId) {

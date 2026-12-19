@@ -170,6 +170,17 @@ describe("AppShell", () => {
     });
   });
 
+  it("marks a nav item with a dot and says what waits there", async () => {
+    renderShell(navigation.map((item) => (
+      item.to === "/settings" ? { ...item, dot: "Settings, update ready" } : item
+    )));
+
+    const link = await screen.findByRole("link", { name: "Settings, update ready" });
+    expect(link.querySelector(".app-nav-label")?.textContent).toBe("Settings");
+    expect(link.querySelector(".app-nav-dot")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Library" }).querySelector(".app-nav-dot")).toBeNull();
+  });
+
   it("keeps the corner to the mark alone, with the candidate as its tooltip", async () => {
     renderShell();
 

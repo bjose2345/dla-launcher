@@ -37,8 +37,8 @@ describe("refreshAfterCatalogOperation", () => {
       catalogKeys.work("RJ000001"),
       catalogKeys.recommendations("RJ000001"),
       catalogKeys.romContents("RJ000001", 0),
-      catalogKeys.search("text", "", 1),
-      catalogKeys.searchShortcuts("te"),
+      catalogKeys.search("text", "", "relevance", "any", 1),
+      catalogKeys.searchSuggestions("te"),
       catalogKeys.searchIndex,
     ];
     for (const key of keys) queryClient.setQueryData(key, {});

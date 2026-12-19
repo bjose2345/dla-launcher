@@ -1,0 +1,182 @@
+/* Add-on works (ADR 0106): the "Requires" link of the Work data, the type
+   chip and "Requires" row of the Library card (its colour from the relation
+   families in work-detail.css), the line of a Scanner or "+ Add" row that
+   says where the base stands, the notice of an installed add-on, the row of
+   a base's installed add-ons, and the installed mark of related works. */
+
+/* The base's title gives way, cut short, and its arrow stays beside it. */
+.work-data-panel .addon-requires-row dt {
+  flex: none;
+}
+
+.work-data-panel .addon-requires-row dd {
+  display: flex;
+  min-width: 0;
+  justify-content: flex-end;
+}
+
+.addon-requires-link {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: baseline;
+  gap: 0.3em;
+  color: var(--color-warning);
+}
+
+.addon-requires-link > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.addon-requires-link > span:last-child {
+  flex: none;
+}
+
+.library-feature-meta .library-feature-relation {
+  border-color: color-mix(in oklch, var(--relation-color) 55%, transparent);
+  background: color-mix(in oklch, var(--relation-color) 12%, transparent);
+  color: var(--relation-color);
+}
+
+.addon-base-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-base-content);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 750;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklch, #a88bfa 55%, transparent);
+  text-underline-offset: 3px;
+}
+
+.addon-base-link:hover {
+  text-decoration-color: #a88bfa;
+}
+
+.addon-base-status {
+  margin: 0;
+  color: var(--app-muted);
+  font-size: 0.78rem;
+}
+
+.addon-base-held,
+.addon-base-installing,
+.addon-base-missing {
+  font-weight: 750;
+}
+
+.addon-base-held {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-success);
+}
+
+.addon-base-held svg {
+  width: 13px;
+  height: 13px;
+}
+
+.addon-base-missing {
+  color: var(--color-warning);
+}
+
+.addon-notice {
+  display: flex;
+  max-width: 560px;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 14px 0 0;
+  color: var(--app-muted);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.addon-notice svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: #a88bfa;
+}
+
+.addon-readme {
+  min-height: 46px;
+}
+
+.addon-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.addon-row-label {
+  margin-right: 2px;
+  color: var(--app-muted);
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.addon-row-thumb {
+  position: relative;
+  display: grid;
+  width: 34px;
+  height: 34px;
+  overflow: hidden;
+  place-items: center;
+  padding: 0;
+  border: 1px solid #2d3039;
+  border-radius: 8px;
+  background: color-mix(in oklch, #a88bfa 15%, #191b21);
+  cursor: pointer;
+  transition: border-color 200ms ease, transform 220ms cubic-bezier(0.34, 1.3, 0.5, 1);
+}
+
+.addon-row-thumb:hover,
+.addon-row-thumb:focus-visible {
+  border-color: #a88bfa;
+  transform: translateY(-2px);
+}
+
+.addon-row-thumb img,
+.addon-row-thumb .addon-row-placeholder {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.addon-row-thumb img {
+  object-fit: cover;
+}
+
+.related-installed {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #4fd39a;
+  font-size: 0.68rem;
+  font-weight: 750;
+}
+
+.related-installed svg {
+  width: 12px;
+  height: 12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .addon-row-thumb {
+    transition: none;
+  }
+
+  .addon-row-thumb:hover,
+  .addon-row-thumb:focus-visible {
+    transform: none;
+  }
+}

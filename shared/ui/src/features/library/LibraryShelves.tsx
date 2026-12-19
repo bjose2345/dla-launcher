@@ -24,6 +24,7 @@ import {
   libraryDisplayTitle,
   resumePlaceLabel,
 } from "./libraryHome";
+import { addonPrimaryAction } from "./addons";
 import { effectiveIdentity } from "./libraryPresentation";
 import { useOwnWork } from "./ownWorkDetails";
 import {
@@ -45,6 +46,8 @@ interface LibraryShelvesProps {
   preparedByInstallation: Map<string, PreparedPackageInstallation | null>;
   inLens: (installationId: string) => boolean;
   blockedExecutableInstallations: ReadonlySet<string>;
+  /** The entries whose work is an add-on, which start only what the player chose (ADR 0106). */
+  addonInstallations?: ReadonlySet<string>;
   /** The work shown in the featured spot, marked on its card. */
   selectedId?: string | null;
   onSelect: (installationId: string) => void;
@@ -68,6 +71,7 @@ export function LibraryShelves({
   preparedByInstallation,
   inLens,
   blockedExecutableInstallations,
+  addonInstallations,
   selectedId,
   onSelect,
   onActivate,
@@ -77,6 +81,10 @@ export function LibraryShelves({
 }: LibraryShelvesProps) {
   const { locale, t } = usePresentation();
   const own = useOwnWork();
+  const addon = (installation: Installation) => addonInstallations?.has(installation.id) ?? false;
+  const opensFolder = (installation: Installation, action: LaunchActionKind | null) => (
+    action === null && addon(installation) && installation.status === "ready" && Boolean(onBrowse)
+  );
   const withMenu = (
     installation: Installation,
     key: string,
@@ -84,8 +92,9 @@ export function LibraryShelves({
     launch: { action: LaunchActionKind | null; disabled: boolean },
   ) => {
     const work = workForInstallation(installation, workByCode);
+    const actionLabel = t(launchLabelKey(launch.action, opensFolder(installation, launch.action)));
     const label = t("library.launchFor", {
-      action: t(launchLabelKey(launch.action)),
+      action: actionLabel,
       title: libraryDisplayTitle(installation, work, locale !== "ja-JP"),
     });
     return (
@@ -99,7 +108,7 @@ export function LibraryShelves({
           disabled={launch.disabled}
           onClick={() => onActivate(installation.id, launch.action)}
         >
-          <span className="library-shelf-card-launch-label" aria-hidden="true">{t(launchLabelKey(launch.action))}</span>
+          <span className="library-shelf-card-launch-label" aria-hidden="true">{actionLabel}</span>
           <ArrowRight aria-hidden="true" />
         </button>
         <LibraryWorkMenu
@@ -143,7 +152,7 @@ export function LibraryShelves({
           onSelect={() => onSelect(installation.id)}
         />
       ), {
-        action: activity.action,
+        action: addon(installation) ? addonPrimaryAction(installation) : activity.action,
         disabled: blockedExecutableInstallations.has(installation.id)
           || (activity.kind === "executable_launch" && activity.active),
       })),
@@ -154,14 +163,14 @@ export function LibraryShelves({
       help: "library.shelf.neverLaunchedHelp",
       icon: Sparkles,
       content: neverLaunched.map((installation) => {
-        const action = installationPrimaryAction(
-          installation,
-          preparedByInstallation.get(installation.id),
-        );
+        const action = addon(installation)
+          ? addonPrimaryAction(installation)
+          : installationPrimaryAction(installation, preparedByInstallation.get(installation.id));
         return withMenu(installation, installation.id, (
           <NeverLaunchedShelfCard
             installation={installation}
             action={action}
+            opensFolder={opensFolder(installation, action)}
             work={workForInstallation(installation, workByCode)}
             selected={selectedId === installation.id}
             onSelect={() => onSelect(installation.id)}
@@ -299,12 +308,14 @@ function ResumeShelfCard({
 function NeverLaunchedShelfCard({
   installation,
   action,
+  opensFolder,
   work,
   selected,
   onSelect,
 }: {
   installation: Installation;
   action: LaunchActionKind | null;
+  opensFolder: boolean;
   work?: CatalogWork;
   selected: boolean;
   onSelect: () => void;
@@ -325,15 +336,16 @@ function NeverLaunchedShelfCard({
       <strong>{title}</strong>
       <code>{creator}</code>
       <span className="library-shelf-card-footer">
-        <span>{t(launchLabelKey(action))}</span>
+        <span>{t(launchLabelKey(action, opensFolder))}</span>
       </span>
     </button>
   );
 }
 
-function launchLabelKey(action: LaunchActionKind | null): MessageKey {
+function launchLabelKey(action: LaunchActionKind | null, opensFolder = false): MessageKey {
   if (action === "launch_executable") return "detail.play";
-  return action ? mediaActionMessageKey(action) : "library.setUp";
+  if (action) return mediaActionMessageKey(action);
+  return opensFolder ? "addon.openFolder" : "library.setUp";
 }
 
 function workForInstallation(

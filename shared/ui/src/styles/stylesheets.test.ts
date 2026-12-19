@@ -173,6 +173,39 @@ describe("stylesheets", () => {
     expect(mediaDock).not.toContain("has-open-menu");
   });
 
+  it("draws the layers over the page from the bands in foundation.css, and nothing else as high", () => {
+    const bands = Object.fromEntries(
+      [...(sources["./foundation.css"] ?? "").matchAll(/(--layer-[a-z]+):\s*(\d+);/g)]
+        .map((match) => [match[1]!, Number(match[2])]),
+    );
+    expect(bands).toEqual({ "--layer-window": 100, "--layer-notice": 200, "--layer-menu": 300 });
+
+    const layers: Record<string, string> = {
+      ".search-modal": "--layer-window",
+      ".delivery-dialog-backdrop": "--layer-window",
+      ".translation-help-backdrop": "--layer-window",
+      ".filter-drawer": "--layer-window",
+      ".library-add-layer": "--layer-window",
+      ".library-manage-layer": "--layer-window",
+      ".reader-overlay": "--layer-window",
+      ".app-notices": "--layer-notice",
+      ".support-recovery": "--layer-notice",
+      ".reader-open-error": "--layer-notice",
+    };
+    const rules = Object.values(sources).flatMap((source) => parse(withoutComments(source)))
+      .flatMap((node) => (node.kind === "rule" ? [node] : []));
+    const drawnOn = Object.fromEntries(Object.keys(layers).map((selector) => [
+      selector,
+      rules.find((rule) => rule.selector === selector)?.body.match(/z-index:\s*var\((--layer-[a-z]+)\)/)?.[1],
+    ]));
+    expect(drawnOn).toEqual(layers);
+
+    const numbers = Object.values(sources)
+      .flatMap((source) => [...withoutComments(source).matchAll(/z-index:\s*(-?\d+)/g)])
+      .map((match) => Number(match[1]));
+    expect(numbers.filter((value) => value >= bands["--layer-window"]!)).toEqual([]);
+  });
+
   it("catches the splice that brace counting misses", () => {
     // Reproduces the exact corruption a bad selector-group edit produced: a rule's
     // closing brace glued to the next selector list, with a rule silently swallowed.

@@ -1,0 +1,690 @@
+/* The catalog's filter drawer, drawn as the website draws its own: the same
+   sizes, spacing and theme colours (ADR 0104). Tints mix in oklab, as the
+   website's utility classes do. */
+
+.filter-drawer {
+  --filter-muted: color-mix(in oklab, var(--color-base-content) 76%, transparent);
+  --filter-primary-ink: var(--color-primary);
+  --filter-pill-shadow: 0 1px 3px 0 rgb(0 0 0 / 10%), 0 1px 2px -1px rgb(0 0 0 / 10%);
+  --filter-error-shadow:
+    0 1px 3px 0 color-mix(in oklab, var(--color-error) 30%, transparent),
+    0 1px 2px -1px color-mix(in oklab, var(--color-error) 30%, transparent);
+  --filter-chip-cut: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%);
+  --filter-colors: color 150ms cubic-bezier(0.4, 0, 0.2, 1), background-color 150ms cubic-bezier(0.4, 0, 0.2, 1),
+    border-color 150ms cubic-bezier(0.4, 0, 0.2, 1);
+  position: fixed;
+  z-index: var(--layer-window);
+  inset: 0;
+  color: var(--color-base-content);
+  /* The website's page font, not the launcher's: the drawer is its copy. */
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+  pointer-events: none;
+}
+
+/* On a light theme the pink ink mixes toward the text, as the website's does. */
+:root[data-theme="paper-pastel"] .filter-drawer,
+:root[data-theme="lumen-accessible"] .filter-drawer {
+  --filter-primary-ink: color-mix(in oklab, var(--color-primary) 55%, var(--color-base-content));
+}
+
+:where(.filter-drawer) button {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: center;
+}
+
+:where(.filter-drawer) svg {
+  flex-shrink: 0;
+}
+
+/* The browser's own focus ring, as the website leaves it. */
+.filter-drawer :is(button, a):focus-visible {
+  outline: auto 1px -webkit-focus-ring-color;
+  outline-offset: 0;
+}
+
+.filter-drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgb(0 0 0 / 40%);
+  pointer-events: auto;
+}
+
+.filter-drawer-panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  width: min(27.5rem, 100vw);
+  flex-direction: column;
+  border-left: 1px solid color-mix(in oklab, var(--color-base-content) 12%, transparent);
+  background: var(--color-base-100);
+  box-shadow: -28px 0 80px -32px rgb(0 0 0 / 55%);
+  outline: none;
+  pointer-events: auto;
+}
+
+.filter-drawer-header {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px 10px;
+}
+
+.filter-drawer-header h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--color-base-content);
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1.75rem;
+}
+
+.filter-drawer-header h2 svg {
+  width: 18px;
+  height: 18px;
+  color: var(--filter-primary-ink);
+}
+
+.filter-drawer-total {
+  display: inline-flex;
+  min-width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px;
+  border-radius: 9999px;
+  background: var(--color-primary);
+  color: var(--color-primary-content);
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1rem;
+}
+
+/* A diamond frame turns behind an upright icon. */
+.filter-drawer-diamond {
+  position: relative;
+  display: flex;
+  width: 34px;
+  height: 34px;
+  align-items: center;
+  justify-content: center;
+  color: color-mix(in oklab, var(--color-base-content) 70%, transparent);
+  transition: var(--filter-colors);
+}
+
+.filter-drawer-diamond:hover {
+  color: var(--color-base-content);
+}
+
+.filter-drawer-diamond::before {
+  position: absolute;
+  inset: 5px;
+  border: 1px solid color-mix(in oklch, var(--color-base-content) 20%, transparent);
+  background: color-mix(in oklch, var(--color-base-100) 60%, transparent);
+  content: "";
+  rotate: 45deg;
+  transition: background 0.15s ease, border-color 0.15s ease, scale 0.15s ease;
+}
+
+.filter-drawer-diamond:hover::before {
+  border-color: color-mix(in oklch, var(--color-base-content) 60%, transparent);
+  background: color-mix(in oklch, var(--color-base-content) 10%, transparent);
+  scale: 1.08;
+}
+
+.filter-drawer-diamond:active::before {
+  scale: 0.92;
+}
+
+.filter-drawer-diamond > svg {
+  position: relative;
+  z-index: 1;
+  width: 16px;
+  height: 16px;
+}
+
+.filter-drawer-sort {
+  margin-left: auto;
+}
+
+.filter-drawer-close > svg {
+  width: 18px;
+  height: 18px;
+}
+
+.filter-drawer-search {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  margin: 0 16px 10px;
+  padding: 8px 16px;
+  border: 1px solid var(--color-base-300);
+  background: var(--color-base-200);
+  clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%);
+}
+
+.filter-drawer-search svg {
+  width: 16px;
+  height: 16px;
+  color: var(--filter-muted);
+}
+
+.filter-drawer-search input {
+  min-width: 0;
+  flex-grow: 1;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-base-content);
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  outline: none;
+}
+
+.filter-drawer-search input::placeholder {
+  color: var(--filter-muted);
+  opacity: 1;
+}
+
+.filter-drawer-search button {
+  display: block;
+  color: var(--filter-muted);
+  transition: var(--filter-colors);
+}
+
+.filter-drawer-search button svg {
+  display: block;
+}
+
+.filter-drawer-search button:hover {
+  color: var(--color-base-content);
+}
+
+/* Hair-thin scroll bars, inset from the corners. Engines without the
+   pseudo-elements get the standard thin bar. */
+@supports not selector(::-webkit-scrollbar) {
+  .filter-drawer-thin-x,
+  .filter-drawer-thin-y {
+    scrollbar-color: color-mix(in oklab, var(--color-base-content) 30%, transparent) transparent;
+    scrollbar-width: thin;
+  }
+}
+
+.filter-drawer-thin-x::-webkit-scrollbar {
+  height: 2px;
+}
+
+.filter-drawer-thin-y::-webkit-scrollbar {
+  width: 4px;
+}
+
+.filter-drawer-thin-x::-webkit-scrollbar-track {
+  margin-inline: 10px;
+  background: transparent;
+}
+
+.filter-drawer-thin-y::-webkit-scrollbar-track {
+  margin-block: 10px;
+  background: transparent;
+}
+
+:is(.filter-drawer-thin-x, .filter-drawer-thin-y)::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+:is(.filter-drawer-thin-x, .filter-drawer-thin-y)::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+:is(.filter-drawer-thin-x, .filter-drawer-thin-y)::-webkit-scrollbar-thumb {
+  border-radius: 0;
+  background: color-mix(in oklab, var(--color-base-content) 35%, transparent);
+}
+
+:is(.filter-drawer-thin-x, .filter-drawer-thin-y):hover::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, var(--color-base-content) 60%, transparent);
+}
+
+/* Each group's colour: the pip, the filled tab and the round badge. */
+.filter-drawer .facet-ages,
+.filter-drawer .facet-drms {
+  --facet: var(--color-warning);
+  --facet-content: var(--color-warning-content);
+  --facet-dot: var(--color-warning);
+}
+
+.filter-drawer .facet-languages {
+  --facet: var(--color-base-content);
+  --facet-content: var(--color-base-100);
+  --facet-dot: color-mix(in oklab, var(--color-base-content) 60%, transparent);
+}
+
+.filter-drawer .facet-categories {
+  --facet: var(--color-accent);
+  --facet-content: var(--color-accent-content);
+  --facet-dot: var(--color-accent);
+}
+
+.filter-drawer .facet-sites,
+.filter-drawer .facet-fileTypes {
+  --facet: var(--color-info);
+  --facet-content: var(--color-info-content);
+  --facet-dot: var(--color-info);
+}
+
+.filter-drawer .facet-genres {
+  --facet: var(--color-primary);
+  --facet-content: var(--color-primary-content);
+  --facet-dot: var(--color-primary);
+}
+
+.filter-drawer .facet-miscellanies {
+  --facet: var(--color-success);
+  --facet-content: var(--color-success-content);
+  --facet-dot: var(--color-success);
+}
+
+.filter-drawer .facet-circles,
+.filter-drawer .facet-voiceActors {
+  --facet: var(--color-secondary);
+  --facet-content: var(--color-secondary-content);
+  --facet-dot: var(--color-secondary);
+}
+
+.filter-drawer-tabs {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+  padding: 8px 12px 10px;
+  overflow-x: auto;
+  border-bottom: 1px solid color-mix(in oklab, var(--color-base-content) 10%, transparent);
+}
+
+.filter-drawer-tab {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid color-mix(in oklab, var(--color-base-content) 10%, transparent);
+  background: color-mix(in oklab, var(--color-base-content) 4%, transparent);
+  clip-path: var(--filter-chip-cut);
+  color: var(--filter-muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  transition: var(--filter-colors);
+  white-space: nowrap;
+}
+
+:where(.filter-drawer) .filter-drawer-tab:hover {
+  border-color: color-mix(in oklab, var(--color-base-content) 25%, transparent);
+  color: var(--color-base-content);
+}
+
+:where(.filter-drawer) .filter-drawer-tab.active {
+  border-color: transparent;
+  background: var(--facet);
+  color: var(--facet-content);
+}
+
+:where(.filter-drawer) .filter-drawer-tab.dimmed {
+  border-color: color-mix(in oklab, var(--color-base-content) 10%, transparent);
+  background: color-mix(in oklab, var(--color-base-content) 4%, transparent);
+  color: color-mix(in oklab, var(--color-base-content) 55%, transparent);
+  opacity: 0.3;
+}
+
+.filter-drawer-pip {
+  width: 6px;
+  height: 6px;
+  background: var(--facet-dot);
+  rotate: 45deg;
+}
+
+.filter-drawer-tab.active .filter-drawer-pip {
+  background: currentcolor;
+  opacity: 0.8;
+}
+
+/* Kept in place while empty, so the first chip can grow in. */
+.filter-drawer-active {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  overflow-x: auto;
+  border-bottom: 1px solid color-mix(in oklab, var(--color-base-content) 10%, transparent);
+  background: color-mix(in oklab, var(--color-base-200) 60%, transparent);
+  white-space: nowrap;
+}
+
+.filter-drawer-active[hidden] {
+  display: none;
+}
+
+.filter-drawer-active-label {
+  flex-shrink: 0;
+  margin-right: 4px;
+  padding-left: 8px;
+  border-left: 2px solid var(--color-primary);
+  color: var(--filter-primary-ink);
+  font-size: 0.6rem;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+}
+
+.filter-drawer-tray-item,
+.filter-drawer-pulse {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.filter-drawer-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border: 1px solid;
+  clip-path: var(--filter-chip-cut);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1rem;
+  transition: var(--filter-colors);
+}
+
+.filter-drawer-tag > button:first-child {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+.filter-drawer-tag > button:first-child:active {
+  scale: 0.97;
+}
+
+.filter-drawer-tag svg {
+  width: 12px;
+  height: 12px;
+}
+
+.filter-drawer-tag-label {
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter-drawer-tag-remove {
+  display: inline-flex;
+  align-items: center;
+  opacity: 0.6;
+  transition: opacity 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.filter-drawer-tag-remove:hover {
+  opacity: 1;
+}
+
+.filter-drawer-clear-all {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+  padding: 4px 10px;
+  clip-path: var(--filter-chip-cut);
+  color: var(--filter-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1rem;
+  transition: var(--filter-colors);
+}
+
+:where(.filter-drawer) .filter-drawer-clear-all:hover {
+  background: color-mix(in oklab, var(--color-base-content) 7%, transparent);
+  color: var(--color-base-content);
+}
+
+.filter-drawer-clear-all svg {
+  width: 12px;
+  height: 12px;
+}
+
+.filter-drawer-content {
+  position: relative;
+  min-height: 0;
+  flex: 1;
+  padding: 6px 16px 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.filter-drawer-empty {
+  margin: 12px 0 0;
+  padding: 40px 16px;
+  border: 1px dashed var(--color-base-300);
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%);
+  color: var(--filter-muted);
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  text-align: center;
+}
+
+.filter-drawer-section {
+  border-bottom: 1px solid color-mix(in oklab, var(--color-base-content) 7%, transparent);
+}
+
+:where(.filter-drawer) .filter-drawer-heading {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0;
+  color: var(--color-base-content);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.25rem;
+  text-align: left;
+}
+
+.filter-drawer-facet-badge {
+  display: flex;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background: color-mix(in oklab, currentcolor 12%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in oklab, currentcolor 25%, transparent);
+  color: var(--facet);
+}
+
+.filter-drawer-facet-badge svg {
+  width: 10px;
+  height: 10px;
+}
+
+.filter-drawer-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--color-base-content) 10%, transparent);
+  color: color-mix(in oklab, var(--color-base-content) 70%, transparent);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.filter-drawer-chevron {
+  width: 16px;
+  height: 16px;
+  margin-left: auto;
+  opacity: 0.5;
+  transition: rotate 250ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.filter-drawer-heading[aria-expanded="false"] .filter-drawer-chevron {
+  rotate: -90deg;
+}
+
+.filter-drawer-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 300ms cubic-bezier(0, 0, 0.2, 1);
+}
+
+.filter-drawer-fold.collapsed {
+  grid-template-rows: 0fr;
+}
+
+.filter-drawer-fold > div {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.filter-drawer-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 2px 0 16px;
+}
+
+.filter-drawer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border: 1px solid var(--color-base-300);
+  background: var(--color-base-200);
+  clip-path: var(--filter-chip-cut);
+  color: color-mix(in oklab, var(--color-base-content) 80%, transparent);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.25rem;
+  transition: var(--filter-colors);
+}
+
+:where(.filter-drawer) .filter-drawer-pill:hover {
+  border-color: color-mix(in oklab, var(--color-base-content) 30%, transparent);
+  background: var(--color-base-300);
+  color: var(--color-base-content);
+}
+
+.filter-drawer-pill:active {
+  scale: 0.97;
+}
+
+:where(.filter-drawer) :is(.filter-drawer-pill, .filter-drawer-tag).include,
+:where(.filter-drawer) :is(.filter-drawer-pill, .filter-drawer-tag).include:hover {
+  border-color: var(--color-base-content);
+  background: var(--color-base-content);
+  box-shadow: var(--filter-pill-shadow);
+  color: var(--color-base-100);
+}
+
+:where(.filter-drawer) :is(.filter-drawer-pill, .filter-drawer-tag).exclude,
+:where(.filter-drawer) :is(.filter-drawer-pill, .filter-drawer-tag).exclude:hover {
+  border-color: var(--color-error);
+  background: var(--color-error);
+  box-shadow: var(--filter-error-shadow);
+  color: var(--color-error-content);
+}
+
+.filter-drawer-pill-mark {
+  display: inline-flex;
+}
+
+.filter-drawer-pill-mark svg,
+.filter-drawer-expand svg {
+  width: 14px;
+  height: 14px;
+}
+
+.filter-drawer-pill-label {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter-drawer-pill-count {
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1rem;
+}
+
+.filter-drawer-pill.off .filter-drawer-pill-count {
+  color: var(--filter-muted);
+}
+
+:where(.filter-drawer) .filter-drawer-expand {
+  border-style: dashed;
+  border-color: var(--color-base-300);
+  background: transparent;
+  color: var(--filter-muted);
+}
+
+:where(.filter-drawer) .filter-drawer-expand:hover {
+  border-color: color-mix(in oklab, var(--color-base-content) 40%, transparent);
+  background: transparent;
+  color: var(--color-base-content);
+}
+
+.filter-drawer-less {
+  rotate: 180deg;
+}
+
+/* The included and excluded counts, one capsule wherever they show. */
+.filter-polarity {
+  display: inline-flex;
+  overflow: hidden;
+  border-radius: 9999px;
+  box-shadow: 0 1px 3px 0 rgb(0 0 0 / 10%), 0 1px 2px -1px rgb(0 0 0 / 10%);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.filter-polarity > span {
+  padding: 2px 6px;
+}
+
+.filter-polarity > .include {
+  background: var(--color-primary);
+  color: var(--color-primary-content);
+}
+
+.filter-polarity > .exclude {
+  background: var(--color-error);
+  color: var(--color-error-content);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .filter-drawer-diamond::before,
+  .filter-drawer-chevron,
+  .filter-drawer-fold {
+    transition: none;
+  }
+}

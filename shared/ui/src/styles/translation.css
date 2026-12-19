@@ -177,7 +177,7 @@
 
 .translation-help-backdrop {
   position: fixed;
-  z-index: 90;
+  z-index: var(--layer-window);
   display: grid;
   inset: 0;
   padding: 16px;

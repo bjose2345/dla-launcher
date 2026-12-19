@@ -118,10 +118,10 @@ describe("AndroidPackagePage", () => {
       launch: vi.fn().mockResolvedValue(associated),
       remove: vi.fn().mockResolvedValue(undefined),
     };
-    renderPage(gateway(installed), associations, "RJ01326398");
+    renderPage(gateway(installed), associations, "RJ00000104");
 
     fireEvent.click(await screen.findByRole("button", { name: "Add to Library" }));
-    await waitFor(() => expect(associations.associateInstalled).toHaveBeenCalledWith("RJ01326398"));
+    await waitFor(() => expect(associations.associateInstalled).toHaveBeenCalledWith("RJ00000104"));
     expect(await screen.findByText("Added to your Library")).toBeTruthy();
   });
 });
@@ -198,7 +198,7 @@ function androidAppView(): AndroidAppView {
   return {
     association: {
       id: "android-app-1234567890",
-      workCode: "RJ01326398",
+      workCode: "RJ00000104",
       packageName: inspection.packageName,
       applicationLabel: inspection.applicationLabel,
       expectedSigningCertificateSha256: inspection.signingCertificateSha256,

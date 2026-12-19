@@ -1254,11 +1254,11 @@ mod tests {
                 entries: vec![ScanEntry {
                     id: entry_id.clone(),
                     root_id: root.id.clone(),
-                    relative_path: "RJ01326398/RJ01326398.zip".to_owned(),
-                    path_key: "rj01326398/rj01326398.zip".to_owned(),
+                    relative_path: "RJ00000104/RJ00000104.zip".to_owned(),
+                    path_key: "rj00000104/rj00000104.zip".to_owned(),
                     kind: ScanEntryKind::File,
                     extension: "zip".to_owned(),
-                    size: Some("2960788199".to_owned()),
+                    size: Some("2950000000".to_owned()),
                     modified_at: Some(now.clone()),
                     presence: ScanEntryPresence::Present,
                     first_seen_session_id: Some(session.id.clone()),
@@ -1271,10 +1271,10 @@ mod tests {
                     session_id: session.id.clone(),
                     candidate_entry_id: Some(entry_id.clone()),
                     outcome: ScanMatchOutcome::Matched,
-                    selected_work_code: Some("RJ01326398".to_owned()),
+                    selected_work_code: Some("RJ00000104".to_owned()),
                     confidence: Some(ScanMatchConfidence::Exact),
                     candidates: vec![ScanMatchCandidate {
-                        work_code: "RJ01326398".to_owned(),
+                        work_code: "RJ00000104".to_owned(),
                         confidence: ScanMatchConfidence::Exact,
                         reason_codes: vec!["archive_sha256_match".to_owned()],
                         rank: 1,
@@ -1285,7 +1285,7 @@ mod tests {
                         source_entry_id: Some(entry_id.clone()),
                         kind: ScanEvidenceKind::ArchiveSha256,
                         normalized_value:
-                            "a23fb4e87995bdeafbe48594d25a22609c07588775385121e26bfa73525b875a"
+                            "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
                                 .to_owned(),
                         reason_code: "archive_sha256_match".to_owned(),
                         created_at: now.clone(),
@@ -1334,9 +1334,9 @@ mod tests {
         assert_eq!(page.total, 1);
         assert_eq!(
             page.items[0].relative_path.as_deref(),
-            Some("RJ01326398/RJ01326398.zip")
+            Some("RJ00000104/RJ00000104.zip")
         );
-        assert_eq!(page.items[0].result.candidates[0].work_code, "RJ01326398");
+        assert_eq!(page.items[0].result.candidates[0].work_code, "RJ00000104");
         assert_eq!(
             page.items[0].result.evidence[0].source_entry_id,
             Some(entry_id)
@@ -1348,7 +1348,7 @@ mod tests {
         assert_eq!(snapshot.root.id, root.id);
         assert_eq!(snapshot.entries.len(), 1);
         assert_eq!(snapshot.results.len(), 1);
-        assert_eq!(snapshot.results[0].candidates[0].work_code, "RJ01326398");
+        assert_eq!(snapshot.results[0].candidates[0].work_code, "RJ00000104");
         let hashes = &snapshot.results[0].evidence;
         assert_eq!(
             hashes.len(),
@@ -1399,10 +1399,10 @@ mod tests {
                     session_id: session.id.clone(),
                     candidate_entry_id: Some(entry_id),
                     outcome: ScanMatchOutcome::Matched,
-                    selected_work_code: Some("RJ01326398".to_owned()),
+                    selected_work_code: Some("RJ00000104".to_owned()),
                     confidence: Some(ScanMatchConfidence::Exact),
                     candidates: vec![ScanMatchCandidate {
-                        work_code: "RJ01326398".to_owned(),
+                        work_code: "RJ00000104".to_owned(),
                         confidence: ScanMatchConfidence::Exact,
                         reason_codes: vec!["archive_sha256_match".to_owned()],
                         rank: 1,
@@ -1480,8 +1480,8 @@ mod tests {
             &[(
                 "entry-first",
                 "result-first",
-                "RJ01678657.zip",
-                "RJ01678657",
+                "RJ00000109.zip",
+                "RJ00000109",
             )],
             now,
         );
@@ -1516,14 +1516,14 @@ mod tests {
                 (
                     "entry-first",
                     "result-first-rescan",
-                    "RJ01678657.zip",
-                    "RJ01678657",
+                    "RJ00000109.zip",
+                    "RJ00000109",
                 ),
                 (
                     "entry-second",
                     "result-second",
-                    "RJ01678999.zip",
-                    "RJ01678999",
+                    "RJ00000110.zip",
+                    "RJ00000110",
                 ),
             ],
             "2026-08-13T05:01:00Z",
@@ -1551,13 +1551,13 @@ mod tests {
         assert_eq!(restored_first.overrides, first_overrides);
         assert_eq!(
             restored_first.effective_catalog_work_code(),
-            Some("RJ01678657")
+            Some("RJ00000109")
         );
-        assert_eq!(second.effective_catalog_work_code(), Some("RJ01678999"));
+        assert_eq!(second.effective_catalog_work_code(), Some("RJ00000110"));
         assert_eq!(second.detection.content_items.len(), 1);
         assert_eq!(
             second.detection.content_items[0].relative_path.as_str(),
-            "RJ01678999.zip"
+            "RJ00000110.zip"
         );
     }
 

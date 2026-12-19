@@ -16,15 +16,15 @@ param([switch]$SkipTests)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$RustVersion = '1.99.0'
-$NodeVersion = '26.10.0'
-$NodeSha256 = '9fef7eca6743a6b910989cd8e78712376b394fcb9b6e1e9c44a0799a287f90c5'
-$PnpmVersion = '11.28.5'
-$TauriCliVersion = '2.12.4'
+$RustVersion = '1.100.1'
+$NodeVersion = '26.15.0'
+$NodeSha256 = '879421a4c4fc4c77a55c8e12ac1e1dadb3c4d4a52292d89d86a853468ba97f53'
+$PnpmVersion = '12.29.0'
+$TauriCliVersion = '2.13.1'
 $Sidecars = @{
     'dla-cloudflared-x86_64-pc-windows-msvc.exe' = 'd521b3bf68982165f0d06d76732f22d9a105ef057ff3ae4c0986f3a23190950f'
-    'dla-7zip-x86_64-pc-windows-msvc.exe' = '95fff19b73eff77c87c0d7bd32822e43fb90dd2932459f962eb532d8dfb6ba53'
-    '7zip\windows\7z.dll' = '899cd73d7fc60e1c1c35c7de0f5bed3dc69bfe2cecbd48014d868a347970a0b1'
+    'dla-7zip-x86_64-pc-windows-msvc.exe' = 'dc0493429fe28136fcb177a0e77c9875cbb3b0bff5f2f8eeba4df302e98cef76'
+    '7zip\windows\7z.dll' = '500db9eb17f3c21b729ba41dd02ecfe1823da05028c7e4ba129084cc74cc364e'
 }
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path

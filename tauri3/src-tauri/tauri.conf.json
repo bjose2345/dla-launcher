@@ -68,6 +68,9 @@
     "linux": {
       "deb": {
         "desktopTemplate": "../../tauri2/src-tauri/linux/dla-launcher.desktop.hbs",
+        "files": {
+          "/usr/share/polkit-1/actions/org.dlaproject.launcher.install-update.policy": "../../tauri2/src-tauri/linux/launcher-update.policy"
+        },
         "depends": [
           "libgtk-4-1",
           "libasound2t64",
@@ -116,7 +119,8 @@
         "recommends": [
           "libdecor-0-plugin-1-cairo",
           "mangoapp",
-          "fonts-noto-cjk | fonts-ipafont-gothic"
+          "fonts-noto-cjk | fonts-ipafont-gothic",
+          "pkexec"
         ]
       }
     }

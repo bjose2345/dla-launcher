@@ -20,7 +20,13 @@ import {
   useLibraryAddRefresh,
   type ManageTab,
 } from "@dla-launcher/shared-ui/library/shell";
-import { parseSettingsSearch, usePresentation } from "@dla-launcher/shared-ui/preferences/shell";
+import {
+  LauncherUpdateNotice,
+  launcherUpdateWaits,
+  parseSettingsSearch,
+  useLauncherUpdate,
+  usePresentation,
+} from "@dla-launcher/shared-ui/preferences/shell";
 import { ScanInstallActivity, useLookForNewWorks } from "@dla-launcher/shared-ui/scanner/shell";
 import { SupportRecoveryNotice } from "@dla-launcher/shared-ui/support/shell";
 import { lazy, Suspense, useCallback, type ReactNode } from "react";
@@ -45,6 +51,7 @@ import { tauriCatalogImportGateway } from "./gateways/tauriCatalogImportGateway"
 import { tauriSearchGateway } from "./gateways/tauriSearchGateway";
 import { tauriScannerGateway } from "./gateways/tauriScannerGateway";
 import { tauriLibraryAddGateway } from "./gateways/tauriLibraryAddGateway";
+import { tauriLauncherUpdateGateway } from "./gateways/tauriLauncherUpdateGateway";
 import { tauriFileNameGateway, tauriLibraryGateway } from "./gateways/tauriLibraryGateway";
 import { tauriSupportGateway } from "./gateways/tauriSupportGateway";
 import { tauriSystemGateway } from "./gateways/tauriSystemGateway";
@@ -152,6 +159,8 @@ function SettingsRoute() {
         translationGateway={translationGateway}
         closeQuestion={__DLA_TARGET_PLATFORM__ !== "android"}
         lookForNewWorks={__DLA_TARGET_PLATFORM__ !== "android"}
+        updateGateway={launcherUpdateGateway}
+        deliveryGateway={deliveryGateway}
         tab={tab}
         onOpenWork={(code) => navigate({ to: "/works/$code", params: { code } })}
         onTabChange={(next) => navigate({ search: { tab: next } })}
@@ -231,6 +240,9 @@ const androidPackageRoute = createRoute({
 const deliveryGateway = __DLA_TARGET_PLATFORM__ === "android" ? undefined : tauriDeliveryGateway;
 // Games are started, and so translated, on desktop only.
 const translationGateway = __DLA_TARGET_PLATFORM__ === "android" ? undefined : tauriTranslationGateway;
+// The launcher updates itself on desktop only, and only where it was installed
+// by its own installer; the view says whether this copy is one.
+const launcherUpdateGateway = __DLA_TARGET_PLATFORM__ === "android" ? undefined : tauriLauncherUpdateGateway;
 
 const downloadsRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -247,6 +259,8 @@ function DownloadsRoute() {
         catalogGateway={tauriCatalogGateway}
         onOpenWork={(code) => withCoverTransition(() => navigate({ to: "/works/$code", params: { code } }))}
         onOpenInstallation={(installationId) => navigate({ to: "/library", search: { show: installationId } })}
+        onOpenCatalog={() => navigate({ to: "/", search: catalogRouteSearch(defaultCatalogRouteState) })}
+        onOpenSettings={() => navigate({ to: "/settings", search: { tab: "library" } })}
         onOpenExternal={openUrl}
       />
     </LazyRoute>
@@ -305,11 +319,12 @@ function RootRoute() {
     scannerOnScreen,
   });
   useLibraryAddRefresh(__DLA_TARGET_PLATFORM__ === "android" ? undefined : tauriLibraryAddGateway);
+  const updateWaits = launcherUpdateWaits(useLauncherUpdate(launcherUpdateGateway).data);
   return (
     <>
       <AppShell
       candidate={t("app.candidate")}
-      navigation={launcherNavigation(t, showAndroidPackages, newWorks)}
+      navigation={launcherNavigation(t, showAndroidPackages, newWorks, updateWaits)}
       launchIndicator={(
         <ActiveLaunchPill
           gateway={tauriLibraryGateway}
@@ -353,10 +368,13 @@ function RootRoute() {
       onOpenSettings={() => navigate({ to: "/settings", search: { tab: "general" } })}
       search={{
         gateway: tauriSearchGateway,
+        catalogGateway: tauriCatalogGateway,
         onOpenWork: (code) => navigate({ to: "/works/$code", params: { code } }),
       }}
+      delivery={deliveryGateway ? { gateway: deliveryGateway, onOpenExternal: openUrl } : undefined}
       />
       <CloseLauncherDialog gateway={tauriLibraryGateway} />
+      {launcherUpdateGateway ? <LauncherUpdateNotice gateway={launcherUpdateGateway} /> : null}
       <SupportRecoveryNotice
         gateway={tauriSupportGateway}
         onOpenSupport={() => navigate({ to: "/support" })}
@@ -369,6 +387,7 @@ function launcherNavigation(
   t: ReturnType<typeof usePresentation>["t"],
   showAndroidPackages: boolean,
   newWorks: number,
+  updateWaits: boolean,
 ): AppShellNavItem[] {
   const items: AppShellNavItem[] = [
     { to: "/", label: t("nav.catalog"), icon: "catalog", exact: true },
@@ -385,7 +404,13 @@ function launcherNavigation(
     ...(deliveryGateway
       ? [{ to: "/downloads", label: t("nav.downloads"), icon: "downloads" } satisfies AppShellNavItem]
       : []),
-    { to: "/settings", label: t("nav.settings"), icon: "settings", group: "secondary" },
+    {
+      to: "/settings",
+      label: t("nav.settings"),
+      icon: "settings",
+      group: "secondary",
+      dot: updateWaits ? t("nav.settingsUpdate") : undefined,
+    },
     { to: "/support", label: t("nav.support"), icon: "support", group: "secondary" },
     { to: "/about", label: t("nav.about"), icon: "about", group: "secondary" },
   ];
@@ -415,7 +440,6 @@ function ScannerRoute() {
         onOpenLibrary={() => navigate({ to: "/library", search: {} })}
         onOpenWork={(code) => navigate({ to: "/works/$code", params: { code } })}
         translationGateway={translationGateway}
-        deliveryGateway={deliveryGateway}
         onOpenTranslationSettings={() => navigate({ to: "/settings", search: { tab: "translation" } })}
         onOpenExternal={openUrl}
       />
@@ -543,7 +567,6 @@ function OwnWorkRoute() {
           search: { intent: intent === "install" ? "install" : undefined },
         })}
         onOpenMedia={(target) => navigate({ to: "/library/$installationId/media", params: { installationId: target } })}
-        onOpenExternal={openUrl}
       />
     </LazyRoute>
   );

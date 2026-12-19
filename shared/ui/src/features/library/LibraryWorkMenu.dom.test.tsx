@@ -28,11 +28,11 @@ describe("LibraryWorkMenu", () => {
     const onOpenWork = vi.fn();
     render(
       <PresentationProvider>
-        <LibraryWorkMenu title="Goblin Burrow" onOpenWork={onOpenWork} onManage={vi.fn()} onBrowse={vi.fn()} />
+        <LibraryWorkMenu title="Pebble Hollow" onOpenWork={onOpenWork} onManage={vi.fn()} onBrowse={vi.fn()} />
       </PresentationProvider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "More for Goblin Burrow" }));
+    fireEvent.click(screen.getByRole("button", { name: "More for Pebble Hollow" }));
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
       "Catalog page",
       "Edit details…",

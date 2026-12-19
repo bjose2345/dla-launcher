@@ -15,7 +15,7 @@
 //! ```
 //!
 //! `<launcher-data>` is the launcher's data folder, with `translations.sqlite`;
-//! `<work>` is the work code the cache knows the game by (`RJ112559`).
+//! `<work>` is the work code the cache knows the game by (`RJ000112`).
 //!
 //! `glossary` replaces the work's glossary with a UTF-8 file: one
 //! `japanese<TAB>english` term a line, an optional `note<TAB>…` line the
@@ -36,12 +36,12 @@
 //! `pack` writes the work's translation for the DLA archive into a local copy
 //! of its `/overlays/dlsite` folder: `<work>/translations/<version>/en/`,
 //! where `--version` is the day the version of the game translated came out
-//! (`2013-08-25` for RJ112559 4.1). Packing that version again replaces its
+//! (`2013-08-25` for RJ000112 4.1). Packing that version again replaces its
 //! pack, made later; other versions' folders stay as they are. It records the
 //! time in `index.json`, the list the launcher badges the library from.
 //! As a work's fixes, the folder holds `manifest.json`, `SHA256SUMS.txt` and
 //! the zip, named as a fix is by the work and its CRC-32
-//! (`RJ112559-1a2b3c4d-en.zip`: `texts.jsonl`, `names.jsonl`,
+//! (`RJ000112-1a2b3c4d-en.zip`: `texts.jsonl`, `names.jsonl`,
 //! `glossary.json`). Upload those three with `manifest.json` last, then the
 //! list; a version packed again has a new zip, and the old one may stay.
 //!

@@ -94,7 +94,7 @@ module DLA_Translate
   XRXS_EDGE = 24
   XRXS_FACE = 120
   # A battle text window that draws a character at a time (the one of
-  # Succubus Rhapsodia's scripts): text starts 4 pixels in; "w", "m" and
+  # a game's own scripts): text starts 4 pixels in; "w", "m" and
   # "y" are waits, "q" ends a row and "H" is a heart 16 pixels wide.
   BATTLE_TEXT_EDGE = 8
   BATTLE_TEXT_WAITS = "wmy"
@@ -858,8 +858,8 @@ module DLA_Translate
     end
 
     # A line a game's own window draws a character at a time in a corner
-    # of the screen (a place's name, a hint; the one of Succubus
-    # Rhapsodia's scripts): its English when the whole line has one, and
+    # of the screen (a place's name, a hint; the one of a game's own
+    # scripts): its English when the whole line has one, and
     # broken at its spaces when a row of it is wider than the window.
     def fit_announcement(window, box)
       return unless @shown && box.is_a?(Array) && box[0].is_a?(String)

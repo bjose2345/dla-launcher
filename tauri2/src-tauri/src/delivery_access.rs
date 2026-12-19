@@ -26,7 +26,7 @@ pub fn overlays() -> Option<EmbeddedAccess> {
 
 fn unmask(blob: &str) -> Option<EmbeddedAccess> {
     let bytes = decode_hex(blob)?;
-    if bytes.is_empty() || bytes.len() % 2 != 0 {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(2) {
         return None;
     }
     let (key, masked) = bytes.split_at(bytes.len() / 2);
@@ -45,7 +45,7 @@ fn unmask(blob: &str) -> Option<EmbeddedAccess> {
 }
 
 fn decode_hex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return None;
     }
     (0..text.len())

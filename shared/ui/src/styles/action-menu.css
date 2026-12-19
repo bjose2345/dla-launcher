@@ -49,3 +49,38 @@
 .app-action-menu button.is-danger {
   color: var(--color-error);
 }
+
+.app-text-field-menu {
+  min-width: 190px;
+  overflow-y: auto;
+}
+
+.app-text-field-menu button {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 28px;
+  padding: 7px 12px;
+}
+
+.app-text-field-menu button[data-active] {
+  background: color-mix(in oklch, var(--color-base-content) 8%, transparent);
+}
+
+.app-text-field-menu button:disabled {
+  background: transparent;
+  cursor: default;
+  opacity: 0.45;
+}
+
+.app-text-field-menu kbd {
+  color: var(--app-muted);
+  font: inherit;
+  font-size: 0.74rem;
+}
+
+.app-text-field-menu-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--app-border);
+}

@@ -32,6 +32,13 @@
   --app-notch: polygon(0 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%);
   --app-notch-sm: polygon(0 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%);
   --app-tab: polygon(0 0, 86% 0, 100% 100%, 0 100%);
+  /* The only z-index values above the page. Windows that take the keys share
+     one band, and the one opened last is on top: a window that can open over
+     another is portaled to the end of <body> as it opens, the order
+     useModalDialog gives Escape and Tab. */
+  --layer-window: 100;
+  --layer-notice: 200;
+  --layer-menu: 300;
   color-scheme: dark;
   color: var(--color-base-content);
   background: var(--app-backdrop);
@@ -289,9 +296,88 @@ p {
 .app-topbar-actions {
   display: inline-flex;
   min-width: 0;
+  max-width: 100%;
   align-items: center;
   gap: 8px;
   justify-self: end;
+}
+
+/* The account: a long name is cut short and never pushes the search field. */
+.app-account-button {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.app-account-button svg {
+  flex: none;
+}
+
+.app-account-button[aria-expanded="true"] {
+  color: var(--color-base-content);
+}
+
+.app-account-label {
+  min-width: 0;
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app-account-button .app-account-chevron {
+  width: 13px;
+  height: 13px;
+  margin-left: -2px;
+  opacity: 0.75;
+}
+
+.app-account-menu-head {
+  display: grid;
+  align-items: center;
+  gap: 10px;
+  grid-template-columns: 18px minmax(0, 1fr);
+  margin-bottom: 4px;
+  padding: 10px 12px 12px;
+  border-bottom: 1px solid var(--app-border);
+}
+
+.app-account-menu-head svg {
+  width: 18px;
+  height: 18px;
+  color: var(--app-muted);
+}
+
+.app-account-menu-head span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.app-account-menu-head strong {
+  overflow: hidden;
+  font-size: 0.82rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-account-menu-head small {
+  color: var(--app-muted);
+  font-size: 0.72rem;
+}
+
+.app-account-menu-items {
+  display: grid;
+}
+
+.app-account-menu-items button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.app-account-menu-items svg {
+  width: 15px;
+  height: 15px;
+  color: var(--app-muted);
 }
 
 .app-body {
@@ -414,6 +500,13 @@ p {
   text-align: center;
 }
 
+.app-nav-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-primary);
+}
+
 .app-nav-item:hover {
   background: color-mix(in oklch, var(--color-base-content) 6%, transparent);
   color: var(--color-base-content);
@@ -454,6 +547,12 @@ p {
   font-size: 0.55rem;
 }
 
+.app-sidebar[data-collapsed="true"] .app-nav-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+
 .app-sidebar-toggle {
   display: grid;
   width: 36px;
@@ -487,6 +586,15 @@ p {
   .app-topbar {
     gap: 10px;
     padding-inline: 12px;
+  }
+
+  .app-account-button {
+    padding-inline: 12px;
+  }
+
+  .app-account-label,
+  .app-account-button .app-account-chevron {
+    display: none;
   }
 }
 

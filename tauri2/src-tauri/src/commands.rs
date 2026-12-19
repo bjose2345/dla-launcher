@@ -1,10 +1,17 @@
 use std::sync::Arc;
 
+#[cfg(desktop)]
+use dla_application::launcher_update::{
+    InstallStart, LauncherUpdateError, LauncherUpdateService, LauncherUpdateView,
+};
 use dla_application::recommendation::{CatalogRecommendationService, CatalogRecommendations};
 use dla_application::{
     android_app::AndroidAppService,
     android_package::AndroidPackageService,
-    catalog::{BrowseRequest, CatalogContext, CatalogContextRequest, CatalogPage, CatalogService},
+    catalog::{
+        BrowseRequest, CatalogContext, CatalogContextRequest, CatalogFacets, CatalogPage,
+        CatalogService,
+    },
     catalog_artwork::{
         CatalogArtworkCache, CatalogArtworkCacheSummary, CatalogArtworkCapacity,
         CatalogArtworkRetention,
@@ -25,11 +32,11 @@ use dla_application::{
     own_work::OwnWorkService,
     package_preparation::{PackageDestinationConflictPolicy, PackageDestinationPreview},
     personalization::{LocalPersonalizationService, WorkPreferenceService},
-    scan_findings::{AddScanFindingsRequest, ScanFindingList, ScanFindingService},
+    scan_findings::{AddScanFindingsRequest, ScanFindingList, ScanFindingService, WorkOnThisPc},
     scanner::{ScanIssuePage, ScanIssueRequest, ScanRootPreference, ScanSessionView},
     search::{
         CatalogSearchService, SearchCacheCleanupReport, SearchIndexStatus, SearchRebuildProgress,
-        SearchRequest, SearchResponse, SearchShortcut, SearchShortcutRequest,
+        SearchRequest, SearchResponse, SearchSuggestion, SearchSuggestionRequest,
     },
 };
 #[cfg(desktop)]
@@ -188,6 +195,8 @@ pub struct AppState {
     pub native_video: Arc<NativeVideoController>,
     #[cfg(desktop)]
     pub delivery: Arc<crate::delivery::DeliveryController>,
+    #[cfg(desktop)]
+    pub launcher_update: Arc<crate::launcher_update::LauncherUpdater>,
 }
 
 #[tauri::command]
@@ -1139,6 +1148,8 @@ pub async fn close_launcher_and_games(
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
     state.close_question.answer();
+    #[cfg(all(feature = "chromium", target_os = "linux"))]
+    crate::chromium::stop_taking_starts(&app);
     let service = Arc::clone(&state.launch);
     let backups = state.save_backups_under_way.clone();
     blocking_value(move || {
@@ -1601,6 +1612,14 @@ pub async fn read_catalog_context(
 }
 
 #[tauri::command]
+pub async fn read_catalog_facets(
+    state: tauri::State<'_, AppState>,
+) -> Result<CatalogFacets, String> {
+    let catalog = Arc::clone(&state.catalog);
+    blocking(move || catalog.facets()).await
+}
+
+#[tauri::command]
 pub async fn read_catalog_work(
     state: tauri::State<'_, AppState>,
     code: String,
@@ -1683,12 +1702,12 @@ pub async fn search_catalog(
 }
 
 #[tauri::command]
-pub async fn search_catalog_shortcuts(
+pub async fn search_catalog_suggestions(
     state: tauri::State<'_, AppState>,
-    request: SearchShortcutRequest,
-) -> Result<Vec<SearchShortcut>, String> {
+    request: SearchSuggestionRequest,
+) -> Result<Vec<SearchSuggestion>, String> {
     let search = Arc::clone(&state.search);
-    blocking(move || search.shortcuts(request)).await
+    blocking(move || search.suggestions(request)).await
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1962,6 +1981,34 @@ pub async fn find_update_on_this_pc(
             }))
     })
     .await
+}
+
+/// What of a work can be installed from this PC without a download
+/// (ADR 0107): from the Library and the last scan of the player's folder,
+/// with only files that are still in place.
+pub(crate) fn work_on_this_pc(
+    scanner: &ScanController,
+    findings: &ScanFindingService,
+    work_code: &str,
+) -> Result<WorkOnThisPc, String> {
+    let latest = scanner.read_latest().map_err(display_error)?;
+    findings
+        .on_this_pc(
+            work_code,
+            latest.as_ref().map(|latest| &latest.session.id),
+            &|folder, path| std::path::Path::new(folder).join(path).is_file(),
+        )
+        .map_err(display_error)
+}
+
+#[tauri::command]
+pub async fn find_work_on_this_pc(
+    state: tauri::State<'_, AppState>,
+    work_code: String,
+) -> Result<WorkOnThisPc, String> {
+    let scanner = Arc::clone(&state.scanner);
+    let findings = Arc::clone(&state.scan_findings);
+    blocking_value(move || work_on_this_pc(&scanner, &findings, &work_code)).await?
 }
 
 #[tauri::command]
@@ -2423,9 +2470,16 @@ pub async fn delivery_sign_in(
     state: tauri::State<'_, AppState>,
     username: String,
     password: String,
+    stay_signed_in: bool,
 ) -> Result<DeliveryView, DeliveryFailure> {
     let password = zeroize::Zeroizing::new(password);
-    delivery_call(state, move |delivery| delivery.sign_in(&username, password)).await
+    let updates = Arc::clone(&state.launcher_update);
+    let view = delivery_call(state, move |delivery| {
+        delivery.sign_in(&username, password, stay_signed_in)
+    })
+    .await;
+    updates.wake();
+    view
 }
 
 #[cfg(desktop)]
@@ -2433,7 +2487,29 @@ pub async fn delivery_sign_in(
 pub async fn delivery_sign_out(
     state: tauri::State<'_, AppState>,
 ) -> Result<DeliveryView, DeliveryFailure> {
-    delivery_call(state, |delivery| delivery.sign_out()).await
+    let updates = Arc::clone(&state.launcher_update);
+    let view = delivery_call(state, |delivery| delivery.sign_out()).await;
+    updates.wake();
+    view
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn delivery_sign_out_everywhere(
+    state: tauri::State<'_, AppState>,
+) -> Result<DeliveryView, DeliveryFailure> {
+    let updates = Arc::clone(&state.launcher_update);
+    let view = delivery_call(state, |delivery| delivery.sign_out_everywhere()).await;
+    updates.wake();
+    view
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn dismiss_delivery_signed_out(
+    state: tauri::State<'_, AppState>,
+) -> Result<DeliveryView, DeliveryFailure> {
+    delivery_call(state, |delivery| delivery.dismiss_signed_out()).await
 }
 
 #[cfg(desktop)]
@@ -2568,6 +2644,24 @@ pub async fn select_delivery_install_folder(
 
 #[cfg(desktop)]
 #[tauri::command]
+pub async fn read_delivery_install_folder_space(
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<u64>, DeliveryFailure> {
+    let controller = Arc::clone(&state.delivery);
+    blocking_value(move || {
+        controller
+            .install_folder_free_space()
+            .map_err(DeliveryFailure::from)
+    })
+    .await
+    .map_err(|detail| DeliveryFailure {
+        problem: dla_domain::delivery::DeliveryProblem::Unavailable,
+        detail,
+    })?
+}
+
+#[cfg(desktop)]
+#[tauri::command]
 pub async fn select_install_folder(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
@@ -2591,6 +2685,130 @@ pub async fn select_install_folder() -> Result<(), String> {
     Err("installing archives is available on Windows and Linux".to_owned())
 }
 
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn read_launcher_update(
+    state: tauri::State<'_, AppState>,
+) -> Result<LauncherUpdateView, String> {
+    let updater = Arc::clone(&state.launcher_update);
+    blocking_value(move || updater.service().view()).await
+}
+
+#[cfg(desktop)]
+async fn launcher_update_call(
+    state: tauri::State<'_, AppState>,
+    call: impl FnOnce(&LauncherUpdateService) -> Result<LauncherUpdateView, LauncherUpdateError>
+    + Send
+    + 'static,
+) -> Result<LauncherUpdateView, String> {
+    let updater = Arc::clone(&state.launcher_update);
+    blocking(move || {
+        let view = call(updater.service());
+        updater.wake();
+        view
+    })
+    .await
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn set_launcher_update_automatic(
+    state: tauri::State<'_, AppState>,
+    automatic: bool,
+) -> Result<LauncherUpdateView, String> {
+    launcher_update_call(state, move |updates| updates.set_automatic(automatic)).await
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn check_launcher_update(
+    state: tauri::State<'_, AppState>,
+) -> Result<LauncherUpdateView, String> {
+    launcher_update_call(state, LauncherUpdateService::ask_check).await
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn download_launcher_update(
+    state: tauri::State<'_, AppState>,
+) -> Result<LauncherUpdateView, String> {
+    launcher_update_call(state, LauncherUpdateService::ask_download).await
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn later_launcher_update(
+    state: tauri::State<'_, AppState>,
+    version: String,
+) -> Result<LauncherUpdateView, String> {
+    launcher_update_call(state, move |updates| Ok(updates.later(&version))).await
+}
+
+/// Opens the verified installer. The answer is the view, which says why
+/// nothing opened. A setup that replaces the launcher's own files closes it
+/// through the normal close path; no game runs then.
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn install_launcher_update(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<LauncherUpdateView, String> {
+    let updater = Arc::clone(&state.launcher_update);
+    let backups = state.save_backups_under_way.clone();
+    // Save backups finish before the installer starts: Windows' passive
+    // setup ends a launcher that is still running.
+    let (started, view) = blocking_value(move || {
+        backups.finish();
+        let started = updater.service().install();
+        if let Err(error) = &started {
+            log::info!(target: "dla::update", "event=install_not_started error={error}");
+        }
+        (started.ok(), updater.service().view())
+    })
+    .await?;
+    log::info!(target: "dla::update", "event=install_started start={started:?}");
+    if started == Some(InstallStart::Replacing) {
+        crate::launch::close_now(&app);
+    }
+    Ok(view)
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub fn read_launcher_update() -> Result<(), String> {
+    Err(DELIVERY_MOBILE.to_owned())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub fn set_launcher_update_automatic(_automatic: bool) -> Result<(), String> {
+    Err(DELIVERY_MOBILE.to_owned())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub fn check_launcher_update() -> Result<(), String> {
+    Err(DELIVERY_MOBILE.to_owned())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub fn download_launcher_update() -> Result<(), String> {
+    Err(DELIVERY_MOBILE.to_owned())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub fn later_launcher_update(_version: String) -> Result<(), String> {
+    Err(DELIVERY_MOBILE.to_owned())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub fn install_launcher_update() -> Result<(), String> {
+    Err(DELIVERY_MOBILE.to_owned())
+}
+
 #[cfg(mobile)]
 const DELIVERY_MOBILE: &str = "Install from DLA is available on Windows and Linux";
 
@@ -2602,13 +2820,29 @@ pub async fn read_delivery() -> Result<(), String> {
 
 #[cfg(mobile)]
 #[tauri::command]
-pub async fn delivery_sign_in(_username: String, _password: String) -> Result<(), String> {
+pub async fn delivery_sign_in(
+    _username: String,
+    _password: String,
+    _stay_signed_in: bool,
+) -> Result<(), String> {
     Err(DELIVERY_MOBILE.to_owned())
 }
 
 #[cfg(mobile)]
 #[tauri::command]
 pub async fn delivery_sign_out() -> Result<(), String> {
+    Err(DELIVERY_MOBILE.to_owned())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn delivery_sign_out_everywhere() -> Result<(), String> {
+    Err(DELIVERY_MOBILE.to_owned())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn dismiss_delivery_signed_out() -> Result<(), String> {
     Err(DELIVERY_MOBILE.to_owned())
 }
 
@@ -2645,5 +2879,11 @@ pub async fn delivery_remove(_job_id: String) -> Result<(), String> {
 #[cfg(mobile)]
 #[tauri::command]
 pub async fn select_delivery_install_folder() -> Result<(), String> {
+    Err(DELIVERY_MOBILE.to_owned())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn read_delivery_install_folder_space() -> Result<(), String> {
     Err(DELIVERY_MOBILE.to_owned())
 }

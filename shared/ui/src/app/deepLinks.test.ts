@@ -8,7 +8,7 @@ import {
 
 describe("parseReadOnlyDeepLink", () => {
   it.each([
-    ["dla-launcher://works/RJ01326398", "RJ01326398"],
+    ["dla-launcher://works/RJ00000104", "RJ00000104"],
     ["dla-launcher://works/bj12345", "BJ12345"],
     ["dla-launcher://WORKS/vj1234567890", "VJ1234567890"],
   ])("accepts a read-only work route", (value, code) => {
@@ -16,27 +16,27 @@ describe("parseReadOnlyDeepLink", () => {
   });
 
   it.each([
-    "https://works/RJ01326398",
-    "dla-launcher://scanner/RJ01326398",
-    "dla-launcher://import/RJ01326398",
-    "dla-launcher://launch/RJ01326398",
-    "dla-launcher://works.example/RJ01326398",
-    "dla-launcher://user@works/RJ01326398",
-    "dla-launcher://works:443/RJ01326398",
-    "dla-launcher://works/RJ01326398?launch=true",
-    "dla-launcher://works/RJ01326398?",
-    "dla-launcher://works/RJ01326398#section",
-    "dla-launcher://works/RJ01326398#",
-    "dla-launcher://works/RJ01326398/extra",
-    "dla-launcher://works/RJ01326398/",
-    "dla-launcher://works/%52J01326398",
-    "dla-launcher://works/%2e/RJ01326398",
-    " dla-launcher://works/RJ01326398",
-    "dla-launcher://works/RJ01326398 ",
+    "https://works/RJ00000104",
+    "dla-launcher://scanner/RJ00000104",
+    "dla-launcher://import/RJ00000104",
+    "dla-launcher://launch/RJ00000104",
+    "dla-launcher://works.example/RJ00000104",
+    "dla-launcher://user@works/RJ00000104",
+    "dla-launcher://works:443/RJ00000104",
+    "dla-launcher://works/RJ00000104?launch=true",
+    "dla-launcher://works/RJ00000104?",
+    "dla-launcher://works/RJ00000104#section",
+    "dla-launcher://works/RJ00000104#",
+    "dla-launcher://works/RJ00000104/extra",
+    "dla-launcher://works/RJ00000104/",
+    "dla-launcher://works/%52J00000104",
+    "dla-launcher://works/%2e/RJ00000104",
+    " dla-launcher://works/RJ00000104",
+    "dla-launcher://works/RJ00000104 ",
     "dla-launcher://works/RJ1234",
     "dla-launcher://works/RJ12345678901",
     "dla-launcher://works/RJ12345.exe",
-    "dla-launcher://workſ/RJ01326398",
+    "dla-launcher://workſ/RJ00000104",
   ])("rejects unsupported or ambiguous input: %s", (value) => {
     expect(parseReadOnlyDeepLink(value)).toBeNull();
   });
@@ -48,8 +48,8 @@ describe("installReadOnlyDeepLinkNavigation", () => {
     const unlisten = vi.fn();
     const gateway: ReadOnlyDeepLinkGateway = {
       readCurrent: async () => [
-        "dla-launcher://works/RJ01326398",
-        "dla-launcher://scanner/RJ01326398",
+        "dla-launcher://works/RJ00000104",
+        "dla-launcher://scanner/RJ00000104",
       ],
       subscribe: async (next) => {
         listener = next;
@@ -62,7 +62,7 @@ describe("installReadOnlyDeepLinkNavigation", () => {
     listener?.(["dla-launcher://works/BJ12345"]);
     listener?.(["dla-launcher://works/BJ12345"]);
 
-    expect(navigate).toHaveBeenNthCalledWith(1, { kind: "work", code: "RJ01326398" });
+    expect(navigate).toHaveBeenNthCalledWith(1, { kind: "work", code: "RJ00000104" });
     expect(navigate).toHaveBeenNthCalledWith(2, { kind: "work", code: "BJ12345" });
     expect(navigate).toHaveBeenNthCalledWith(3, { kind: "work", code: "BJ12345" });
     stop();
@@ -70,7 +70,7 @@ describe("installReadOnlyDeepLinkNavigation", () => {
   });
 
   it("does not deliver the same event twice when it arrives during initial discovery", async () => {
-    const value = "dla-launcher://works/RJ01326398";
+    const value = "dla-launcher://works/RJ00000104";
     const navigate = vi.fn();
     const gateway: ReadOnlyDeepLinkGateway = {
       subscribe: async (listener) => {

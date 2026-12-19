@@ -16,11 +16,9 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import { AnimatedDots } from "../../app/AnimatedDots";
 import { ProgressBar, timeLeftText } from "../../app/ProgressBar";
-import { DeliverySignIn } from "../delivery/DeliverySignIn";
+import { useDeliverySignIn } from "../delivery/DeliverySignInProvider";
 import { formatFileSize } from "../library/imageViewerModel";
 import { EliteWays } from "../delivery/EliteWays";
-import type { DeliveryGateway } from "../delivery/types";
-import { acceptDeliveryView } from "../delivery/useDelivery";
 import { usePresentation } from "../../preferences/PresentationProvider";
 import { archivePackKey } from "./archiveKeys";
 import type { UntranslatableLanguage } from "./language";
@@ -73,7 +71,6 @@ const untranslatableKeys = {
 export function GameTranslationTab({
   installationId,
   gateway,
-  deliveryGateway,
   untranslatable = null,
   onOpenSettings,
   onOpenExternal,
@@ -85,8 +82,6 @@ export function GameTranslationTab({
 }: {
   installationId: string;
   gateway: TranslationGateway;
-  /** Signs in to DLA, which the Archive's translation needs. */
-  deliveryGateway?: DeliveryGateway;
   untranslatable?: UntranslatableLanguage | null;
   onOpenSettings?: () => void;
   onOpenExternal?: (url: string) => Promise<void>;
@@ -105,7 +100,7 @@ export function GameTranslationTab({
   const settings = useQuery({ queryKey: translationSettingsKey, queryFn: () => gateway.readSettings() });
   const [help, setHelp] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
-  const [signingIn, setSigningIn] = useState(false);
+  const requestSignIn = useDeliverySignIn();
 
   useEffect(() => gateway.subscribe((next) => {
     if (next.installationId === installationId) {
@@ -188,7 +183,7 @@ export function GameTranslationTab({
           busy={downloadPack.isPending}
           error={downloadPack.error}
           onDownload={() => downloadPack.mutate()}
-          onSignIn={deliveryGateway ? () => setSigningIn(true) : undefined}
+          onSignIn={requestSignIn ? () => requestSignIn() : undefined}
           onOpenPlans={(url) => void (onOpenExternal ?? gateway.openWebsite)(url)}
         />
       ) : null}
@@ -265,7 +260,7 @@ export function GameTranslationTab({
               busy={downloadPack.isPending}
               error={downloadPack.error}
               onDownload={() => downloadPack.mutate()}
-              onSignIn={deliveryGateway ? () => setSigningIn(true) : undefined}
+              onSignIn={requestSignIn ? () => requestSignIn() : undefined}
               onOpenPlans={(url) => void (onOpenExternal ?? gateway.openWebsite)(url)}
             />
           ) : null}
@@ -333,18 +328,6 @@ export function GameTranslationTab({
       ) : null}
 
       {help ? <TranslatorHelpDialog gateway={gateway} onClose={() => setHelp(false)} /> : null}
-      {signingIn && deliveryGateway ? (
-        <DeliverySignIn
-          gateway={deliveryGateway}
-          onSignedIn={(next) => {
-            // Asks the Archive again for this account.
-            acceptDeliveryView(queryClient, next);
-            setSigningIn(false);
-          }}
-          onClose={() => setSigningIn(false)}
-          onOpenExternal={onOpenExternal}
-        />
-      ) : null}
     </div>
   );
 }

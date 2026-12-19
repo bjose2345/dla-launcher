@@ -21,6 +21,11 @@ import {
   defaultCatalogRouteState,
 } from "../features/catalog/query";
 import { CatalogFacetFiltersProvider } from "../features/catalog/CatalogFacetFiltersProvider";
+import type { CatalogGateway } from "../features/catalog/types";
+import { AccountButton } from "../features/delivery/AccountButton";
+import { DeliverySignInProvider } from "../features/delivery/DeliverySignInProvider";
+import { SignedOutNotice } from "../features/delivery/SignedOutNotice";
+import type { DeliveryGateway } from "../features/delivery/types";
 import { SearchModal, type SearchGateway } from "../features/search";
 import { useBoundKeys, useKeyBindings } from "../preferences/KeyBindingsProvider";
 import { ariaKeyShortcuts, bindingsForAction, formatCombo } from "../preferences/keyBindings";
@@ -52,6 +57,8 @@ export interface AppShellNavItem {
   group?: "primary" | "secondary";
   /** A count beside the label; `label` says it in words for screen readers and the collapsed sidebar. */
   badge?: { text: string; label: string };
+  /** A small dot beside the label, saying in words what waits there. */
+  dot?: string;
 }
 
 interface AppShellProps {
@@ -65,14 +72,26 @@ interface AppShellProps {
   onOpenSettings?: () => void;
   search?: {
     gateway: SearchGateway;
+    /** Names the filters the search window shows. */
+    catalogGateway: Pick<CatalogGateway, "browse" | "facets">;
     onOpenWork: (code: string) => void | Promise<void>;
+  };
+  /**
+   * The member's DLA account in the top bar, and the one sign-in window
+   * every page asks for. Absent where the build cannot reach DLA.
+   */
+  delivery?: {
+    gateway: DeliveryGateway;
+    onOpenExternal?: (url: string) => Promise<void>;
   };
 }
 
 export function AppShell(props: AppShellProps) {
   return (
     <CatalogFacetFiltersProvider>
-      <AppFrame {...props} />
+      <DeliverySignInProvider gateway={props.delivery?.gateway} onOpenExternal={props.delivery?.onOpenExternal}>
+        <AppFrame {...props} />
+      </DeliverySignInProvider>
     </CatalogFacetFiltersProvider>
   );
 }
@@ -86,6 +105,7 @@ function AppFrame({
   readerOverlay,
   onOpenSettings,
   search,
+  delivery,
 }: AppShellProps) {
   const { sidebarCollapsed, setSidebarCollapsed, t } = usePresentation();
   const { bindings } = useKeyBindings();
@@ -150,7 +170,10 @@ function AppFrame({
           </button>
         ) : <span className="app-search-spacer" />}
 
-        <div className="app-topbar-actions">{launchIndicator}</div>
+        <div className="app-topbar-actions">
+          {launchIndicator}
+          {delivery ? <AccountButton gateway={delivery.gateway} /> : null}
+        </div>
       </header>
 
       <div className="app-body">
@@ -181,10 +204,12 @@ function AppFrame({
         <SearchModal
           open={searchOpen}
           gateway={search.gateway}
+          catalogGateway={search.catalogGateway}
           onClose={() => setSearchOpen(false)}
           onOpenWork={search.onOpenWork}
         />
       ) : null}
+      {delivery ? <SignedOutNotice gateway={delivery.gateway} /> : null}
     </div>
   );
 }
@@ -192,7 +217,7 @@ function AppFrame({
 function SidebarLink({ item, collapsed }: { item: AppShellNavItem; collapsed: boolean }) {
   const { t } = usePresentation();
   const Icon = navIcons[item.icon];
-  const label = item.badge?.label ?? item.label;
+  const label = item.badge?.label ?? item.dot ?? item.label;
   return (
     <Link
       className="app-nav-item"
@@ -206,6 +231,7 @@ function SidebarLink({ item, collapsed }: { item: AppShellNavItem; collapsed: bo
       <span className="app-nav-icon"><Icon aria-hidden="true" /></span>
       <span className="app-nav-label">{item.label}</span>
       {item.badge ? <span className="app-nav-count" aria-hidden="true">{item.badge.text}</span> : null}
+      {item.dot ? <span className="app-nav-dot" aria-hidden="true" /> : null}
     </Link>
   );
 }

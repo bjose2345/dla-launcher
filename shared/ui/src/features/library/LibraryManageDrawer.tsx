@@ -31,7 +31,6 @@ import { CatalogWorkPicker } from "../catalog/CatalogWorkPicker";
 import { catalogKeys } from "../catalog/catalogQueryKeys";
 import { workTitle } from "../catalog/localizedNames";
 import type { CatalogDetailGateway, CatalogWork } from "../catalog/types";
-import type { DeliveryGateway } from "../delivery/types";
 import { WorkCardImage } from "../catalog/WorkCardImage";
 import type { ScanInstallGateway, TakenFolderChoice } from "../scanner/types";
 import { scanInstallIsActive } from "../scanner/types";
@@ -72,6 +71,7 @@ import type {
   PictureFilter,
   PictureStrength,
   PreparedPackageInstallation,
+  StartProgramOption,
   VisualCppRuntime,
   WindowScale,
 } from "./types";
@@ -87,6 +87,7 @@ import { GameSavesTab, gameSavesQuery } from "./GameSavesTab";
 import { launchActivityIsActive, manageTabs, type ManageTab } from "./types";
 import { WindowsOnlyNotice, windowsOnlyKey } from "./WindowsOnlyNotice";
 import { gameFixKey } from "./GameFixNotice";
+import { useLibraryAddons } from "./addons";
 import { pluralText } from "../../i18n/pluralText";
 
 export type { ManageTab };
@@ -162,7 +163,6 @@ export function LibraryManageDrawer({
   searchGateway,
   installs,
   translationGateway,
-  deliveryGateway,
   onClose,
   onOpenWork,
   onOpenTranslationSettings,
@@ -178,8 +178,6 @@ export function LibraryManageDrawer({
   installs?: ScanInstallGateway;
   /** Game translation, where the launcher can start games. */
   translationGateway?: TranslationGateway;
-  /** Signs in to DLA for the Archive's translations, where downloads work. */
-  deliveryGateway?: DeliveryGateway;
   onClose: () => void;
   onOpenWork?: (workCode: string) => void;
   onOpenTranslationSettings?: () => void;
@@ -191,6 +189,7 @@ export function LibraryManageDrawer({
   const panel = useRef<HTMLElement>(null);
   const [tab, setTab] = useState<ManageTab>(initialTab);
   const installationKey = useMemo(() => ["library", "installation", installationId] as const, [installationId]);
+  const addons = useLibraryAddons(gateway);
   const installation = useQuery({
     queryKey: installationKey,
     queryFn: () => gateway.readInstallation(installationId),
@@ -383,6 +382,7 @@ export function LibraryManageDrawer({
             <GeneralTab
               installation={current}
               gateway={gateway}
+              addon={addons.has(installationId)}
               focusStart={initialField === "start"}
               work={work.data}
               own={own.data ?? undefined}
@@ -450,7 +450,6 @@ export function LibraryManageDrawer({
                 installationId={installationId}
                 gateway={translationGateway}
                 untranslatable={untranslatable}
-                deliveryGateway={deliveryGateway}
                 onOpenSettings={onOpenTranslationSettings}
                 onOpenExternal={onOpenExternal}
                 onPlay={() => launch.mutate()}
@@ -518,6 +517,7 @@ export function startProgramsKey(installationId: string) {
 function GeneralTab({
   installation,
   gateway,
+  addon = false,
   focusStart = false,
   work,
   own,
@@ -530,6 +530,8 @@ function GeneralTab({
 }: {
   installation: Installation;
   gateway: Pick<LibraryGateway, "readStartPrograms">;
+  /** An add-on starts nothing until the player picks one of its programs (ADR 0106). */
+  addon?: boolean;
   /** Puts the focus on the program the work starts with. */
   focusStart?: boolean;
   work: CatalogWork | undefined;
@@ -569,13 +571,16 @@ function GeneralTab({
     enabled: archive && Boolean(gateway.readStartPrograms),
   });
   const programs = archive ? startPrograms.data?.programs ?? [] : [];
-  // Play's own pick has no key: picking it leaves the start to Play.
+  // Play's own pick has no key: picking it leaves the start to Play. An
+  // add-on has no pick of its own, so each program is the player's.
   const programKey = (path: string) => launchSelectionKey(programSelection(path));
+  const pickable = (program: StartProgramOption) => addon || !program.recommended;
   const chosenProgram = startPrograms.data?.chosenByPlayer
-    ? programs.find((program) => !program.recommended && program.path === startPrograms.data?.current)
+    ? programs.find((program) => pickable(program) && program.path === startPrograms.data?.current)
     : undefined;
   const startField = useRef<HTMLSelectElement>(null);
-  const offersStart = archive ? programs.length > 1 : selections.length > 1;
+  const offersArchiveStart = programs.length > (addon ? 0 : 1);
+  const offersStart = archive ? offersArchiveStart : selections.length > 1;
   useEffect(() => {
     if (focusStart && offersStart) startField.current?.focus();
   }, [focusStart, offersStart]);
@@ -689,7 +694,7 @@ function GeneralTab({
 
       {ownEditor}
 
-      {archive && programs.length > 1 ? (
+      {archive && offersArchiveStart ? (
         <section className="library-manage-field">
           <label htmlFor={startId}><h3>{t("library.manage.startsWith")}</h3></label>
           <select
@@ -699,16 +704,17 @@ function GeneralTab({
             value={chosenProgram ? programKey(chosenProgram.path) : ""}
             onChange={(event) => {
               const key = event.target.value;
-              const picked = programs.find((program) => !program.recommended && programKey(program.path) === key);
+              const picked = programs.find((program) => pickable(program) && programKey(program.path) === key);
               onSave(
                 (next) => ({ ...next, preferredSelectionKey: picked ? key : "" }),
                 picked ? [programSelection(picked.path)] : [],
               );
             }}
           >
+            {addon ? <option value="">{t("addon.startsNothing")}</option> : null}
             {programs.map((program) => (
-              <option value={program.recommended ? "" : programKey(program.path)} key={program.path}>
-                {program.recommended ? t("library.manage.recommendedOption", { label: program.label }) : program.label}
+              <option value={pickable(program) ? programKey(program.path) : ""} key={program.path}>
+                {pickable(program) ? program.label : t("library.manage.recommendedOption", { label: program.label })}
               </option>
             ))}
           </select>

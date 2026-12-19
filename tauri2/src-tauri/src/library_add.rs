@@ -12,15 +12,15 @@ use dla_application::{
     library_add::{
         ConfirmLibraryAddRequest, LibraryAddBatch, LibraryAddError, LibraryAddFinding,
         LibraryAddItem, LibraryAddJobKind, LibraryAddSourceKind, LibraryAddView,
-        PlannedLibraryAddJob, archive_retention, destination_name, findings_for_picked_archives,
-        placement,
+        PlannedLibraryAddJob, archive_retention, bases_first, destination_name,
+        findings_for_picked_archives, placement,
     },
     scan_findings::{
         AddScanFinding, AddScanFindingsRequest, AddedScanFinding, ROOT_FINDING_KEY, ScanFinding,
-        ScanFindingList, ScanFindingRefusal, ScanFindingService, identity_for_add,
+        ScanFindingList, ScanFindingRefusal, ScanFindingService,
     },
 };
-use dla_archive::{FolderTransfer, FolderTransferError, TransferMode};
+use dla_archive::{FolderTransfer, FolderTransferError, TransferMode, TransferOutcome};
 use dla_domain::{
     installation::{InstallationId, ManualCatalogIdentity},
     scanner::ScanSessionId,
@@ -116,13 +116,16 @@ impl LibraryAddController {
         self.lock().as_ref().map(|batch| batch.state.view().clone())
     }
 
-    /// Fails before any picker opens when adding cannot start.
-    pub fn check_can_start(&self) -> Result<PathBuf, String> {
-        if self
-            .lock()
+    /// Whether works are being copied or unpacked into the Library now.
+    pub fn busy(&self) -> bool {
+        self.lock()
             .as_ref()
             .is_some_and(|batch| !batch.state.is_finished())
-        {
+    }
+
+    /// Fails before any picker opens when adding cannot start.
+    pub fn check_can_start(&self) -> Result<PathBuf, String> {
+        if self.busy() {
             return Err(LibraryAddError::AlreadyRunning.to_string());
         }
         self.install_folder()
@@ -193,17 +196,33 @@ impl LibraryAddController {
         self: &Arc<Self>,
         request: ConfirmLibraryAddRequest,
     ) -> Result<LibraryAddView, String> {
-        let planned = {
+        let (planned, works) = {
             let mut guard = self.lock();
             let batch = guard
                 .as_mut()
                 .filter(|batch| batch.state.batch_id() == request.batch_id)
                 .ok_or_else(|| LibraryAddError::UnknownBatch.to_string())?;
-            batch
+            let planned = batch
                 .state
                 .confirm(request.items, request.delete_archives)
-                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())?;
+            let works = batch.state.planned_works(&planned);
+            (planned, works)
         };
+        let codes = works
+            .iter()
+            .flatten()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let bases = self
+            .findings
+            .addon_bases(&codes)
+            .into_iter()
+            .map(|(addon, base)| (addon, base.code))
+            .collect();
+        let planned = bases_first(planned, &works, &bases);
         self.emit();
         let controller = Arc::clone(self);
         let delete_archives = request.delete_archives;
@@ -396,9 +415,15 @@ impl LibraryAddController {
     }
 
     fn add_in_place(&self, job: &PlannedLibraryAddJob) -> JobOutcome {
-        let Some(scanned) = self.scanned(&job.item.source_id) else {
+        let Some((finding, scanned, _)) = self.job_source(job) else {
             return JobOutcome::Failed("the scan of this work is gone".to_owned());
         };
+        if let Err(reason) = self
+            .findings
+            .check_before_adding(&finding, &add_finding(&job.item))
+        {
+            return JobOutcome::Failed(refusal_text(reason, ""));
+        }
         self.add_from_session(&scanned.session_id, add_finding(&job.item))
     }
 
@@ -408,9 +433,16 @@ impl LibraryAddController {
         delete_archives: bool,
         cancel: &CancellationToken,
     ) -> JobOutcome {
-        let Some(scanned) = self.scanned(&job.item.source_id) else {
+        let Some((finding, scanned, _)) = self.job_source(job) else {
             return JobOutcome::Failed("the scan of this work is gone".to_owned());
         };
+        // Asked before the archive is unpacked or the Library gets an entry.
+        if let Err(reason) = self
+            .findings
+            .check_before_adding(&finding, &add_finding(&job.item))
+        {
+            return JobOutcome::Failed(refusal_text(reason, ""));
+        }
         let added = match self.findings.add(
             AddScanFindingsRequest {
                 session_id: scanned.session_id,
@@ -472,7 +504,9 @@ impl LibraryAddController {
                 status: ScanInstallStatus::Queued,
                 detail: None,
                 conflict: None,
+                refusal: None,
                 identity,
+                made_entry: true,
             },
             archive_retention(delete_archives),
         );
@@ -503,35 +537,9 @@ impl LibraryAddController {
     }
 
     fn move_in(&self, job: &PlannedLibraryAddJob, cancel: &CancellationToken) -> JobOutcome {
-        let Some((finding, scanned, install_folder)) = self.with_batch(|batch| {
-            let finding = batch
-                .state
-                .view()
-                .findings
-                .iter()
-                .find(|found| {
-                    found.source_id == job.item.source_id && found.finding.key == job.item.key
-                })
-                .map(|found| found.finding.clone());
-            let scanned = batch
-                .scanned
-                .get(&job.item.source_id)
-                .map(|scanned| ScannedSource {
-                    session_id: scanned.session_id.clone(),
-                    root_path: scanned.root_path.clone(),
-                });
-            (finding, scanned, batch.install_folder.clone())
-        }) else {
-            return JobOutcome::Failed("the list of works is gone".to_owned());
-        };
-        let (Some(finding), Some(scanned)) = (finding, scanned) else {
+        let Some((finding, scanned, install_folder)) = self.job_source(job) else {
             return JobOutcome::Failed("the scan of this work is gone".to_owned());
         };
-        // A choice still to make is asked for before anything moves, so a
-        // moved work is never left out of the Library for want of one.
-        if let Err(reason) = identity_for_add(&finding, &add_finding(&job.item)) {
-            return JobOutcome::Failed(refusal_text(reason, ""));
-        }
         let chosen = if job.item.unknown {
             None
         } else {
@@ -560,15 +568,22 @@ impl LibraryAddController {
             self.update(|batch| batch.state.job_progress(index, done, total));
         };
         let cancelled = || cancel.is_cancelled();
-        let outcome =
-            match self
-                .transfer
-                .transfer(&source, &install_folder, &name, &cancelled, &progress)
-            {
-                Ok(outcome) => outcome,
-                Err(FolderTransferError::Cancelled) => return JobOutcome::Cancelled,
-                Err(error) => return JobOutcome::Failed(error.to_string()),
-            };
+        // A choice still to make, or the base an add-on needs, is asked for
+        // before anything moves, so a moved work is never left out of the
+        // Library for want of one, and a refused one stays where it was.
+        let outcome = match transfer_admitted(
+            || {
+                self.findings
+                    .check_before_adding(&finding, &add_finding(&job.item))
+            },
+            || {
+                self.transfer
+                    .transfer(&source, &install_folder, &name, &cancelled, &progress)
+            },
+        ) {
+            Ok(outcome) => outcome,
+            Err(stopped) => return stopped,
+        };
         let warning = outcome.source_cleanup_error.map(|error| {
             format!("the copy is in place, but the original could not be removed: {error}")
         });
@@ -657,12 +672,30 @@ impl LibraryAddController {
             .map_err(|error| error.to_string())
     }
 
-    fn scanned(&self, source_id: &str) -> Option<ScannedSource> {
+    /// The job's finding as the review listed it, the scan that found it and
+    /// the install folder.
+    fn job_source(
+        &self,
+        job: &PlannedLibraryAddJob,
+    ) -> Option<(ScanFinding, ScannedSource, PathBuf)> {
         self.with_batch(|batch| {
-            batch.scanned.get(source_id).map(|scanned| ScannedSource {
-                session_id: scanned.session_id.clone(),
-                root_path: scanned.root_path.clone(),
-            })
+            let finding = batch
+                .state
+                .view()
+                .findings
+                .iter()
+                .find(|found| {
+                    found.source_id == job.item.source_id && found.finding.key == job.item.key
+                })
+                .map(|found| found.finding.clone())?;
+            let scanned = batch
+                .scanned
+                .get(&job.item.source_id)
+                .map(|scanned| ScannedSource {
+                    session_id: scanned.session_id.clone(),
+                    root_path: scanned.root_path.clone(),
+                })?;
+            Some((finding, scanned, batch.install_folder.clone()))
         })
         .flatten()
     }
@@ -701,6 +734,19 @@ enum JobOutcome {
     },
     Failed(String),
     Cancelled,
+}
+
+/// Moves or copies a work's files once `admitted` lets the work into the
+/// Library; a refused work has not been touched.
+fn transfer_admitted(
+    admitted: impl FnOnce() -> Result<(), ScanFindingRefusal>,
+    transfer: impl FnOnce() -> Result<TransferOutcome, FolderTransferError>,
+) -> Result<TransferOutcome, JobOutcome> {
+    admitted().map_err(|reason| JobOutcome::Failed(refusal_text(reason, "")))?;
+    transfer().map_err(|error| match error {
+        FolderTransferError::Cancelled => JobOutcome::Cancelled,
+        error => JobOutcome::Failed(error.to_string()),
+    })
 }
 
 fn clone_plan(plan: &SourcePlan) -> SourcePlan {
@@ -750,7 +796,7 @@ fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-fn refusal_text(reason: ScanFindingRefusal, detail: &str) -> String {
+pub(crate) fn refusal_text(reason: ScanFindingRefusal, detail: &str) -> String {
     match reason {
         ScanFindingRefusal::NotFound => "the work is no longer where it was found".to_owned(),
         ScanFindingRefusal::ChooseWork => {
@@ -760,6 +806,7 @@ fn refusal_text(reason: ScanFindingRefusal, detail: &str) -> String {
         ScanFindingRefusal::Incomplete => "a part of this archive set is missing".to_owned(),
         ScanFindingRefusal::Failed if !detail.is_empty() => detail.to_owned(),
         ScanFindingRefusal::Failed => "the work could not be added".to_owned(),
+        ScanFindingRefusal::NeedsBase => "add the work this one needs first".to_owned(),
     }
 }
 
@@ -776,6 +823,42 @@ mod tests {
             findings: Vec::new(),
         };
         assert!(arrived_finding(&list).is_none());
+    }
+
+    #[test]
+    fn a_work_refused_before_the_move_stays_where_it_was() {
+        let source_root = tempfile::tempdir().unwrap();
+        let install_folder = tempfile::tempdir().unwrap();
+        let source = source_root.path().join("RJ01000003");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("data.dat"), b"add-on data").unwrap();
+        let transfer = FolderTransfer::new();
+        let move_it = || {
+            transfer.transfer(
+                &source,
+                install_folder.path(),
+                "RJ01000003",
+                &|| false,
+                &|_, _| {},
+            )
+        };
+
+        let refused = transfer_admitted(|| Err(ScanFindingRefusal::NeedsBase), move_it);
+
+        assert!(matches!(
+            refused,
+            Err(JobOutcome::Failed(reason)) if reason == "add the work this one needs first"
+        ));
+        assert_eq!(
+            std::fs::read(source.join("data.dat")).unwrap(),
+            b"add-on data"
+        );
+        assert_eq!(std::fs::read_dir(install_folder.path()).unwrap().count(), 0);
+
+        let moved = transfer_admitted(|| Ok(()), move_it).ok().expect("moved");
+        assert_eq!(moved.destination, install_folder.path().join("RJ01000003"));
+        assert!(moved.destination.join("data.dat").is_file());
+        assert!(!source.exists());
     }
 
     #[test]

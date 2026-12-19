@@ -2,7 +2,9 @@ import type { CatalogFacetFilters, CatalogWork } from "../catalog/types";
 
 export type SearchIndexState = "missing" | "building" | "ready" | "stale" | "failed";
 export type SearchQueryKind = "text" | "archive_hash";
-export type SearchShortcutKind = "genre" | "circle";
+export type SearchSuggestionKind = "voice_actor" | "site" | "tag" | "circle";
+export type SearchSort = "relevance" | "release_desc" | "release_asc" | "title_asc" | "title_desc" | "favorites";
+export type SearchDrm = "any" | "drm_free" | "has_drm";
 export type SearchRebuildStage =
   | "queued"
   | "indexing"
@@ -20,6 +22,13 @@ export interface SearchIndexStatus {
   generation: string;
   indexPath: string;
   detail: string;
+  /** Optional package fields the indexed catalog carried. */
+  catalogFields: SearchCatalogFields;
+}
+
+export interface SearchCatalogFields {
+  favorites: boolean;
+  drm: boolean;
 }
 
 export interface SearchRebuildProgress {
@@ -38,8 +47,11 @@ export interface SearchCacheCleanupReport {
 }
 
 export interface SearchRequest {
+  /** Empty when the filters alone choose the works. */
   text: string;
   facets: CatalogFacetFilters;
+  sort?: SearchSort;
+  drm?: SearchDrm;
   limit: number;
   offset: number;
 }
@@ -57,8 +69,8 @@ export interface SearchResponse {
   queryKind: SearchQueryKind;
 }
 
-export interface SearchShortcut {
-  kind: SearchShortcutKind;
+export interface SearchSuggestion {
+  kind: SearchSuggestionKind;
   key: string;
   label: string;
   labelEnglish: string;
@@ -75,6 +87,6 @@ export interface SearchGateway {
     listener: (progress: SearchRebuildProgress) => void,
   ): Promise<() => void>;
   search(request: SearchRequest): Promise<SearchResponse>;
-  shortcuts(text: string, limit: number): Promise<SearchShortcut[]>;
+  suggestions(text: string, limit: number): Promise<SearchSuggestion[]>;
 }
 

@@ -695,6 +695,125 @@ describe("Library fixes", () => {
   });
 });
 
+describe("Library add-ons", () => {
+  const base = {
+    code: "RJ09000001",
+    title: "本編",
+    titleEnglish: "Sample Base",
+    relationType: "patch" as const,
+    thumbnailUrls: [],
+  };
+
+  it("shows an add-on with what it needs, Open folder and Readme in place of Play", async () => {
+    const openReadme = vi.fn().mockResolvedValue(undefined);
+    const onManage = vi.fn();
+    const onOpenWork = vi.fn();
+    const { gateway } = renderExecutableLibrary({
+      onManage,
+      onOpenWork,
+      addons: {
+        readLibraryAddons: vi.fn().mockResolvedValue([{ installationId: "installation-app", workCode: "RJ00000003", base }]),
+        readWorkAddons: vi.fn().mockResolvedValue({ base, installedAddons: [], installedRelated: [] }),
+        hasInstallationReadme: vi.fn().mockResolvedValue(true),
+        openInstallationReadme: openReadme,
+      },
+    });
+
+    const feature = await screen.findByRole("region", { name: "Ready when you are" });
+    const readme = await within(feature).findByRole("button", { name: "Readme" });
+    expect(within(feature).getByRole("heading", { level: 2 }).textContent).toBe("RJ00000003");
+    expect(within(feature).queryByText(/to play/)).toBeNull();
+    const chip = feature.querySelector(".library-feature-meta .library-feature-relation");
+    expect(chip?.textContent).toBe("Patch");
+    expect(chip?.getAttribute("data-family")).toBe("patch");
+    const requires = within(feature).getByRole("group", { name: "Requires" });
+    expect(requires.querySelectorAll(".addon-row-placeholder")).toHaveLength(1);
+    expect(within(requires).getByRole("button", { name: "Sample Base" }).getAttribute("title")).toBe("Sample Base");
+    expect(within(feature).getByRole("note").textContent)
+      .toBe("Copy its files into Sample Base. The steps are in its readme.");
+    expect(within(feature).queryByRole("button", { name: "Play" })).toBeNull();
+
+    fireEvent.click(within(feature).getByRole("button", { name: "Open folder" }));
+    expect(gateway.openInstallationFolder).toHaveBeenCalledWith("installation-app");
+    fireEvent.click(readme);
+    expect(openReadme).toHaveBeenCalledWith("installation-app");
+
+    const recent = screen.getByRole("heading", { name: "Recent" }).closest("section")!;
+    fireEvent.click(within(recent).getByRole("button", { name: /^Open folder: / }));
+    expect(gateway.openInstallationFolder).toHaveBeenCalledTimes(2);
+    expect(gateway.launchInstallation).not.toHaveBeenCalled();
+    expect(onManage).not.toHaveBeenCalled();
+
+    // A base the Library does not have opens on its catalog page.
+    fireEvent.click(within(requires).getByRole("button", { name: "Sample Base" }));
+    expect(onOpenWork).toHaveBeenCalledWith("RJ09000001");
+  });
+
+  it("brings the base into the featured spot when the Library has it", async () => {
+    const held = { ...base, code: "RJ00000004", thumbnailUrls: ["https://img.example.test/base.jpg"] };
+    const onOpenWork = vi.fn();
+    renderExecutableLibrary({
+      second: true,
+      onOpenWork,
+      addons: {
+        readLibraryAddons: vi.fn().mockResolvedValue([{ installationId: "installation-app", workCode: "RJ00000003", base: held }]),
+        readWorkAddons: vi.fn(async (workCode: string) => ({
+          base: workCode === "RJ00000003" ? held : null,
+          installedAddons: [],
+          installedRelated: [],
+        })),
+        hasInstallationReadme: vi.fn().mockResolvedValue(false),
+      },
+    });
+
+    const feature = await screen.findByRole("region", { name: "Ready when you are" });
+    const requires = await within(feature).findByRole("group", { name: "Requires" });
+    expect(requires.querySelectorAll("img")).toHaveLength(1);
+    fireEvent.click(within(requires).getByRole("button", { name: "Sample Base" }));
+
+    await waitFor(() => expect(within(feature).getByRole("heading", { level: 2 }).textContent).toBe("RJ00000004"));
+    expect(within(feature).queryByRole("group", { name: "Requires" })).toBeNull();
+    expect(onOpenWork).not.toHaveBeenCalled();
+  });
+
+  it("leaves out Readme when the add-on has none", async () => {
+    renderExecutableLibrary({
+      addons: {
+        readLibraryAddons: vi.fn().mockResolvedValue([{ installationId: "installation-app", workCode: "RJ00000003", base }]),
+        hasInstallationReadme: vi.fn().mockResolvedValue(false),
+        openInstallationReadme: vi.fn(),
+      },
+    });
+
+    const feature = await screen.findByRole("region", { name: "Ready when you are" });
+    expect(await within(feature).findByRole("button", { name: "Open folder" })).toBeTruthy();
+    expect(within(feature).getByRole("note").textContent).toBe("Copy its files into Sample Base.");
+    expect(within(feature).queryByRole("button", { name: "Readme" })).toBeNull();
+  });
+
+  it("shows a base work's installed add-ons, each opening its own entry here", async () => {
+    renderExecutableLibrary({
+      second: true,
+      addons: {
+        readWorkAddons: vi.fn(async (workCode: string) => ({
+          base: null,
+          installedAddons: workCode === "RJ00000003"
+            ? [{ code: "RJ00000004", title: "追加", titleEnglish: "Sample Extra", thumbnailUrls: [], installationId: "installation-two" }]
+            : [],
+          installedRelated: [],
+        })),
+      },
+    });
+
+    const feature = await screen.findByRole("region", { name: "Ready when you are" });
+    const row = await within(feature).findByRole("group", { name: "Add-ons" });
+    fireEvent.click(within(row).getByRole("button", { name: "Sample Extra" }));
+
+    await waitFor(() => expect(within(feature).getByRole("heading", { level: 2 }).textContent).toBe("RJ00000004"));
+    expect(within(feature).queryByRole("group", { name: "Add-ons" })).toBeNull();
+  });
+});
+
 describe("Library discovery", () => {
   it("opens the first lane that has content and never the Activity block", async () => {
     renderLibrary({
@@ -990,7 +1109,7 @@ function androidAppView(): AndroidAppView {
   return {
     association: {
       id: "android-app-1234567890",
-      workCode: "RJ01326398",
+      workCode: "RJ00000104",
       packageName: "org.dlaproject.fixture.launch",
       applicationLabel: "DLA Launch Fixture",
       expectedSigningCertificateSha256: ["a".repeat(64)],
@@ -1023,7 +1142,9 @@ function renderExecutableLibrary({
   readWindowsOnly,
   second = false,
   fix = {},
+  addons = {},
   preparedAction = "launch_executable",
+  onOpenWork = vi.fn(),
 }: {
   launchResult?: Promise<LaunchActivity>;
   running?: boolean;
@@ -1037,7 +1158,12 @@ function renderExecutableLibrary({
   /** A second game, never launched, to select into the featured spot. */
   second?: boolean;
   fix?: Partial<Pick<LibraryGateway, "readGameFix" | "applyGameFix" | "undoGameFix" | "subscribeGameFixProgress">>;
+  addons?: Partial<Pick<
+    LibraryGateway,
+    "readWorkAddons" | "readLibraryAddons" | "hasInstallationReadme" | "openInstallationReadme"
+  >>;
   preparedAction?: LaunchActionKind;
+  onOpenWork?: (workCode: string) => void | Promise<void>;
 } = {}) {
   const executable = installation("installation-app", "RJ00000003");
   const other = installation("installation-two", "RJ00000004");
@@ -1083,6 +1209,7 @@ function renderExecutableLibrary({
     resetPlayTime: vi.fn().mockResolvedValue(undefined),
     readWindowsOnly,
     ...fix,
+    ...addons,
   } as unknown as LibraryGateway;
   const catalogGateway = {
     readWorks: vi.fn().mockResolvedValue(played ? [{
@@ -1108,7 +1235,7 @@ function renderExecutableLibrary({
                 translationGateway={translationGateway}
                 onManage={onManage}
                 onOpenMedia={onOpenMedia}
-                onOpenWork={vi.fn()}
+                onOpenWork={onOpenWork}
               />
             </ReaderProvider>
           </MediaPlaybackProvider>

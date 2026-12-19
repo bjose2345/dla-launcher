@@ -7,10 +7,14 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use dla_application::delivery::DeliveryError;
+use dla_application::{
+    delivery::DeliveryError,
+    remembered_sign_in::{SessionToken, SignInArchive, Signer},
+};
 use dla_domain::delivery::DeliveryProblem;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use ureq::{
     Agent, Body,
     config::Config,
@@ -32,7 +36,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 // A slow but healthy link must still fit one range (about 55 KB/s).
 const RANGE_TIMEOUT: Duration = Duration::from_secs(600);
+/// Ending a session waits this long at most; it is tried again later.
+const END_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_JSON_BYTES: u64 = 16 << 20;
+const MAX_TOKEN_BYTES: usize = 200;
 
 /// Where to open the TCP connection instead of the server's own address,
 /// such as the local `cloudflared access tcp` listener. TLS is still verified
@@ -124,6 +131,20 @@ impl Endpoint {
     }
 
     pub(crate) fn agent(&self, body_timeout: Duration) -> Result<Agent, DeliveryError> {
+        self.agent_with(CONNECT_TIMEOUT, RESPONSE_TIMEOUT, body_timeout)
+    }
+
+    /// For ending sessions, which must not keep the member waiting.
+    fn quick_agent(&self) -> Result<Agent, DeliveryError> {
+        self.agent_with(END_TIMEOUT, END_TIMEOUT, END_TIMEOUT)
+    }
+
+    fn agent_with(
+        &self,
+        connect: Duration,
+        response: Duration,
+        body_timeout: Duration,
+    ) -> Result<Agent, DeliveryError> {
         let tls = match &self.target {
             Target::Private { ca_pem, .. } => {
                 let ca = Certificate::from_pem(ca_pem).map_err(|_| {
@@ -146,8 +167,8 @@ impl Endpoint {
             .max_redirects(0)
             .max_redirects_will_error(false)
             .http_status_as_error(false)
-            .timeout_connect(Some(CONNECT_TIMEOUT))
-            .timeout_recv_response(Some(RESPONSE_TIMEOUT))
+            .timeout_connect(Some(connect))
+            .timeout_recv_response(Some(response))
             .timeout_recv_body(Some(body_timeout))
             .user_agent(concat!("dla-launcher/", env!("CARGO_PKG_VERSION")))
             .build();
@@ -184,15 +205,25 @@ impl Resolver for DialResolver {
     }
 }
 
-pub struct Credentials {
-    pub username: String,
-    pub password: Zeroizing<String>,
+/// Runs before a sign-in request, such as to open the cloudflared forward.
+pub type Connect = Arc<dyn Fn() -> Result<(), DeliveryError> + Send + Sync>;
+
+/// Told the account whose session the archive ended while a request used it.
+pub type SessionEnded = Arc<dyn Fn(&str) + Send + Sync>;
+
+fn basic(account: &str, password: &str) -> Zeroizing<String> {
+    let pair = Zeroizing::new(format!("{account}:{password}"));
+    Zeroizing::new(format!("Basic {}", STANDARD.encode(pair.as_bytes())))
 }
 
-impl Credentials {
-    fn authorization(&self) -> Zeroizing<String> {
-        let token = Zeroizing::new(format!("{}:{}", self.username, self.password.as_str()));
-        Zeroizing::new(format!("Basic {}", STANDARD.encode(token.as_bytes())))
+fn bearer(token: &str) -> Zeroizing<String> {
+    Zeroizing::new(format!("Bearer {token}"))
+}
+
+fn authorization(signer: &Signer) -> Zeroizing<String> {
+    match signer {
+        Signer::Password { account, password } => basic(account, password),
+        Signer::Token(session) => bearer(&session.token),
     }
 }
 
@@ -211,6 +242,19 @@ struct Listing {
 }
 
 #[derive(Deserialize)]
+struct About {
+    #[serde(default)]
+    sessions: bool,
+}
+
+#[derive(Deserialize)]
+struct Issued {
+    token: String,
+    username: String,
+    expires_at: String,
+}
+
+#[derive(Deserialize)]
 struct Refusal {
     #[serde(default)]
     reason: String,
@@ -226,13 +270,22 @@ pub struct RangeReply {
     pub body: Body,
 }
 
-/// A signed-in session with the downloads service. The password is kept only
-/// in memory and sent with each request.
+enum Method {
+    Get,
+    Post,
+    Delete,
+}
+
+/// The downloads service, signed in. It is the one holder of what signs its
+/// requests in: the typed password, kept only in memory, or a session token.
 pub struct DeliveryClient {
     endpoint: Endpoint,
     json: Agent,
     files: Agent,
-    credentials: Mutex<Option<Credentials>>,
+    quick: Agent,
+    signer: Mutex<Option<Signer>>,
+    connect: Option<Connect>,
+    ended: Mutex<Option<SessionEnded>>,
 }
 
 impl DeliveryClient {
@@ -240,62 +293,146 @@ impl DeliveryClient {
         Ok(Self {
             json: endpoint.agent(RESPONSE_TIMEOUT)?,
             files: endpoint.agent(RANGE_TIMEOUT)?,
+            quick: endpoint.quick_agent()?,
             endpoint,
-            credentials: Mutex::new(None),
+            signer: Mutex::new(None),
+            connect: None,
+            ended: Mutex::new(None),
         })
     }
 
-    /// Checks the account with the service, and keeps it for later requests
-    /// only if the service accepts it.
+    /// Runs `connect` before every sign-in request.
+    pub fn connecting_with(mut self, connect: Connect) -> Self {
+        self.connect = Some(connect);
+        self
+    }
+
+    /// Calls `ended` when the archive answers that the session a request
+    /// used has ended. The client has stopped using it by then.
+    pub fn on_session_ended(&self, ended: SessionEnded) {
+        *self.ended.lock().expect("session hook lock") = Some(ended);
+    }
+
+    /// Checks a typed password and signs later requests in with it, for
+    /// this run only.
     pub fn sign_in(
         &self,
         username: &str,
         password: Zeroizing<String>,
     ) -> Result<(), DeliveryError> {
-        let credentials = Credentials {
-            username: username.trim().to_owned(),
+        let account = username.trim();
+        self.check_password(account, &password)?;
+        self.hold(Signer::Password {
+            account: account.to_owned(),
             password,
-        };
-        let response = self.send(&self.json, "", &[], &credentials)?;
-        expect_success(response)?;
-        *self.credentials.lock().expect("credentials lock") = Some(credentials);
+        });
         Ok(())
     }
 
-    pub fn sign_out(&self) {
-        *self.credentials.lock().expect("credentials lock") = None;
-    }
-
     pub fn signed_in_as(&self) -> Option<String> {
-        self.credentials
-            .lock()
-            .expect("credentials lock")
-            .as_ref()
-            .map(|credentials| credentials.username.clone())
+        self.held_account()
     }
 
     pub(crate) fn authorization(&self) -> Result<Zeroizing<String>, DeliveryError> {
-        self.credentials
+        self.signer
             .lock()
-            .expect("credentials lock")
+            .expect("signer lock")
             .as_ref()
-            .map(Credentials::authorization)
+            .map(authorization)
             .ok_or_else(|| {
                 DeliveryError::problem(DeliveryProblem::SignInRequired, "sign in to DLA first")
             })
     }
 
-    pub fn list(&self, path: &str) -> Result<Vec<Entry>, DeliveryError> {
-        let response = self.signed_in(&self.json, "/list", path, &[])?;
+    /// The answer to a request signed in with `used`. When the archive says
+    /// its session ended, the client stops using it and says so once.
+    pub(crate) fn accepted(
+        &self,
+        used: &str,
+        response: Response<Body>,
+    ) -> Result<Response<Body>, DeliveryError> {
+        expect_success(response).inspect_err(|error| {
+            if matches!(
+                error,
+                DeliveryError::Problem {
+                    problem: DeliveryProblem::SignInEnded,
+                    ..
+                }
+            ) {
+                self.session_ended(used);
+            }
+        })
+    }
+
+    fn session_ended(&self, used: &str) {
+        let account = {
+            let mut signer = self.signer.lock().expect("signer lock");
+            let current = signer.as_ref().is_some_and(|held| {
+                matches!(held, Signer::Token(_)) && *authorization(held) == *used
+            });
+            current
+                .then(|| signer.take())
+                .flatten()
+                .map(|held| held.account().to_owned())
+        };
+        let hook = self.ended.lock().expect("session hook lock").clone();
+        if let (Some(account), Some(hook)) = (account, hook) {
+            hook(&account);
+        }
+    }
+
+    fn connect(&self) -> Result<(), DeliveryError> {
+        self.connect.as_ref().map_or(Ok(()), |connect| connect())
+    }
+
+    fn issued(&self, response: Response<Body>) -> Result<SessionToken, DeliveryError> {
         let mut response = expect_success(response)?;
+        let issued: Issued = read_json(&mut response)?;
+        let Issued {
+            token,
+            username,
+            expires_at,
+        } = issued;
+        let token = Zeroizing::new(token);
+        let ends_at = OffsetDateTime::parse(&expires_at, &Rfc3339)
+            .ok()
+            .and_then(|at| u64::try_from(at.unix_timestamp()).ok())
+            .filter(|at| *at > 0);
+        let valid_token = !token.is_empty()
+            && token.len() <= MAX_TOKEN_BYTES
+            && token
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+        match ends_at {
+            Some(ends_at)
+                if valid_token
+                    && !username.trim().is_empty()
+                    && !username.contains(['\n', '\r']) =>
+            {
+                Ok(SessionToken {
+                    account: username,
+                    token,
+                    ends_at,
+                })
+            }
+            _ => Err(DeliveryError::problem(
+                DeliveryProblem::Unavailable,
+                "the downloads service sent an invalid sign-in",
+            )),
+        }
+    }
+
+    pub fn list(&self, path: &str) -> Result<Vec<Entry>, DeliveryError> {
+        let (response, used) = self.signed_in(&self.json, "/list", path, &[])?;
+        let mut response = self.accepted(&used, response)?;
         let listing: Listing = read_json(&mut response)?;
         Ok(listing.entries)
     }
 
     /// Reads a small file whole, such as a `_manifest.json`.
     pub fn read_small(&self, path: &str, limit: u64) -> Result<Vec<u8>, DeliveryError> {
-        let response = self.signed_in(&self.json, "/file", path, &[])?;
-        let mut response = expect_success(response)?;
+        let (response, used) = self.signed_in(&self.json, "/file", path, &[])?;
+        let mut response = self.accepted(&used, response)?;
         let mut data = Vec::new();
         response
             .body_mut()
@@ -327,14 +464,14 @@ impl DeliveryClient {
         if let Some(value) = if_range {
             headers.push(("If-Range", value.to_owned()));
         }
-        let response = self.signed_in(&self.files, "/file", path, &headers)?;
+        let (response, used) = self.signed_in(&self.files, "/file", path, &headers)?;
         if response.status().as_u16() == 200 && if_range.is_some() {
             return Err(DeliveryError::problem(
                 DeliveryProblem::Unavailable,
                 "the archive changed on the server during the download",
             ));
         }
-        let response = expect_success(response)?;
+        let response = self.accepted(&used, response)?;
         let header = |name: &str| {
             response
                 .headers()
@@ -364,44 +501,113 @@ impl DeliveryClient {
         endpoint: &str,
         path: &str,
         headers: &[(&str, String)],
-    ) -> Result<Response<Body>, DeliveryError> {
-        let guard = self.credentials.lock().expect("credentials lock");
-        let credentials = guard.as_ref().ok_or_else(|| {
-            DeliveryError::problem(DeliveryProblem::SignInRequired, "sign in to DLA first")
-        })?;
+    ) -> Result<(Response<Body>, Zeroizing<String>), DeliveryError> {
+        let authorization = self.authorization()?;
         let query = format!(
             "{endpoint}?path={}",
             utf8_percent_encode(path, NON_ALPHANUMERIC)
         );
-        let authorization = credentials.authorization();
-        drop(guard);
-        self.send_with(agent, &query, headers, &authorization)
+        let response = self.send(agent, Method::Get, &query, headers, &authorization)?;
+        Ok((response, authorization))
     }
 
     fn send(
         &self,
         agent: &Agent,
-        endpoint: &str,
-        headers: &[(&str, String)],
-        credentials: &Credentials,
-    ) -> Result<Response<Body>, DeliveryError> {
-        self.send_with(agent, endpoint, headers, &credentials.authorization())
-    }
-
-    fn send_with(
-        &self,
-        agent: &Agent,
+        method: Method,
         endpoint: &str,
         headers: &[(&str, String)],
         authorization: &str,
     ) -> Result<Response<Body>, DeliveryError> {
-        let mut request = agent
-            .get(format!("{}{endpoint}", self.endpoint.base()))
-            .header("Authorization", authorization);
-        for (name, value) in headers {
-            request = request.header(*name, value);
-        }
-        request.call().map_err(unreachable)
+        let uri = format!("{}{endpoint}", self.endpoint.base());
+        let answer = match method {
+            Method::Get => {
+                let mut request = agent.get(uri).header("Authorization", authorization);
+                for (name, value) in headers {
+                    request = request.header(*name, value);
+                }
+                request.call()
+            }
+            Method::Delete => agent
+                .delete(uri)
+                .header("Authorization", authorization)
+                .call(),
+            Method::Post => agent
+                .post(uri)
+                .header("Authorization", authorization)
+                .send_empty(),
+        };
+        answer.map_err(unreachable)
+    }
+}
+
+impl SignInArchive for DeliveryClient {
+    fn check_password(&self, account: &str, password: &str) -> Result<bool, DeliveryError> {
+        self.connect()?;
+        let response = self.send(&self.json, Method::Get, "", &[], &basic(account, password))?;
+        let mut response = expect_success(response)?;
+        // A receiver before session tokens answers without the field.
+        Ok(read_json::<About>(&mut response).is_ok_and(|about| about.sessions))
+    }
+
+    fn open_session(&self, account: &str, password: &str) -> Result<SessionToken, DeliveryError> {
+        self.connect()?;
+        let response = self.send(
+            &self.json,
+            Method::Post,
+            "/session",
+            &[],
+            &basic(account, password),
+        )?;
+        self.issued(response)
+    }
+
+    fn swap(&self, token: &str) -> Result<SessionToken, DeliveryError> {
+        self.connect()?;
+        let response = self.send(
+            &self.json,
+            Method::Post,
+            "/session/swap",
+            &[],
+            &bearer(token),
+        )?;
+        self.issued(response)
+    }
+
+    fn check_token(&self, token: &str) -> Result<(), DeliveryError> {
+        self.connect()?;
+        let response = self.send(&self.json, Method::Get, "/session", &[], &bearer(token))?;
+        expect_success(response).map(drop)
+    }
+
+    fn end_session(&self, token: &str) -> Result<(), DeliveryError> {
+        self.connect()?;
+        let response = self.send(&self.quick, Method::Delete, "/session", &[], &bearer(token))?;
+        expect_success(response).map(drop)
+    }
+
+    fn end_every_session(&self) -> Result<(), DeliveryError> {
+        let authorization = self.authorization()?;
+        self.connect()?;
+        // Not the quick agent: with a password the archive asks SFTPGo first.
+        let response = self.send(&self.json, Method::Delete, "/sessions", &[], &authorization)?;
+        self.accepted(&authorization, response).map(drop)
+    }
+
+    fn hold(&self, signer: Signer) {
+        *self.signer.lock().expect("signer lock") = Some(signer);
+    }
+
+    fn release(&self) -> Option<Signer> {
+        self.signer.lock().expect("signer lock").take()
+    }
+
+    fn held_account(&self) -> Option<String> {
+        self.signer
+            .lock()
+            .expect("signer lock")
+            .as_ref()
+            .map(|signer| signer.account().to_owned())
     }
 }
 
@@ -432,7 +638,7 @@ pub(crate) fn expect_success(
     mut response: Response<Body>,
 ) -> Result<Response<Body>, DeliveryError> {
     let status = response.status().as_u16();
-    if matches!(status, 200 | 206) {
+    if matches!(status, 200 | 201 | 206) {
         return Ok(response);
     }
     let refusal: Refusal = read_json(&mut response).unwrap_or(Refusal {
@@ -440,6 +646,7 @@ pub(crate) fn expect_success(
         error: String::new(),
     });
     let problem = match (status, refusal.reason.as_str()) {
+        (401, "token") => DeliveryProblem::SignInEnded,
         (401, _) => DeliveryProblem::Credentials,
         (429, "busy") => DeliveryProblem::Busy,
         (429, _) => DeliveryProblem::TooManyAttempts,
@@ -447,6 +654,7 @@ pub(crate) fn expect_success(
         (403, "forbidden") => DeliveryProblem::Forbidden,
         (400 | 403 | 404, _) => DeliveryProblem::NotInArchive,
         (502 | 504, _) => DeliveryProblem::Unreachable,
+        (503, "refused") => DeliveryProblem::AccountRefused,
         _ => DeliveryProblem::Unavailable,
     };
     let detail = if refusal.error.is_empty() {

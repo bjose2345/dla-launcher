@@ -127,6 +127,66 @@ impl PackagePreparationProgressSink for ObservedProgress<'_> {
     }
 }
 
+/// Unpacks an installation's package at once, after any preparation that
+/// runs, as Install does without showing it.
+pub trait PrepareNow: Send + Sync {
+    #[allow(clippy::too_many_arguments)]
+    fn execute_now(
+        &self,
+        installation_id: InstallationId,
+        destination_parent: String,
+        destination_conflict_policy: PackageDestinationConflictPolicy,
+        archive_retention: ArchiveRetentionPolicy,
+        update_from: Option<String>,
+        cancelled: &(dyn Fn() -> bool + Sync),
+        observer: &(dyn Fn(&PackagePreparationProgress) + Sync),
+    ) -> Result<PreparedPackageInstallation, PackagePreparationError>;
+
+    /// Deletes what unpacks of the installation that were cut short left in
+    /// `destination_parent`, unless a preparation of it runs now.
+    fn remove_cut_short_unpacks(
+        &self,
+        installation_id: &InstallationId,
+        destination_parent: &str,
+    ) -> Result<usize, PackagePreparationError>;
+}
+
+impl PrepareNow for PackagePreparationController {
+    fn execute_now(
+        &self,
+        installation_id: InstallationId,
+        destination_parent: String,
+        destination_conflict_policy: PackageDestinationConflictPolicy,
+        archive_retention: ArchiveRetentionPolicy,
+        update_from: Option<String>,
+        cancelled: &(dyn Fn() -> bool + Sync),
+        observer: &(dyn Fn(&PackagePreparationProgress) + Sync),
+    ) -> Result<PreparedPackageInstallation, PackagePreparationError> {
+        PackagePreparationController::execute_now(
+            self,
+            installation_id,
+            destination_parent,
+            destination_conflict_policy,
+            archive_retention,
+            update_from,
+            cancelled,
+            observer,
+        )
+    }
+
+    fn remove_cut_short_unpacks(
+        &self,
+        installation_id: &InstallationId,
+        destination_parent: &str,
+    ) -> Result<usize, PackagePreparationError> {
+        PackagePreparationController::remove_cut_short_unpacks(
+            self,
+            installation_id,
+            destination_parent,
+        )
+    }
+}
+
 pub struct PackagePreparationController {
     service: Arc<PackagePreparationService>,
     destinations: DestinationAccessRegistry,
@@ -330,5 +390,31 @@ impl PackagePreparationController {
 
     pub fn cancel(&self, operation_id: &str) -> bool {
         self.operation.cancel(operation_id)
+    }
+
+    /// Deletes what unpacks of the installation that were cut short left in
+    /// `destination_parent`, holding the preparation slot meanwhile so none
+    /// starts. A preparation of the installation that runs now cleared them
+    /// when it began, and its own stage stays. While another work's runs,
+    /// none of this one can start, and only folders found at the start go.
+    pub fn remove_cut_short_unpacks(
+        &self,
+        installation_id: &InstallationId,
+        destination_parent: &str,
+    ) -> Result<usize, PackagePreparationError> {
+        let operation_id = Uuid::new_v4().to_string();
+        let claimed = self.operation.slot.claim(
+            &operation_id,
+            &PackagePreparationCancellationToken::default(),
+            installation_id.clone(),
+        );
+        if !claimed && self.installation_is_active(installation_id) {
+            return Ok(0);
+        }
+        let removed = self
+            .service
+            .remove_cut_short_unpacks(installation_id, destination_parent);
+        self.operation.slot.release(&operation_id);
+        removed
     }
 }

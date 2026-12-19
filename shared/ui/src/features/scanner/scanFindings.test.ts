@@ -98,12 +98,12 @@ describe("scan findings", () => {
   });
 
   it("names a finding by its folder, file or scanned folder", () => {
-    expect(findingName(finding({ relativePath: "Games/KUNOICHI RED" }), "D:\\Works")).toBe("KUNOICHI RED");
+    expect(findingName(finding({ relativePath: "Games/KUMQUAT MOTHS" }), "D:\\Works")).toBe("KUMQUAT MOTHS");
     expect(findingName(finding({ relativePath: "" }), "D:\\Works\\RJ01000001")).toBe("RJ01000001");
   });
 
   it("recognises a typed work code", () => {
     expect(looksLikeWorkCode(" rj01000001 ")).toBe(true);
-    expect(looksLikeWorkCode("kunoichi")).toBe(false);
+    expect(looksLikeWorkCode("kumquat")).toBe(false);
   });
 });

@@ -43,10 +43,18 @@ pub struct CatalogFacetFilters {
     pub ages: CatalogFacetSelection,
     pub languages: CatalogFacetSelection,
     pub categories: CatalogFacetSelection,
+    /// Sites by their names as the package gives them, such as `Maniax` or
+    /// `AIx` (ADR 0103).
+    pub sites: CatalogFacetSelection,
     pub genres: CatalogFacetSelection,
     pub file_types: CatalogFacetSelection,
     pub miscellanies: CatalogFacetSelection,
+    /// DRM by the names the package lists, such as `PlayDRM`; a work matches
+    /// any included one (ADR 0104).
+    pub drms: CatalogFacetSelection,
     pub circles: CatalogFacetSelection,
+    /// Credited voice actors by their names as the catalog holds them.
+    pub voice_actors: CatalogFacetSelection,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
@@ -250,20 +258,24 @@ pub struct CatalogContext {
     pub max_month: String,
     pub default_month: String,
     pub months: Vec<CatalogMonthBucket>,
-    pub facets: CatalogFacets,
     pub snapshot: CatalogSnapshot,
 }
 
+/// Every value of each filter group with its number of works in the whole
+/// catalog, whatever filter or timeline a screen shows (ADR 0104).
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogFacets {
     pub ages: Vec<CatalogFacet>,
     pub languages: Vec<CatalogFacet>,
     pub categories: Vec<CatalogFacet>,
+    pub sites: Vec<CatalogFacet>,
     pub genres: Vec<CatalogFacet>,
     pub file_types: Vec<CatalogFacet>,
     pub miscellanies: Vec<CatalogFacet>,
+    pub drms: Vec<CatalogFacet>,
     pub circles: Vec<CatalogFacet>,
+    pub voice_actors: Vec<CatalogFacet>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -303,6 +315,19 @@ impl CatalogError {
 pub trait CatalogReader: Send + Sync {
     fn browse(&self, query: &CatalogQuery) -> Result<CatalogPage, CatalogError>;
     fn context(&self, query: &CatalogContextQuery) -> Result<CatalogContext, CatalogError>;
+    fn facets(&self) -> Result<CatalogFacets, CatalogError> {
+        self.browse(&CatalogQuery {
+            search: String::new(),
+            facets: CatalogFacetFilters::default(),
+            sort: DEFAULT_SORT.to_owned(),
+            timeline: CatalogTimeline::Activity,
+            month: None,
+            day: None,
+            limit: 1,
+            offset: 0,
+        })
+        .map(|page| page.facets)
+    }
     fn read(&self, code: &str) -> Result<Option<CatalogWorkDetail>, CatalogError>;
     fn read_works(&self, codes: &[String]) -> Result<Vec<CatalogWork>, CatalogError> {
         let mut works = Vec::with_capacity(codes.len());
@@ -335,6 +360,10 @@ impl CatalogService {
 
     pub fn context(&self, request: CatalogContextRequest) -> Result<CatalogContext, CatalogError> {
         self.reader.context(&normalize_context(request))
+    }
+
+    pub fn facets(&self) -> Result<CatalogFacets, CatalogError> {
+        self.reader.facets()
     }
 
     pub fn read(&self, code: &str) -> Result<CatalogWorkDetail, CatalogError> {
@@ -458,10 +487,13 @@ pub(crate) fn normalize_facet_filters(filters: CatalogFacetFilters) -> CatalogFa
         ages: normalize_selection(filters.ages),
         languages: normalize_selection(filters.languages),
         categories: normalize_selection(filters.categories),
+        sites: normalize_selection(filters.sites),
         genres: normalize_selection(filters.genres),
         file_types: normalize_selection(filters.file_types),
         miscellanies: normalize_selection(filters.miscellanies),
+        drms: normalize_selection(filters.drms),
         circles: normalize_selection(filters.circles),
+        voice_actors: normalize_selection(filters.voice_actors),
     }
 }
 
@@ -538,7 +570,6 @@ mod tests {
                 max_month: String::new(),
                 default_month: String::new(),
                 months: Vec::new(),
-                facets: CatalogFacets::default(),
                 snapshot: CatalogSnapshot {
                     id: "test".to_owned(),
                     real_works: 0,
@@ -591,6 +622,10 @@ mod tests {
                         include: vec![" r18 ".to_owned(), "R18".to_owned()],
                         exclude: vec![" r15 ".to_owned(), "r18".to_owned()],
                     },
+                    drms: CatalogFacetSelection {
+                        include: vec![" PlayDRM ".to_owned(), "playdrm".to_owned()],
+                        exclude: vec!["Serial".to_owned(), " ".to_owned()],
+                    },
                     ..CatalogFacetFilters::default()
                 },
                 sort: "random".to_owned(),
@@ -618,6 +653,10 @@ mod tests {
                     genres: CatalogFacetSelection {
                         include: vec!["睡眠".to_owned()],
                         exclude: Vec::new(),
+                    },
+                    drms: CatalogFacetSelection {
+                        include: vec!["PlayDRM".to_owned()],
+                        exclude: vec!["Serial".to_owned()],
                     },
                     ..CatalogFacetFilters::default()
                 },

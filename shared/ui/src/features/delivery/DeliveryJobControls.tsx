@@ -4,16 +4,58 @@ import { useState, type ReactNode } from "react";
 
 import { ProgressBar } from "../../app/ProgressBar";
 import { usePresentation } from "../../preferences/PresentationProvider";
+import { CancelDownloadDialog } from "./CancelDownloadDialog";
 import { jobProgressFraction, jobStatusText, problemText } from "./deliveryText";
 import { acceptDeliveryView } from "./useDelivery";
 import {
   deliveryFailure,
+  receivedBytes,
   type DeliveryFailure,
   type DeliveryGateway,
   type DeliveryJob,
   type DeliveryProgress,
-  type DeliveryView,
+  type DeliveryStatus,
 } from "./types";
+
+/**
+ * Runs one action on a job, keeping the newest view and what went wrong.
+ * `cancel` asks first once something of the job has arrived, because
+ * cancelling deletes it; `question` is that question while it is open. A
+ * job that changes meanwhile closes it without cancelling.
+ */
+export function useJobAction(gateway: DeliveryGateway, job: DeliveryJob, progress: DeliveryProgress | null) {
+  const queryClient = useQueryClient();
+  const [failure, setFailure] = useState<DeliveryFailure | null>(null);
+  const [pending, setPending] = useState(false);
+  const [asked, setAsked] = useState<{ id: string; status: DeliveryStatus } | null>(null);
+  if (asked && (asked.id !== job.id || asked.status !== job.status)) setAsked(null);
+  const run = async (action: DeliveryGateway["pause"]) => {
+    setPending(true);
+    setFailure(null);
+    try {
+      acceptDeliveryView(queryClient, await action(job.id));
+    } catch (error) {
+      setFailure(deliveryFailure(error));
+    } finally {
+      setPending(false);
+    }
+  };
+  const received = receivedBytes(job, progress) > 0 || job.archives.some((archive) => archive.complete);
+  const cancel = () => {
+    if (received) setAsked({ id: job.id, status: job.status });
+    else void run(gateway.cancel);
+  };
+  const question = asked ? (
+    <CancelDownloadDialog
+      onKeep={() => setAsked(null)}
+      onCancel={() => {
+        setAsked(null);
+        void run(gateway.cancel);
+      }}
+    />
+  ) : null;
+  return { failure, pending, run, cancel, question };
+}
 
 /** A job's status line, progress bar and the actions its state allows. */
 export function DeliveryJobControls({
@@ -29,24 +71,11 @@ export function DeliveryJobControls({
   children?: ReactNode;
 }) {
   const { t, locale } = usePresentation();
-  const queryClient = useQueryClient();
-  const [failure, setFailure] = useState<DeliveryFailure | null>(null);
-  const [pending, setPending] = useState(false);
-  const run = async (action: (jobId: string) => Promise<DeliveryView>) => {
-    setPending(true);
-    setFailure(null);
-    try {
-      acceptDeliveryView(queryClient, await action(job.id));
-    } catch (error) {
-      setFailure(deliveryFailure(error));
-    } finally {
-      setPending(false);
-    }
-  };
+  const { failure, pending, run, cancel, question } = useJobAction(gateway, job, progress);
   const fraction = jobProgressFraction(job, progress);
   const running = job.status === "queued" || job.status === "downloading";
   const stopped = job.status === "paused" || job.status === "failed";
-  const finished = job.status === "installed" || job.status === "needs_review" || job.status === "cancelled";
+  const finished = job.status === "installed" || job.status === "needs_review";
   return (
     <div className={`delivery-job delivery-job-${job.status}`}>
       <p className="delivery-job-status" role="status">{jobStatusText(t, locale, job, progress)}</p>
@@ -76,7 +105,7 @@ export function DeliveryJobControls({
           </button>
         )}
         {(running || stopped) && (
-          <button className="app-button is-quiet is-danger" type="button" disabled={pending} onClick={() => void run(gateway.cancel)}>
+          <button className="app-button is-quiet is-danger" type="button" disabled={pending} onClick={cancel}>
             <X aria-hidden="true" />{t("delivery.cancel")}
           </button>
         )}
@@ -88,6 +117,7 @@ export function DeliveryJobControls({
         {children}
       </div>
       {failure && <p className="delivery-problem" role="alert">{problemText(t, failure.problem)}</p>}
+      {question}
     </div>
   );
 }

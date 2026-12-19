@@ -302,7 +302,7 @@ impl SqliteCatalogImportWriter {
     }
 
     pub fn finish(
-        self,
+        mut self,
         manifest: &CatalogPackageManifest,
         imported_at: &str,
         cancellation: &CatalogImportCancellationToken,
@@ -833,6 +833,7 @@ mod tests {
                 file_formats: Vec::new(),
                 supported_languages: Vec::new(),
                 miscellanies: Vec::new(),
+                voice_actors: Vec::new(),
                 roms: Vec::new(),
                 related_works: Vec::new(),
                 rating: None,
@@ -886,7 +887,7 @@ mod tests {
 
     #[test]
     fn sqlite_progress_handler_interrupts_long_validation_work() {
-        let connection = Connection::open_in_memory().expect("in-memory database");
+        let mut connection = Connection::open_in_memory().expect("in-memory database");
         let cancellation = CatalogImportCancellationToken::default();
         let callback_cancellation = cancellation.clone();
         let calls = Arc::new(AtomicUsize::new(0));

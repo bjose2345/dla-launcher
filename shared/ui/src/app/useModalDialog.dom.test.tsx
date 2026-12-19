@@ -74,6 +74,18 @@ describe("useModalDialog", () => {
     expect(document.activeElement).toBe(first);
   });
 
+  it("lets a control that took the focus before the first frame keep it", async () => {
+    render(
+      <Dialog name="drawer">
+        <select aria-label="Starts with" />
+      </Dialog>,
+    );
+    const field = screen.getByRole("combobox", { name: "Starts with" });
+    field.focus();
+    await settle();
+    expect(document.activeElement).toBe(field);
+  });
+
   it("leaves Escape alone for a dialog with its own close key", async () => {
     render(<Dialog name="reader" />);
     await settle();

@@ -97,7 +97,7 @@ impl CheatSheetSource for PublishedCheatSheets {
 }
 
 /// The published file for the work files in `works`, each named by its
-/// work (`RJ01641149.json`).
+/// work (`<work code>.json`).
 pub fn pack_cheat_sheets(works: &Path) -> Result<String, String> {
     let mut sheets = Vec::new();
     let entries = fs::read_dir(works).map_err(|error| format!("{}: {error}", works.display()))?;

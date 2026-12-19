@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import { AnchoredPopover } from "../../app/AnchoredPopover";
 import { markCoverSource } from "../../app/coverTransition";
@@ -21,21 +21,21 @@ import {
 } from "./catalogTimeline";
 import { PersistentScrollbar } from "./PersistentScrollbar";
 import type {
-  CatalogFacetCatalog,
   CatalogFacetFilters,
   CatalogSort,
   CatalogTimeline,
   CatalogWork,
 } from "./types";
+import type { CatalogFacetName } from "./useCatalogFacets";
 import { useGrabScroll } from "./useGrabScroll";
 import { storeCatalogViewMode, storedCatalogViewMode } from "./catalogViewMode";
 import { WorkCardImage } from "./WorkCardImage";
 import {
   CatalogActiveFilters,
-  CatalogFiltersDrawer,
   CatalogFilterTrigger,
 } from "./CatalogFiltersDrawer";
 import { catalogFacetFilterKey } from "./catalogFilters";
+import type { MessageKey } from "../../i18n/catalogs";
 import { usePresentation } from "../../preferences/PresentationProvider";
 
 
@@ -44,8 +44,8 @@ interface CatalogResultsProps {
   total: number;
   sort: CatalogSort;
   timeline: CatalogTimeline;
-  facets: CatalogFacetCatalog;
   facetFilters: CatalogFacetFilters;
+  facetName: CatalogFacetName;
   englishLabels: boolean;
   hasMore: boolean;
   fetchingMore: boolean;
@@ -54,6 +54,7 @@ interface CatalogResultsProps {
   onTimelineChange: (timeline: CatalogTimeline) => void;
   onSortChange?: (sort: CatalogSort) => void;
   onFacetFiltersChange: (filters: CatalogFacetFilters) => void;
+  onOpenFilters: () => void;
 }
 
 export function CatalogResults({
@@ -61,8 +62,8 @@ export function CatalogResults({
   total,
   sort,
   timeline,
-  facets,
   facetFilters,
+  facetName,
   englishLabels,
   hasMore,
   fetchingMore,
@@ -71,14 +72,12 @@ export function CatalogResults({
   onTimelineChange,
   onSortChange,
   onFacetFiltersChange,
+  onOpenFilters,
 }: CatalogResultsProps) {
   const { locale, t } = usePresentation();
   const [view, setView] = useState<CatalogViewMode>(storedCatalogViewMode);
   const [gridPage, setGridPage] = useState(1);
   const [expandedDays, setExpandedDays] = useState<Set<string>>(() => new Set());
-  const [filtersOpen, setFiltersOpen] = useState(false);
-  const openFilters = useCallback(() => setFiltersOpen(true), []);
-  const closeFilters = useCallback(() => setFiltersOpen(false), []);
   const lineGroups = useMemo(
     () => groupWorksByTimeline(works, timeline, sort),
     [sort, timeline, works],
@@ -154,10 +153,10 @@ export function CatalogResults({
         onChange={setView}
         onSortChange={onSortChange}
         onTimelineChange={onTimelineChange}
-        onOpenFilters={openFilters}
+        onOpenFilters={onOpenFilters}
       />
       <CatalogActiveFilters
-        facets={facets}
+        facetName={facetName}
         filters={facetFilters}
         onChange={onFacetFiltersChange}
       />
@@ -214,13 +213,6 @@ export function CatalogResults({
           label={t("catalog.scrollPosition")}
         />
       </div>
-      <CatalogFiltersDrawer
-        open={filtersOpen}
-        facets={facets}
-        filters={facetFilters}
-        onChange={onFacetFiltersChange}
-        onClose={closeFilters}
-      />
     </section>
   );
 }
@@ -257,7 +249,7 @@ export function CatalogViewBar({
       </div>
       <span className="catalog-view-divider" aria-hidden="true" />
       <TimelineSelector value={timeline} onChange={onTimelineChange} />
-      {onSortChange && <SortSelector value={sort} onChange={onSortChange} />}
+      {onSortChange && <SortSelector value={sort} options={catalogSortOptions} onChange={onSortChange} />}
       <CatalogFilterTrigger filters={facetFilters} onOpen={onOpenFilters} />
       <span className="catalog-view-count">{t("catalog.loaded", {
         loaded: loaded.toLocaleString(locale),
@@ -267,10 +259,15 @@ export function CatalogViewBar({
   );
 }
 
-const sortOptions: Array<{
-  value: CatalogSort;
-  label: "catalog.newest" | "catalog.oldest" | "catalog.titleAscending" | "catalog.titleDescending" | "catalog.mostFavorited";
-}> = [
+export interface SortOption<Sort extends string> {
+  value: Sort;
+  label: MessageKey;
+}
+
+/** The orders the sort menu lists; the code orders stay out of it. */
+type MenuSort = Exclude<CatalogSort, "code_asc" | "code_desc">;
+
+export const catalogSortOptions: ReadonlyArray<SortOption<MenuSort>> = [
   { value: "release_desc", label: "catalog.newest" },
   { value: "release_asc", label: "catalog.oldest" },
   { value: "title_asc", label: "catalog.titleAscending" },
@@ -278,18 +275,21 @@ const sortOptions: Array<{
   { value: "favorites", label: "catalog.mostFavorited" },
 ];
 
-function SortSelector({
+export function SortSelector<Sort extends string>({
   value,
+  options,
   onChange,
 }: {
-  value: CatalogSort;
-  onChange: (sort: CatalogSort) => void;
+  value: Sort;
+  options: ReadonlyArray<SortOption<Sort>>;
+  onChange: (sort: Sort) => void;
 }) {
   const { t } = usePresentation();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const selectedLabel = sortOptions.find((option) => option.value === value)?.label
-    ?? "catalog.newest";
+  const selectedLabel = options.find((option) => option.value === value)?.label
+    ?? options[0]?.label
+    ?? "catalog.sort";
 
   return (
     <div className="catalog-timeline-selector catalog-sort-selector">
@@ -316,7 +316,7 @@ function SortSelector({
           onClose={() => setOpen(false)}
         >
           <span>{t("catalog.sortBy")}</span>
-          {sortOptions.map((option) => (
+          {options.map((option) => (
             <button
               className={option.value === value ? "active" : ""}
               type="button"
@@ -817,6 +817,7 @@ function CatalogPageJump({
             commit();
           } else if (event.key === "Escape") {
             event.preventDefault();
+            event.stopPropagation();
             cancel();
           }
         }}
@@ -884,7 +885,10 @@ function SortIcon() {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h11M4 12h8M4 18h5M18 4v16M15 17l3 3 3-3" /></svg>;
 }
 
-function SortOptionIcon({ sort }: { sort: CatalogSort }) {
+function SortOptionIcon({ sort }: { sort: string }) {
+  if (sort === "relevance") {
+    return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.9L19 9.7l-5.2 1.8L12 16.5l-1.8-5L5 9.7l5.2-1.8ZM18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8Z" /></svg>;
+  }
   if (sort === "favorites") {
     return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z" /></svg>;
   }

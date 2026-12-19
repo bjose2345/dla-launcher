@@ -15,9 +15,9 @@
     "@dla-launcher/shared-ui": "workspace:*",
     "@tanstack/react-query": "catalog:",
     "@tanstack/react-router": "catalog:",
-    "@tauri-apps/api": "2.12.4",
+    "@tauri-apps/api": "2.13.0",
     "@tauri-apps/plugin-clipboard-manager": "2.5.0",
-    "@tauri-apps/plugin-opener": "2.7.2",
+    "@tauri-apps/plugin-opener": "2.7.3",
     "react": "catalog:",
     "react-dom": "catalog:"
   },

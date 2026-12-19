@@ -12,13 +12,13 @@ const t = (key: Parameters<typeof translate>[1], values?: Record<string, string 
 function job(id: string, status: DeliveryJob["status"], extra: Partial<DeliveryJob> = {}): DeliveryJob {
   return {
     id,
-    workCode: "RJ01055431",
+    workCode: "RJ00000101",
     releaseDate: "2025-11-07",
     version: "",
     updateDate: "",
     archives: [
-      { fileName: "RJ01055431.part1.exe", size: 600, sha256: "a".repeat(64), remotePath: null, complete: true },
-      { fileName: "RJ01055431.part2.rar", size: 400, sha256: "b".repeat(64), remotePath: null, complete: false },
+      { fileName: "RJ00000101.part1.exe", size: 600, sha256: "a".repeat(64), remotePath: null, complete: true },
+      { fileName: "RJ00000101.part2.rar", size: 400, sha256: "b".repeat(64), remotePath: null, complete: false },
     ],
     installFolder: "/games",
     status,
@@ -47,14 +47,14 @@ describe("Install from DLA", () => {
       installFolder: null,
       progress: null,
       jobs: [
-        job("old", "cancelled", { createdAt: "2026-10-07T19:00:00Z" }),
-        job("new", "paused", { workCode: "rj01055431" }),
+        job("old", "installed", { createdAt: "2026-10-07T19:00:00Z" }),
+        job("new", "paused", { workCode: "rj00000101" }),
         job("other", "queued", { workCode: "RJ999" }),
       ],
     };
-    expect(latestJob(view, "RJ01055431")?.id).toBe("new");
+    expect(latestJob(view, "RJ00000101")?.id).toBe("new");
     expect(latestJob(view, "RJ0000")).toBeNull();
-    expect(latestJob(undefined, "RJ01055431")).toBeNull();
+    expect(latestJob(undefined, "RJ00000101")).toBeNull();
   });
 
   it("keeps the newest view when a reply arrives after a later change", () => {
@@ -91,7 +91,7 @@ describe("Install from DLA", () => {
 
   it("shows live progress for the running job only", () => {
     const running = job("running", "downloading");
-    const progress = { jobId: "running", workCode: "RJ01055431", phase: "receiving" as const, receivedBytes: 750, totalBytes: 1000 };
+    const progress = { jobId: "running", workCode: "RJ00000101", phase: "receiving" as const, receivedBytes: 750, totalBytes: 1000 };
     expect(receivedBytes(running, progress)).toBe(750);
     expect(receivedBytes(job("other", "paused"), progress)).toBe(600);
     expect(jobProgressFraction(running, progress)).toBe(0.75);
@@ -103,7 +103,7 @@ describe("Install from DLA", () => {
 
   it("shows unpacking progress and the time left", () => {
     const installing = job("i", "installing");
-    const unpacking = { jobId: "i", workCode: "RJ01055431", phase: "unpacking" as const, receivedBytes: 300, totalBytes: 1200 };
+    const unpacking = { jobId: "i", workCode: "RJ00000101", phase: "unpacking" as const, receivedBytes: 300, totalBytes: 1200 };
     expect(jobStatusText(t, "en-US", installing, unpacking)).toBe("Unpacking 25%");
     expect(jobProgressFraction(installing, unpacking)).toBe(0.25);
     expect(jobStatusText(t, "en-US", installing, null)).toBe("Installing…");
@@ -117,7 +117,7 @@ describe("Install from DLA", () => {
   it("unpacks again after the check when the package's installer is unpacked", () => {
     const installing = job("i", "installing");
     const at = (phase: "unpacking" | "installing", receivedBytes: number, totalBytes: number) => (
-      { jobId: "i", workCode: "RJ01055431", phase, receivedBytes, totalBytes }
+      { jobId: "i", workCode: "RJ00000101", phase, receivedBytes, totalBytes }
     );
     const steps = [
       at("unpacking", 1200, 1200),
@@ -139,7 +139,7 @@ describe("Install from DLA", () => {
     ] as const) {
       expect(problemText(t, problem)).not.toContain("delivery.problem");
     }
-    for (const status of ["queued", "installing", "installed", "needs_review", "cancelled"] as const) {
+    for (const status of ["queued", "installing", "installed", "needs_review"] as const) {
       expect(jobStatusText(t, "en-US", job("s", status), null)).not.toContain("delivery.status");
     }
   });

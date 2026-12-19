@@ -24,11 +24,11 @@ import { usePresentation } from "../../preferences/PresentationProvider";
 import { catalogKeys } from "../catalog/catalogQueryKeys";
 import { workTitle } from "../catalog/localizedNames";
 import type { CatalogDetailGateway, CatalogWork } from "../catalog/types";
+import { addonBaseShown, useAddonNeeds, withTheirBases } from "../library/addons";
 import { LibraryManageDrawer, type ManageTab } from "../library/LibraryManageDrawer";
 import type { LibraryGateway } from "../library/types";
 import { usePackagePreparationProgress } from "../library/usePackagePreparationProgress";
 import type { SearchGateway } from "../search/types";
-import type { DeliveryGateway } from "../delivery/types";
 import type { TranslationGateway } from "../translation/types";
 import { ScanFindingRow, type RowOutcome } from "./ScanFindingRow";
 import {
@@ -88,7 +88,6 @@ export function ScannerPage({
   onOpenLibrary,
   onOpenWork,
   translationGateway,
-  deliveryGateway,
   onOpenTranslationSettings,
   onOpenExternal,
   scanOnOpen,
@@ -104,8 +103,6 @@ export function ScannerPage({
   onOpenWork?: (code: string) => void;
   /** Game translation, where the launcher can start games. */
   translationGateway?: TranslationGateway;
-  /** Signs in to DLA for the Archive's translations, where downloads work. */
-  deliveryGateway?: DeliveryGateway;
   onOpenTranslationSettings?: () => void;
   onOpenExternal?: (url: string) => Promise<void>;
   /** Scans the usual folder on opening, as when the user came to look for a newer archive. */
@@ -189,6 +186,9 @@ export function ScannerPage({
     () => new Map<string, CatalogWork>((works.data ?? []).map((work) => [work.code, work])),
     [works.data],
   );
+  // Read under the Library's keys: a base joining the Library, from here or
+  // a download, wakes its add-ons' rows without a new scan.
+  const addons = useAddonNeeds(libraryGateway, codes);
 
   const shownBefore = useRef(shown);
   useEffect(() => {
@@ -463,8 +463,11 @@ export function ScannerPage({
     staying,
     new Set(Object.keys(rowOutcomes).filter((key) => rowOutcomes[key]?.kind === "updating")),
   );
-  // Of two archives of one work, "Add all" takes the newer release only.
-  const readyToAdd = groups.ready.filter((finding) => (
+  // Of two archives of one work, "Add all" takes the newer release only, and
+  // an add-on only with its base, already installed or added with it. An
+  // add-on whose base is an archive waits for that install in the queue, so
+  // only an add-on that is an archive itself can go with such a base.
+  const readyToAdd = withTheirBases(groups.ready.filter((finding) => (
     !rowOutcomes[finding.key]
       && !finding.inLibrary
       && !groups.ready.some((other) => (
@@ -472,7 +475,14 @@ export function ScannerPage({
           && other.workCode === finding.workCode
           && Boolean(finding.release && other.release && other.release.day > finding.release.day)
       ))
+  )), (finding) => finding.workCode, addons.needs, (addon, base) => (
+    addon.kind === "archive" || base.kind !== "archive"
   ));
+  // A base found in this scan but not added reads as not installed yet.
+  const listedCodes = new Set(list.flatMap((finding) => finding.workCode?.toLocaleLowerCase() ?? []));
+  const addonBases = new Map([...addons.needs].map(([code, need]) => (
+    [code, addonBaseShown(need, installs.data?.installs, listedCodes)] as const
+  )));
   const busy = add.isPending || undo.isPending || ignore.isPending;
   const rootPath = findings.data?.rootPath ?? shown?.root.displayPath ?? "";
   const unseen = useMemo(() => new Set(shownList
@@ -495,6 +505,8 @@ export function ScannerPage({
         finding={finding}
         rootPath={rootPath}
         works={workByCode}
+        addonNeeds={addons.needs}
+        addonBases={addonBases}
         outcome={outcome}
         install={install}
         progress={installationId && progress.data?.installationId === installationId ? progress.data : null}
@@ -526,6 +538,7 @@ export function ScannerPage({
         onUndo={() => undo.mutate([finding.key])}
         onManage={(installationId, tab) => setManaging({ installationId, tab })}
         onShowInLibrary={onShowInLibrary}
+        onOpenWork={onOpenWork}
         key={finding.key}
       />
     );
@@ -673,7 +686,7 @@ export function ScannerPage({
                       <button
                         className="app-button"
                         type="button"
-                        disabled={busy}
+                        disabled={busy || !addons.answered}
                         onClick={() => add.mutate(readyToAdd.map((finding) => ({ key: finding.key })))}
                       >
                         {t("scanner.addAll", { count: readyToAdd.length.toLocaleString(locale) })}
@@ -726,7 +739,6 @@ export function ScannerPage({
           searchGateway={searchGateway}
           installs={gateway}
           translationGateway={translationGateway}
-          deliveryGateway={deliveryGateway}
           onClose={() => void closeManaging()}
           onOpenWork={onOpenWork}
           onOpenTranslationSettings={onOpenTranslationSettings}

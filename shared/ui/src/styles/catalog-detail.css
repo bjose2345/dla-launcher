@@ -287,29 +287,6 @@
     margin-left: 0;
   }
 
-  .catalog-filter-drawer {
-    width: 100vw;
-  }
-
-  .catalog-filter-drawer-header {
-    padding: 0 16px;
-  }
-
-  .catalog-filter-search {
-    margin-right: 14px;
-    margin-left: 14px;
-  }
-
-  .catalog-filter-tabs {
-    margin-right: 14px;
-    margin-left: 14px;
-  }
-
-  .catalog-filter-sections {
-    padding-right: 14px;
-    padding-left: 14px;
-  }
-
   .catalog-view-toggle {
     flex: 1;
   }

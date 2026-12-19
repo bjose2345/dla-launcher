@@ -50,6 +50,12 @@ impl DeliveryStatus {
 pub enum DeliveryProblem {
     SignInRequired,
     Credentials,
+    /// The archive ended the kept sign-in: signed out, expired, or ended
+    /// from another device. The member signs in again with the password.
+    SignInEnded,
+    /// The archive does not accept the account right now, such as while a
+    /// membership renews. The kept sign-in stays and is tried again later.
+    AccountRefused,
     TooManyAttempts,
     Unreachable,
     /// The catalog release has no complete set of archives with SHA-256
@@ -67,6 +73,10 @@ pub enum DeliveryProblem {
     InstallFolder,
     Install,
     Unavailable,
+    /// An add-on whose base is not installed and is not being installed
+    /// (ADR 0107). Nothing of it is unpacked; Try again goes on once the
+    /// base is installed.
+    NeedsBase,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -89,6 +99,17 @@ pub struct DeliveryJob {
     /// Set for a job that brings an installed work to its newer release.
     #[serde(default)]
     pub update: Option<GameUpdateRequest>,
+    /// The job downloads into a folder of its own, because the Library uses
+    /// files in the work's usual staging folder. Jobs stored before there was
+    /// a choice use the usual folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_folder: bool,
+    /// The Library entry the job's own reading of its archives made, kept
+    /// from the moment it is made, before anything is unpacked: a run cut
+    /// short finishes it instead of making another, and a cancel takes it
+    /// away again while the player has done nothing with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<InstallationId>,
     pub created_at: String,
     pub updated_at: String,
 }

@@ -1,0 +1,25 @@
+[package]
+name = "dla-keyring"
+description = "Keeps the remembered sign-in in the system password store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+dla-application.workspace = true
+zeroize.workspace = true
+
+# A pure Rust Secret Service client over zbus, which the Tauri plugins already
+# bring: no libdbus and no OpenSSL. `crypto-rust` encrypts the secret on the
+# session bus.
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { version = "=5.2.0", features = ["rt-async-io-crypto-rust"] }
+zbus = { version = "=5.19.0", default-features = false, features = ["blocking-api"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.101.0", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"

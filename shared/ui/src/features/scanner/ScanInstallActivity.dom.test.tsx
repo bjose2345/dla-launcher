@@ -60,16 +60,16 @@ describe("ScanInstallActivity", () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByRole("button", { name: "SiNiSistar is installing. Open the Scanner." })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Tinwhistle is installing. Open the Scanner." })).toBeTruthy();
     expect(await screen.findByText("Installing · 40%")).toBeTruthy();
     expect(screen.getByText("1 more waiting")).toBeTruthy();
 
     act(() => publish(view(2, [install("installed"), install("queued", "installation-2")])));
 
-    expect(await screen.findByText("SiNiSistar is installed and in your Library")).toBeTruthy();
+    expect(await screen.findByText("Tinwhistle is installed and in your Library")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Open in Library" }));
     expect(onShowInLibrary).toHaveBeenCalledWith("installation-1");
-    await waitFor(() => expect(screen.queryByText("SiNiSistar is installed and in your Library")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("Tinwhistle is installed and in your Library")).toBeNull());
   });
 
   it("offers to keep both when the install folder already has the work's folder", async () => {
@@ -100,15 +100,15 @@ describe("ScanInstallActivity", () => {
         </PresentationProvider>
       </QueryClientProvider>,
     );
-    await screen.findByRole("button", { name: "SiNiSistar is installing. Open the Scanner." });
+    await screen.findByRole("button", { name: "Tinwhistle is installing. Open the Scanner." });
 
     act(() => publish(view(2, [{
       ...install("failed"),
-      detail: "the install folder already has a folder named RJ137267",
-      conflict: { folderName: "RJ137267", keepBothName: "RJ137267 (2)", replaceable: true },
+      detail: "the install folder already has a folder named RJ000113",
+      conflict: { folderName: "RJ000113", keepBothName: "RJ000113 (2)", replaceable: true },
     }])));
 
-    expect(await screen.findByText("Your install folder already has a folder named RJ137267.")).toBeTruthy();
+    expect(await screen.findByText("Your install folder already has a folder named RJ000113.")).toBeTruthy();
     expect(screen.queryByText(/Technical detail/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Keep both" }));
     await waitFor(() => expect(gateway.installArchive).toHaveBeenCalledWith("installation-1", "keep_both"));
@@ -155,7 +155,7 @@ describe("ScanInstallActivity", () => {
         </PresentationProvider>
       </QueryClientProvider>,
     );
-    const label = "SiNiSistar is installing. Open the Scanner.";
+    const label = "Tinwhistle is installing. Open the Scanner.";
 
     const entry = await screen.findByRole("button", { name: label, hidden: true });
     const reveal = entry.closest(".sidebar-activity-reveal");
@@ -204,7 +204,7 @@ function install(status: ScanInstall["status"], installationId = "installation-1
     installationId,
     rootId: "root-1",
     key: `package:entry:${installationId}`,
-    name: "SiNiSistar.zip",
+    name: "Tinwhistle.zip",
     workCode: null,
     status,
     detail: null,

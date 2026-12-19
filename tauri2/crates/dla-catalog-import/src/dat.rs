@@ -175,11 +175,11 @@ pub fn import_dat<R: BufRead>(
         }
         match read_dat_event(&mut reader, &mut buffer)? {
             Event::Start(element) => match element.name().as_ref() {
-                b"work" => {
+                "work" => {
                     if work.is_some() {
                         return Err(CatalogImportError::invalid("nested DAT work element"));
                     }
-                    let release_key = attribute(&reader, &element, b"name")?
+                    let release_key = attribute(&element, "name")?
                         .ok_or_else(|| CatalogImportError::invalid("DAT work is missing name"))?;
                     let code = base_work_code(&release_key);
                     work = Some(WorkBuilder {
@@ -188,12 +188,12 @@ pub fn import_dat<R: BufRead>(
                         ..WorkBuilder::default()
                     });
                 }
-                b"rom" => {
+                "rom" => {
                     let current = work
                         .as_mut()
                         .ok_or_else(|| CatalogImportError::invalid("ROM appears outside a work"))?;
                     persist_work(current, manifest, writer, &mut stats)?;
-                    let rom = parse_rom(&reader, &element, current, includes_contents)?;
+                    let rom = parse_rom(&element, current, includes_contents)?;
                     let position = writer
                         .insert_rom(&current.code, &rom)
                         .map_err(CatalogImportError::persistence)?;
@@ -205,8 +205,8 @@ pub fn import_dat<R: BufRead>(
                     current_rom = Some((current.code.clone(), position));
                     stats.roms += 1;
                 }
-                b"file" => {
-                    import_file(&reader, &element, current_rom.as_ref(), writer, &mut stats)?;
+                "file" => {
+                    import_file(&element, current_rom.as_ref(), writer, &mut stats)?;
                 }
                 name => {
                     if work.is_some()
@@ -217,12 +217,12 @@ pub fn import_dat<R: BufRead>(
                 }
             },
             Event::Empty(element) => match element.name().as_ref() {
-                b"rom" => {
+                "rom" => {
                     let current = work
                         .as_mut()
                         .ok_or_else(|| CatalogImportError::invalid("ROM appears outside a work"))?;
                     persist_work(current, manifest, writer, &mut stats)?;
-                    let rom = parse_rom(&reader, &element, current, includes_contents)?;
+                    let rom = parse_rom(&element, current, includes_contents)?;
                     let position = writer
                         .insert_rom(&current.code, &rom)
                         .map_err(CatalogImportError::persistence)?;
@@ -233,22 +233,21 @@ pub fn import_dat<R: BufRead>(
                     }
                     stats.roms += 1;
                 }
-                b"file" => {
-                    import_file(&reader, &element, current_rom.as_ref(), writer, &mut stats)?;
+                "file" => {
+                    import_file(&element, current_rom.as_ref(), writer, &mut stats)?;
                 }
                 _ => {}
             },
             Event::Text(text) => {
                 if let Some((_, value)) = &mut text_field {
-                    let decoded = text.decode().map_err(CatalogImportError::invalid)?;
-                    let unescaped = quick_xml::escape::unescape(&decoded)
-                        .map_err(CatalogImportError::invalid)?;
+                    let unescaped =
+                        quick_xml::escape::unescape(&text).map_err(CatalogImportError::invalid)?;
                     append_text_field(value, &unescaped)?;
                 }
             }
             Event::CData(text) => {
                 if let Some((_, value)) = &mut text_field {
-                    append_text_field(value, &text.decode().map_err(CatalogImportError::invalid)?)?;
+                    append_text_field(value, &text)?;
                 }
             }
             Event::GeneralRef(reference) => {
@@ -260,10 +259,9 @@ pub fn import_dat<R: BufRead>(
                         let mut encoded = [0_u8; 4];
                         append_text_field(value, character.encode_utf8(&mut encoded))?;
                     } else {
-                        let decoded = reference.decode().map_err(CatalogImportError::invalid)?;
                         append_text_field(
                             value,
-                            match decoded.as_ref() {
+                            match reference.as_ref() {
                                 "amp" => "&",
                                 "lt" => "<",
                                 "gt" => ">",
@@ -280,7 +278,7 @@ pub fn import_dat<R: BufRead>(
                 }
             }
             Event::End(element) => match element.name().as_ref() {
-                b"work" => {
+                "work" => {
                     let mut completed = work
                         .take()
                         .ok_or_else(|| CatalogImportError::invalid("unexpected DAT work end"))?;
@@ -295,7 +293,7 @@ pub fn import_dat<R: BufRead>(
                         on_progress(stats)?;
                     }
                 }
-                b"rom" => current_rom = None,
+                "rom" => current_rom = None,
                 name => {
                     if let Some((field, value)) = text_field.take() {
                         if text_field_for(name).is_some() {
@@ -388,6 +386,7 @@ fn persist_work(
         file_formats: category_values(&work.file_types),
         supported_languages: category_values(&work.languages),
         miscellanies: category_values(&work.miscellanies),
+        voice_actors: Vec::new(),
         roms: Vec::new(),
         related_works: Vec::new(),
         rating: None,
@@ -407,27 +406,25 @@ fn persist_work(
     Ok(())
 }
 
-fn parse_rom<B: BufRead>(
-    reader: &Reader<B>,
+fn parse_rom(
     element: &BytesStart<'_>,
     work: &WorkBuilder,
     includes_contents: bool,
 ) -> Result<CatalogRom, CatalogImportError> {
     Ok(CatalogRom {
-        name: required_attribute(reader, element, b"name", "ROM name")?,
-        size: required_attribute(reader, element, b"size", "ROM size")?,
-        crc: attribute(reader, element, b"crc")?.unwrap_or_default(),
-        md5: attribute(reader, element, b"md5")?.unwrap_or_default(),
-        sha1: attribute(reader, element, b"sha1")?.unwrap_or_default(),
-        sha256: attribute(reader, element, b"sha256")?.unwrap_or_default(),
+        name: required_attribute(element, "name", "ROM name")?,
+        size: required_attribute(element, "size", "ROM size")?,
+        crc: attribute(element, "crc")?.unwrap_or_default(),
+        md5: attribute(element, "md5")?.unwrap_or_default(),
+        sha1: attribute(element, "sha1")?.unwrap_or_default(),
+        sha256: attribute(element, "sha256")?.unwrap_or_default(),
         file_count: includes_contents.then_some(0),
         update_date: update_date_from_release_key(&work.release_key),
         version: work.version.clone(),
     })
 }
 
-fn import_file<B: BufRead>(
-    reader: &Reader<B>,
+fn import_file(
     element: &BytesStart<'_>,
     current_rom: Option<&(String, usize)>,
     writer: &mut SqliteCatalogImportWriter,
@@ -435,7 +432,7 @@ fn import_file<B: BufRead>(
 ) -> Result<(), CatalogImportError> {
     let (work_code, rom_position) =
         current_rom.ok_or_else(|| CatalogImportError::invalid("file appears outside a ROM"))?;
-    let path = required_attribute(reader, element, b"name", "file name")?;
+    let path = required_attribute(element, "name", "file name")?;
     let entry = CatalogRomEntry {
         entry_index: stats.files,
         extension: Path::new(&path)
@@ -445,11 +442,11 @@ fn import_file<B: BufRead>(
             .to_ascii_lowercase(),
         path,
         is_directory: false,
-        size: Some(required_attribute(reader, element, b"size", "file size")?),
-        crc32: attribute(reader, element, b"crc")?.unwrap_or_default(),
-        md5: attribute(reader, element, b"md5")?.unwrap_or_default(),
-        sha1: attribute(reader, element, b"sha1")?.unwrap_or_default(),
-        sha256: attribute(reader, element, b"sha256")?.unwrap_or_default(),
+        size: Some(required_attribute(element, "size", "file size")?),
+        crc32: attribute(element, "crc")?.unwrap_or_default(),
+        md5: attribute(element, "md5")?.unwrap_or_default(),
+        sha1: attribute(element, "sha1")?.unwrap_or_default(),
+        sha256: attribute(element, "sha256")?.unwrap_or_default(),
         hash_status: "complete".to_owned(),
     };
     writer
@@ -459,16 +456,12 @@ fn import_file<B: BufRead>(
     Ok(())
 }
 
-fn attribute<B: BufRead>(
-    reader: &Reader<B>,
-    element: &BytesStart<'_>,
-    name: &[u8],
-) -> Result<Option<String>, CatalogImportError> {
+fn attribute(element: &BytesStart<'_>, name: &str) -> Result<Option<String>, CatalogImportError> {
     for attribute in element.attributes().with_checks(false) {
         let attribute = attribute.map_err(CatalogImportError::invalid)?;
         if attribute.key.as_ref() == name {
             return attribute
-                .decoded_and_normalized_value(XmlVersion::Implicit1_0, reader.decoder())
+                .normalized_value(XmlVersion::Implicit1_0)
                 .map(|value| Some(value.into_owned()))
                 .map_err(CatalogImportError::invalid);
         }
@@ -476,30 +469,29 @@ fn attribute<B: BufRead>(
     Ok(None)
 }
 
-fn required_attribute<B: BufRead>(
-    reader: &Reader<B>,
+fn required_attribute(
     element: &BytesStart<'_>,
-    name: &[u8],
+    name: &str,
     label: &str,
 ) -> Result<String, CatalogImportError> {
-    attribute(reader, element, name)?
+    attribute(element, name)?
         .ok_or_else(|| CatalogImportError::invalid(format!("DAT {label} is missing")))
 }
 
-fn text_field_for(name: &[u8]) -> Option<TextField> {
+fn text_field_for(name: &str) -> Option<TextField> {
     match name {
-        b"title" => Some(TextField::Title),
-        b"site" => Some(TextField::Site),
-        b"circle" => Some(TextField::Circle),
-        b"voice_actor" => Some(TextField::VoiceActor),
-        b"release_date" => Some(TextField::ReleaseDate),
-        b"version" => Some(TextField::Version),
-        b"categories" => Some(TextField::Categories),
-        b"tags" => Some(TextField::Tags),
-        b"filetypes" => Some(TextField::FileTypes),
-        b"miscellanies" => Some(TextField::Miscellanies),
-        b"languages" => Some(TextField::Languages),
-        b"drm" => Some(TextField::Drm),
+        "title" => Some(TextField::Title),
+        "site" => Some(TextField::Site),
+        "circle" => Some(TextField::Circle),
+        "voice_actor" => Some(TextField::VoiceActor),
+        "release_date" => Some(TextField::ReleaseDate),
+        "version" => Some(TextField::Version),
+        "categories" => Some(TextField::Categories),
+        "tags" => Some(TextField::Tags),
+        "filetypes" => Some(TextField::FileTypes),
+        "miscellanies" => Some(TextField::Miscellanies),
+        "languages" => Some(TextField::Languages),
+        "drm" => Some(TextField::Drm),
         _ => None,
     }
 }
@@ -643,10 +635,10 @@ mod tests {
 
     #[test]
     fn extracts_base_codes_and_update_dates() {
-        assert_eq!(base_work_code("RJ01326398-2026-07-30"), "RJ01326398");
-        assert_eq!(base_work_code("BJ009272"), "BJ009272");
+        assert_eq!(base_work_code("RJ00000104-2026-07-30"), "RJ00000104");
+        assert_eq!(base_work_code("BJ000101"), "BJ000101");
         assert_eq!(
-            update_date_from_release_key("RJ01326398-2026-07-30-dup2"),
+            update_date_from_release_key("RJ00000104-2026-07-30-dup2"),
             "2026-07-30"
         );
     }

@@ -16,7 +16,7 @@ export function ActionMenu({
   items,
   className,
 }: {
-  /** Names the item, such as "More for KUNOICHI RED". */
+  /** Names the item, such as "More for KUMQUAT MOTHS". */
   label: string;
   items: ActionMenuItem[];
   className?: string;

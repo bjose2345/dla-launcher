@@ -19,8 +19,10 @@ const focusableSelector = [
  * scroll, Tab stays inside it, Escape closes it when it is the dialog on top,
  * and the element that had focus gets it back when it closes. `initialFocus`
  * names what to focus on opening; without it the dialog element itself is
- * focused, so give that element `tabIndex={-1}`. Without `onClose` Escape is
- * left to the dialog's own keys.
+ * focused, so give that element `tabIndex={-1}`. A control inside the dialog
+ * that takes the focus before the dialog's first frame, such as the field a
+ * drawer opens on, keeps it. Without `onClose` Escape is left to the dialog's
+ * own keys.
  */
 export function useModalDialog({
   open = true,
@@ -45,6 +47,7 @@ export function useModalDialog({
     openDialogs.push(token);
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const frame = requestAnimationFrame(() => {
+      if (dialog.current?.contains(document.activeElement)) return;
       (initialFocusRef.current?.() ?? dialog.current)?.focus({ preventScroll: true });
     });
     const onKeyDown = (event: KeyboardEvent) => {

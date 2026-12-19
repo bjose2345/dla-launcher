@@ -110,6 +110,11 @@ impl FileJobs {
         }
     }
 
+    /// Whether a job or a command holds any installation's files.
+    pub fn any_held(&self) -> bool {
+        !self.lock().is_empty()
+    }
+
     /// Whether a fix job runs for any installation.
     pub fn any_fix(&self) -> bool {
         self.lock()

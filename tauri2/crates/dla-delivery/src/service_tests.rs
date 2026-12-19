@@ -13,15 +13,19 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use dla_application::delivery::{
-    DeliveryControl, DeliveryError, DeliveryLocator, DeliveryTransfer, ReleaseLookup,
+use dla_application::{
+    delivery::{DeliveryControl, DeliveryError, DeliveryLocator, DeliveryTransfer, ReleaseLookup},
+    launcher_update::LauncherReleaseFeed,
+    remembered_sign_in::SignInArchive,
 };
 use dla_domain::delivery::{DeliveryArchive, DeliveryPhase, DeliveryProblem};
 use percent_encoding::percent_decode_str;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::{DeliveryClient, Endpoint, FileTransfer, ManifestLocator, PART_SUFFIX};
+use crate::{
+    DeliveryClient, Endpoint, FileTransfer, LauncherReleases, ManifestLocator, PART_SUFFIX,
+};
 
 const LAST_MODIFIED: &str = "Wed, 07 Oct 2026 20:01:31 GMT";
 
@@ -37,13 +41,13 @@ struct State {
     requests: Vec<String>,
 }
 
-struct FakeService {
+pub(crate) struct FakeService {
     state: Arc<Mutex<State>>,
     base: String,
 }
 
 impl FakeService {
-    fn start() -> Self {
+    pub(crate) fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}/v1", listener.local_addr().unwrap());
         let state = Arc::new(Mutex::new(State::default()));
@@ -57,7 +61,7 @@ impl FakeService {
         Self { state, base }
     }
 
-    fn put(&self, path: &str, data: &[u8]) {
+    pub(crate) fn put(&self, path: &str, data: &[u8]) {
         self.state
             .lock()
             .unwrap()
@@ -65,7 +69,7 @@ impl FakeService {
             .insert(path.to_owned(), data.to_vec());
     }
 
-    fn requests(&self, prefix: &str) -> usize {
+    pub(crate) fn requests(&self, prefix: &str) -> usize {
         self.state
             .lock()
             .unwrap()
@@ -75,7 +79,7 @@ impl FakeService {
             .count()
     }
 
-    fn client(&self) -> Arc<DeliveryClient> {
+    pub(crate) fn client(&self) -> Arc<DeliveryClient> {
         let client = DeliveryClient::new(Endpoint::self_test(&self.base).unwrap()).unwrap();
         client
             .sign_in("tier3", Zeroizing::new("right".into()))
@@ -277,7 +281,22 @@ fn signing_in_keeps_only_accepted_credentials() {
         .sign_in(" tier3 ", Zeroizing::new("right".into()))
         .unwrap();
     assert_eq!(client.signed_in_as().as_deref(), Some("tier3"));
-    client.sign_out();
+    assert!(client.release().is_some());
+    assert_eq!(client.signed_in_as(), None);
+}
+
+#[test]
+fn checking_a_password_signs_nothing_in() {
+    let service = FakeService::start();
+    let client = DeliveryClient::new(Endpoint::self_test(&service.base).unwrap()).unwrap();
+    assert!(matches!(
+        client.check_password("tier3", "wrong"),
+        Err(DeliveryError::Problem {
+            problem: DeliveryProblem::Credentials,
+            ..
+        })
+    ));
+    assert!(!client.check_password("tier3", "right").unwrap());
     assert_eq!(client.signed_in_as(), None);
 }
 
@@ -305,12 +324,54 @@ fn overlays_use_their_own_route_and_the_current_account_without_listing() {
         assert_eq!(problem(client.read(path, 5)), DeliveryProblem::NotInArchive);
     }
     assert_eq!(overlays.requests("/v1/file"), 1);
-    session.sign_out();
+    session.release();
     assert_eq!(
         problem(client.read(path, 5)),
         DeliveryProblem::SignInRequired
     );
     assert_eq!(overlays.requests("/v1/file"), 1);
+}
+
+#[test]
+fn the_launcher_release_list_is_nothing_when_refused_or_missing() {
+    let service = FakeService::start();
+    let signed_out = LauncherReleases::new(Arc::new(
+        DeliveryClient::new(Endpoint::self_test(&service.base).unwrap()).unwrap(),
+    ));
+    assert!(!signed_out.ready());
+    assert_eq!(signed_out.latest().unwrap(), None);
+
+    let releases = LauncherReleases::new(service.client());
+    assert!(releases.ready());
+    assert_eq!(releases.latest().unwrap(), None, "nothing published yet");
+    service.put(
+        "/releases/dla-launcher/latest.json",
+        br#"{"version":"0.1.0-alpha.10"}"#,
+    );
+    assert_eq!(
+        releases.latest().unwrap().as_deref(),
+        Some(&br#"{"version":"0.1.0-alpha.10"}"#[..])
+    );
+    assert_eq!(
+        service.requests("/v1/file /releases/dla-launcher/latest.json"),
+        2
+    );
+    for (status, reason) in [
+        (403, "forbidden"),
+        (403, "allowance"),
+        (404, "not_found"),
+        (400, "path"),
+    ] {
+        service.state.lock().unwrap().refuse = Some((status, reason));
+        assert_eq!(releases.latest().unwrap(), None, "{reason}");
+    }
+    for (status, reason, expected) in [
+        (429, "busy", DeliveryProblem::Busy),
+        (502, "gateway", DeliveryProblem::Unreachable),
+    ] {
+        service.state.lock().unwrap().refuse = Some((status, reason));
+        assert_eq!(problem(releases.latest()), expected, "{reason}");
+    }
 }
 
 #[test]
@@ -369,9 +430,19 @@ fn downloads_in_ranges_resumes_after_a_cut_and_verifies() {
         .unwrap();
     assert_eq!(service.requests("/v1/file"), before);
 
-    transfer.discard(&folder).unwrap();
+    transfer.clear(&folder, &[], &[]).unwrap();
     assert!(!root.path().join(".dla-downloads").exists());
     assert!(root.path().exists());
+
+    assert!(
+        transfer
+            .free_space(&root.path().to_string_lossy())
+            .is_some()
+    );
+    assert_eq!(
+        transfer.free_space(&root.path().join("missing").to_string_lossy()),
+        None
+    );
 }
 
 #[test]
@@ -429,7 +500,7 @@ fn a_wrong_file_is_deleted_and_refusals_keep_their_meaning() {
 
     // Only a work folder inside the staging folder can be discarded.
     assert_eq!(
-        problem(transfer.discard(&root.path().to_string_lossy())),
+        problem(transfer.clear(&root.path().to_string_lossy(), &[], &[])),
         DeliveryProblem::InstallFolder
     );
     assert!(root.path().exists());

@@ -11,7 +11,7 @@ const installation: Installation = {
   status: "needs_review",
   detection: {
     sourceScanSessionId: "session-1",
-    catalogIdentity: { workCode: "RJ01326398", confidence: "strong", reasonCodes: ["code_in_path"] },
+    catalogIdentity: { workCode: "RJ00000104", confidence: "strong", reasonCodes: ["code_in_path"] },
     suggestedStatus: "needs_review",
     contentItems: [{
       relativePath: "Game.exe",
@@ -47,7 +47,7 @@ describe("installation review", () => {
   it("turns review choices into explicit override contracts", () => {
     const draft = buildInstallationReviewDraft(installation);
     draft.identityMode = "catalog_work";
-    draft.identityWorkCode = " rj01326398 ";
+    draft.identityWorkCode = " rj00000104 ";
     draft.customTitle = " My game ";
     draft.preferredSelectionKey = launchSelectionKey({
       action: "launch_executable",
@@ -57,7 +57,7 @@ describe("installation review", () => {
 
     expect(installationReviewRequest(installation, draft)).toEqual({
       installationId: "installation-root-1",
-      catalogIdentity: { kind: "catalog_work", workCode: "rj01326398" },
+      catalogIdentity: { kind: "catalog_work", workCode: "rj00000104" },
       customTitle: "My game",
       preferredAction: {
         action: "launch_executable",

@@ -10,6 +10,7 @@ export const catalogKeys = {
   context: (category: string, tag: string, facetFilters: CatalogFacetFilters, timeline: CatalogTimeline) => (
     ["catalog", "context", category, tag, facetFilters, timeline] as const
   ),
+  facets: ["catalog", "facets"] as const,
   monthDay: (
     filters: CatalogFilters,
     facetFilters: CatalogFacetFilters,
@@ -22,8 +23,10 @@ export const catalogKeys = {
   recommendations: (code: string) => ["catalog", "recommendations", code] as const,
   romContents: (code: string, romPosition: number) => ["catalog", "rom-contents", code, romPosition] as const,
   workPicker: (query: string) => ["catalog", "work-picker", query] as const,
-  search: (text: string, filterKey: string, page: number) => ["catalog", "search", text, filterKey, page] as const,
-  searchShortcuts: (text: string) => ["catalog", "search-shortcuts", text] as const,
+  search: (text: string, filterKey: string, sort: string, drm: string, page: number) => (
+    ["catalog", "search", text, filterKey, sort, drm, page] as const
+  ),
+  searchSuggestions: (text: string) => ["catalog", "search-suggestions", text] as const,
   searchIndex: ["catalog", "search-index"] as const,
   searchRebuild: ["catalog", "search-rebuild"] as const,
 };

@@ -6,8 +6,11 @@ import {
   Database,
   History,
   LoaderCircle,
+  Mic,
   RotateCw,
   Search,
+  Shield,
+  Store,
   Tag,
   Trash2,
   X,
@@ -33,47 +36,93 @@ import {
   CatalogFilterChip,
   CatalogPager,
   CatalogWorkCard,
+  SortSelector,
+  catalogFacetCounts,
   catalogFacetFilterKey,
+  catalogFacetGroups,
   catalogFacetState,
+  catalogSortOptions,
   cycleCatalogFacet,
+  emptyCatalogFacetFilters,
   setCatalogFacetState,
-  useCatalogFacetFilters,
+  type CatalogFacetFilters,
   type CatalogFacetGroup,
+  type CatalogGateway,
 } from "../catalog";
 import { catalogKeys } from "../catalog/catalogQueryKeys";
 import { localizedName } from "../catalog/localizedNames";
+import { useCatalogFacets, type CatalogFacetName } from "../catalog/useCatalogFacets";
+import { pluralText } from "../../i18n/pluralText";
 import { usePresentation } from "../../preferences/PresentationProvider";
 import {
   clearRecentSearches,
   readRecentSearches,
   recordRecentSearch,
 } from "./recentSearches";
+import { highlightParts } from "./searchHighlight";
+import { TriStateSlider, type TriValue } from "./TriStateSlider";
 import type {
+  SearchCatalogFields,
+  SearchDrm,
   SearchGateway,
   SearchIndexStatus,
   SearchRebuildProgress,
   SearchResultItem,
-  SearchShortcut,
-  SearchShortcutKind,
+  SearchSort,
+  SearchSuggestion,
+  SearchSuggestionKind,
 } from "./types";
 
 const SEARCH_PAGE_SIZE = 24;
 const SEARCH_INDEX_QUERY_KEY = catalogKeys.searchIndex;
 const SEARCH_REBUILD_QUERY_KEY = catalogKeys.searchRebuild;
+const SUGGESTION_LIMIT = 8;
+const SHORTEST_SUGGESTED_TEXT = 2;
+const suggestionKinds: ReadonlyArray<{
+  kind: SearchSuggestionKind;
+  title: MessageKey;
+  icon: ReactNode;
+}> = [
+  { kind: "voice_actor", title: "search.voiceActors", icon: <Mic aria-hidden="true" /> },
+  { kind: "site", title: "search.sites", icon: <Store aria-hidden="true" /> },
+  { kind: "tag", title: "search.tags", icon: <Tag aria-hidden="true" /> },
+  { kind: "circle", title: "search.circles", icon: <CircleUserRound aria-hidden="true" /> },
+];
+const suggestionGroups: Record<SearchSuggestionKind, CatalogFacetGroup> = {
+  voice_actor: "voiceActors",
+  site: "sites",
+  tag: "genres",
+  circle: "circles",
+};
+const drmByPosition: Record<TriValue, SearchDrm> = {
+  without: "drm_free",
+  any: "any",
+  with: "has_drm",
+};
+const drmPosition: Record<SearchDrm, TriValue> = {
+  drm_free: "without",
+  any: "any",
+  has_drm: "with",
+};
 
 export function SearchModal({
   open,
   gateway,
+  catalogGateway,
   onClose,
   onOpenWork,
 }: {
   open: boolean;
   gateway: SearchGateway;
+  /** Names the chosen filters. */
+  catalogGateway: Pick<CatalogGateway, "browse" | "facets">;
   onClose: () => void;
   onOpenWork: (code: string) => void | Promise<void>;
 }) {
   const { locale, t } = usePresentation();
-  const { filters, setFilters } = useCatalogFacetFilters();
+  // The window's own filters, apart from the catalog page's, kept like the
+  // typed text while the window is closed (ADR 0099).
+  const [filters, setFilters] = useState<CatalogFacetFilters>(emptyCatalogFacetFilters);
   const queryClient = useQueryClient();
   const input = useRef<HTMLInputElement>(null);
   const autoPrepareKey = useRef("");
@@ -81,6 +130,8 @@ export function SearchModal({
   const [debouncedText, setDebouncedText] = useState("");
   const [page, setPage] = useState(1);
   const [selectedIndex, setSelectedIndex] = useState(-1);
+  const [sort, setSort] = useState<SearchSort>("relevance");
+  const [drm, setDrm] = useState<SearchDrm>("any");
   const [recent, setRecent] = useState(readRecentSearches);
   const modalRef = useRef<HTMLElement>(null);
   useModalDialog({ open, dialog: modalRef, onClose, initialFocus: () => input.current });
@@ -123,13 +174,20 @@ export function SearchModal({
     return () => window.clearTimeout(timer);
   }, [text]);
 
+  const status = indexStatus.data;
+  const catalogFields = status?.catalogFields;
+  const sortOptions = useMemo(() => searchSortOptions(catalogFields), [catalogFields]);
+  const shownSort = sortOptions.some((option) => option.value === sort) ? sort : "relevance";
+  const shownDrm = catalogFields?.drm ? drm : "any";
   const filterKey = catalogFacetFilterKey(filters);
+  const filterCounts = catalogFacetCounts(filters);
+  const filtered = filterCounts.include + filterCounts.exclude > 0;
+  const searching = debouncedText.length > 0 || filtered;
   useEffect(() => {
     setPage(1);
     setSelectedIndex(-1);
-  }, [debouncedText, filterKey]);
+  }, [debouncedText, filterKey, shownSort, shownDrm]);
 
-  const status = indexStatus.data;
   const currentRebuild = rebuildProgress.data;
   const rebuildActive = Boolean(currentRebuild && !operationIsTerminal(currentRebuild.stage));
   useEffect(() => {
@@ -154,31 +212,41 @@ export function SearchModal({
 
   const archiveHash = isArchiveHash(debouncedText);
   const textSearchReady = status?.state === "ready";
-  const canSearch = debouncedText.length > 0 && (archiveHash || textSearchReady);
+  const canSearch = searching && (archiveHash || textSearchReady);
   const results = useQuery({
-    queryKey: catalogKeys.search(debouncedText, filterKey, page),
-    queryFn: () => gateway.search({
-      text: debouncedText,
-      facets: filters,
-      limit: SEARCH_PAGE_SIZE,
-      offset: (page - 1) * SEARCH_PAGE_SIZE,
-    }),
+    queryKey: catalogKeys.search(debouncedText, filterKey, shownSort, shownDrm, page),
+    queryFn: async () => {
+      const started = performance.now();
+      const response = await gateway.search({
+        text: debouncedText,
+        facets: filters,
+        sort: shownSort,
+        drm: shownDrm,
+        limit: SEARCH_PAGE_SIZE,
+        offset: (page - 1) * SEARCH_PAGE_SIZE,
+      });
+      return { response, seconds: (performance.now() - started) / 1_000 };
+    },
     enabled: open && canSearch,
     placeholderData: (previous) => previous,
   });
-  const shortcuts = useQuery({
-    queryKey: catalogKeys.searchShortcuts(debouncedText),
-    queryFn: () => gateway.shortcuts(debouncedText, 6),
-    enabled: open && debouncedText.length >= 2,
+  const suggestTyped = debouncedText.length >= SHORTEST_SUGGESTED_TEXT && !archiveHash;
+  const suggestions = useQuery({
+    queryKey: catalogKeys.searchSuggestions(debouncedText),
+    queryFn: () => gateway.suggestions(debouncedText, SUGGESTION_LIMIT),
+    enabled: open && suggestTyped && textSearchReady,
     placeholderData: (previous) => previous,
   });
-  const items = results.data?.items ?? [];
-  const total = results.data?.total ?? 0;
+  const response = results.data?.response;
+  const items = response?.items ?? [];
+  const total = response?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / SEARCH_PAGE_SIZE));
-  const groupedShortcuts = useMemo(() => ({
-    genre: shortcuts.data?.filter((shortcut) => shortcut.kind === "genre") ?? [],
-    circle: shortcuts.data?.filter((shortcut) => shortcut.kind === "circle") ?? [],
-  }), [shortcuts.data]);
+  const suggestionRows = useMemo(() => suggestionKinds.flatMap((row) => {
+    const found = suggestions.data?.filter((suggestion) => suggestion.kind === row.kind) ?? [];
+    return found.length > 0 ? [{ ...row, suggestions: found }] : [];
+  }), [suggestions.data]);
+  // Read while suggestions show too, so a chosen one is named at once.
+  const { facetName } = useCatalogFacets(catalogGateway, open && (filtered || suggestionRows.length > 0));
 
   useEffect(() => {
     if (selectedIndex >= items.length) setSelectedIndex(items.length > 0 ? 0 : -1);
@@ -216,17 +284,20 @@ export function SearchModal({
       openResult(selected);
     }
   };
-  const cycleShortcut = (shortcut: SearchShortcut) => {
-    const group = shortcutGroup(shortcut.kind);
-    setFilters((current) => cycleCatalogFacet(current, group, shortcut.key));
+  const chooseSuggestion = (suggestion: SearchSuggestion) => {
+    setFilters((current) => setCatalogFacetState(current, suggestionGroups[suggestion.kind], suggestion.key, "include"));
+    setText("");
+    setDebouncedText("");
   };
 
   return createPortal(
     <section ref={modalRef} className="search-modal" role="dialog" aria-modal="true" aria-label={t("search.title")}>
       <header className="search-modal-header">
         <div className="search-modal-heading">
-          <Search aria-hidden="true" />
-          <strong>{t("search.title")}</strong>
+          <h2>
+            <span aria-hidden="true">{"//"}</span>
+            {t("search.title")}
+          </h2>
           <span>{t("search.subtitle")}</span>
         </div>
         <button className="search-modal-close" type="button" onClick={onClose} aria-label={t("search.close")}>
@@ -260,13 +331,13 @@ export function SearchModal({
         progress={currentRebuild}
         loading={indexStatus.isPending || rebuild.isPending}
         error={rebuild.error ?? cancelRebuild.error ?? rebuildProgress.error ?? indexStatus.error}
-        compact={debouncedText.length > 0}
+        compact={searching}
         onRebuild={() => rebuild.mutate()}
         onCancel={(operationId) => cancelRebuild.mutate(operationId)}
         cancelling={cancelRebuild.isPending}
       />
 
-      {debouncedText.length === 0 ? (
+      {!searching ? (
         <SearchStart
           recent={recent}
           onSelect={setText}
@@ -277,28 +348,58 @@ export function SearchModal({
         />
       ) : (
         <div className="search-modal-results">
-          {(groupedShortcuts.genre.length > 0 || groupedShortcuts.circle.length > 0) && (
-            <div className="search-shortcuts">
-              <ShortcutGroup
-                icon={<Tag aria-hidden="true" />}
-                title={t("search.tags")}
-                shortcuts={groupedShortcuts.genre}
-                filters={filters}
-                englishLabels={locale !== "ja-JP"}
-                onCycle={cycleShortcut}
-              />
-              <ShortcutGroup
-                icon={<CircleUserRound aria-hidden="true" />}
-                title={t("search.circles")}
-                shortcuts={groupedShortcuts.circle}
-                filters={filters}
-                englishLabels={locale !== "ja-JP"}
-                onCycle={cycleShortcut}
-              />
+          {response && (
+            <div className="search-result-summary" aria-live="polite">
+              <strong>{pluralText(t, locale, total, "search.resultCountOne", "search.resultCount")}</strong>
+              <span>{t("search.resultSeconds", {
+                seconds: (results.data?.seconds ?? 0).toLocaleString(locale, {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                }),
+              })}</span>
+              {totalPages > 1 && (
+                <span>{t("search.resultPage", {
+                  page: page.toLocaleString(locale),
+                  pages: totalPages.toLocaleString(locale),
+                })}</span>
+              )}
+              {response.queryKind === "archive_hash" && <span>{t("search.exactHash")}</span>}
             </div>
           )}
 
-          <SearchActiveFilters />
+          <div className="search-controls">
+            <SortSelector value={shownSort} options={sortOptions} onChange={setSort} />
+            {catalogFields?.drm && (
+              <TriStateSlider
+                icon={<Shield aria-hidden="true" />}
+                label={t("search.drm")}
+                value={drmPosition[shownDrm]}
+                onChange={(position) => setDrm(drmByPosition[position])}
+                stateLabels={[t("search.drmFree"), t("filter.any"), t("search.hasDrm")]}
+                accent="warning"
+                negAccent="success"
+              />
+            )}
+          </div>
+
+          {suggestTyped && suggestionRows.length > 0 && (
+            <div className="search-suggestions">
+              {suggestionRows.map((row) => (
+                <SuggestionRow
+                  icon={row.icon}
+                  title={t(row.title)}
+                  typed={debouncedText}
+                  suggestions={row.suggestions}
+                  filters={filters}
+                  englishLabels={locale !== "ja-JP"}
+                  onChoose={chooseSuggestion}
+                  key={row.kind}
+                />
+              ))}
+            </div>
+          )}
+
+          <SearchActiveFilters filters={filters} onChange={setFilters} facetName={facetName} />
 
           {results.isFetching && !results.data && (
             <div className="search-progress" aria-live="polite">
@@ -314,12 +415,8 @@ export function SearchModal({
               <button type="button" onClick={() => void results.refetch()}>{t("detail.tryAgain")}</button>
             </div>
           )}
-          {results.data && (
+          {response && (
             <>
-              <div className="search-result-summary" aria-live="polite">
-                <strong>{t("search.resultCount", { count: total.toLocaleString(locale) })}</strong>
-                <span>{results.data.queryKind === "archive_hash" ? t("search.exactHash") : t("search.relevance")}</span>
-              </div>
               {items.length > 0 ? (
                 <div className="search-result-grid">
                   {items.map((item, index) => (
@@ -428,62 +525,78 @@ function SearchStart({
   );
 }
 
-function ShortcutGroup({
+function SuggestionRow({
   icon,
   title,
-  shortcuts,
+  typed,
+  suggestions,
   filters,
   englishLabels,
-  onCycle,
+  onChoose,
 }: {
   icon: ReactNode;
   title: string;
-  shortcuts: SearchShortcut[];
-  filters: ReturnType<typeof useCatalogFacetFilters>["filters"];
+  typed: string;
+  suggestions: SearchSuggestion[];
+  filters: CatalogFacetFilters;
   englishLabels: boolean;
-  onCycle: (shortcut: SearchShortcut) => void;
+  onChoose: (suggestion: SearchSuggestion) => void;
 }) {
-  const first = shortcuts[0];
-  if (!first) return null;
-  const group = shortcutGroup(first.kind);
   return (
-    <section>
+    <section aria-label={title}>
       <header>{icon}<span>{title}</span></header>
       <div>
-        {shortcuts.map((shortcut) => (
-          <CatalogFilterChip
-            label={localizedName(shortcut.label, shortcut.labelEnglish, englishLabels)}
-            count={shortcut.count}
-            state={catalogFacetState(filters, group, shortcut.key)}
-            onCycle={() => onCycle(shortcut)}
-            key={`${shortcut.kind}:${shortcut.key}`}
-          />
-        ))}
+        {suggestions.map((suggestion) => {
+          const label = localizedName(suggestion.label, suggestion.labelEnglish, englishLabels);
+          return (
+            <CatalogFilterChip
+              label={label}
+              display={highlightParts(label, typed).map((part, index) => (
+                part.marked ? <mark key={index}>{part.text}</mark> : part.text
+              ))}
+              count={suggestion.count}
+              state={catalogFacetState(filters, suggestionGroups[suggestion.kind], suggestion.key)}
+              onCycle={() => onChoose(suggestion)}
+              key={`${suggestion.kind}:${suggestion.key}`}
+            />
+          );
+        })}
       </div>
     </section>
   );
 }
 
-function SearchActiveFilters() {
+function SearchActiveFilters({
+  filters,
+  onChange,
+  facetName,
+}: {
+  filters: CatalogFacetFilters;
+  onChange: (update: (current: CatalogFacetFilters) => CatalogFacetFilters) => void;
+  facetName: CatalogFacetName;
+}) {
   const { t } = usePresentation();
-  const { filters, setFilters } = useCatalogFacetFilters();
-  const selected = (["genres", "circles"] as const).flatMap((group) => [
+  const selected = catalogFacetGroups.flatMap((group) => [
     ...filters[group].include.map((key) => ({ group, key, state: "include" as const })),
     ...filters[group].exclude.map((key) => ({ group, key, state: "exclude" as const })),
-  ]);
+  ]).map((chip) => ({ ...chip, name: facetName(chip.group, chip.key) }));
   if (selected.length === 0) return null;
   return (
-    <div className="search-active-filters">
+    <div className="search-active-filters" aria-busy={selected.some(({ name }) => name === undefined) || undefined}>
       <strong>{t("filter.active")}</strong>
-      {selected.map(({ group, key, state }) => (
+      {selected.map(({ group, key, state, name }) => (
         <CatalogFilterChip
-          label={key}
+          label={name ?? key}
+          pending={name === undefined}
           state={state}
-          onCycle={() => setFilters((current) => cycleCatalogFacet(current, group, key))}
-          onRemove={() => setFilters((current) => setCatalogFacetState(current, group, key, "off"))}
+          onCycle={() => onChange((current) => cycleCatalogFacet(current, group, key))}
+          onRemove={() => onChange((current) => setCatalogFacetState(current, group, key, "off"))}
           key={`${group}:${key}`}
         />
       ))}
+      <button type="button" onClick={() => onChange(() => emptyCatalogFacetFilters())}>
+        {t("filter.clearAll")}
+      </button>
     </div>
   );
 }
@@ -551,8 +664,11 @@ function SearchIndexStatePanel({
   );
 }
 
-function shortcutGroup(kind: SearchShortcutKind): Extract<CatalogFacetGroup, "genres" | "circles"> {
-  return kind === "genre" ? "genres" : "circles";
+function searchSortOptions(fields: SearchCatalogFields | undefined) {
+  return [
+    { value: "relevance" as const, label: "search.sortRelevance" as const },
+    ...catalogSortOptions.filter((option) => option.value !== "favorites" || fields?.favorites),
+  ];
 }
 
 function isArchiveHash(text: string): boolean {

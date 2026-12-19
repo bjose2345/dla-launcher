@@ -412,6 +412,12 @@ impl Installation {
             .or_else(|| self.game_version())
     }
 
+    /// Reviewed by the player and ready, as Play and the Library's shelves
+    /// require: anything less still needs a review.
+    pub fn reviewed_and_ready(&self) -> bool {
+        self.status == InstallationStatus::Ready && self.overrides.reviewed_at.is_some()
+    }
+
     pub fn effective_catalog_work_code(&self) -> Option<&str> {
         match &self.overrides.catalog_identity {
             Some(ManualCatalogIdentity::CatalogWork { work_code }) => Some(work_code),

@@ -99,7 +99,6 @@ function renderPage(
             onOpenScanner={vi.fn()}
             onOpenInstallation={vi.fn()}
             onOpenMedia={onOpenMedia}
-            onOpenExternal={vi.fn()}
           />
         </MediaPlaybackProvider>
         </KeyBindingsProvider>

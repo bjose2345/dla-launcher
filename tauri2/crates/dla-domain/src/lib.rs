@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+pub mod addon;
 pub mod android_app;
 pub mod android_package;
 pub mod cheat;
@@ -7,7 +8,9 @@ pub mod delivery;
 pub mod fix;
 pub mod game_engine;
 pub mod installation;
+pub mod kana;
 pub mod launch;
+pub mod launcher_update;
 pub mod library;
 pub mod maintenance;
 pub mod media;
@@ -90,6 +93,10 @@ pub struct CatalogWorkDetail {
     pub file_formats: Vec<Category>,
     pub supported_languages: Vec<Category>,
     pub miscellanies: Vec<Category>,
+    /// The credited voice actors' names as the catalog holds them, in
+    /// billing order.
+    #[serde(default)]
+    pub voice_actors: Vec<String>,
     pub roms: Vec<CatalogRom>,
     #[serde(default)]
     pub related_works: Vec<CatalogRelatedWork>,

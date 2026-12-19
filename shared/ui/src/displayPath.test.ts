@@ -4,8 +4,8 @@ import { displayPath } from "./displayPath";
 
 describe("displayPath", () => {
   it("drops the Windows extended-length marker", () => {
-    expect(displayPath("\\\\?\\C:\\Users\\develop\\Documents\\DLA Library\\RJ01678657"))
-      .toBe("C:\\Users\\develop\\Documents\\DLA Library\\RJ01678657");
+    expect(displayPath("\\\\?\\C:\\Users\\develop\\Documents\\DLA Library\\RJ00000109"))
+      .toBe("C:\\Users\\develop\\Documents\\DLA Library\\RJ00000109");
     expect(displayPath("\\\\?\\UNC\\server\\share\\works")).toBe("\\\\server\\share\\works");
   });
 

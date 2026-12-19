@@ -81,11 +81,11 @@ mod tests {
     #[test]
     fn recognizes_and_normalizes_supported_archive_hashes() {
         let md5 =
-            ArchiveHash::parse("A23FB4E87995BDEAFBE48594D25A2260").expect("valid MD5 identity");
-        let sha1 = ArchiveHash::parse("D37978B4F3E7CBB6F215733297BF01381DEB627F")
+            ArchiveHash::parse("A1B2C3D4E5F60718293A4B5C6D7E8F90").expect("valid MD5 identity");
+        let sha1 = ArchiveHash::parse("0F1E2D3C4B5A69788796A5B4C3D2E1F00F1E2D3C")
             .expect("valid SHA1 identity");
         let sha256 =
-            ArchiveHash::parse("A23FB4E87995BDEAFBE48594D25A22609C07588775385121E26BFA73525B875A")
+            ArchiveHash::parse("A1B2C3D4E5F60718293A4B5C6D7E8F90A1B2C3D4E5F60718293A4B5C6D7E8F90")
                 .expect("valid SHA256 identity");
 
         assert_eq!(md5.algorithm, ArchiveHashAlgorithm::Md5);

@@ -8,11 +8,15 @@ import { usePresentation } from "../../preferences/PresentationProvider";
 import type { CatalogDetailGateway } from "../catalog/types";
 import { catalogKeys } from "../catalog/catalogQueryKeys";
 import { jobProgressFraction, jobStatusText, problemText, remainingText } from "./deliveryText";
+import { useTransferStats } from "./transferHistory";
 import { useDelivery } from "./useDelivery";
-import { useTransferRate } from "./useTransferRate";
 import { receivedBytes, totalBytes, type DeliveryGateway, type DeliveryJob, type DeliveryStatus } from "./types";
 
-const SETTLED: readonly DeliveryStatus[] = ["installed", "needs_review", "failed"];
+const SETTLED: readonly DeliveryStatus[] = ["installed", "failed"];
+
+// A job that stopped for a review has finished as much as an installed one:
+// the review done later in the Library is not news.
+const outcome = (job: DeliveryJob): DeliveryStatus => (job.status === "needs_review" ? "installed" : job.status);
 
 /**
  * The running Install from DLA in the sidebar, while the rest of the app
@@ -36,8 +40,8 @@ export function DeliveryActivity({
   const running = jobs.find((job) => job.status === "downloading" || job.status === "installing") ?? null;
   const waiting = jobs.filter((job) => job.status === "queued").length;
   const progress = view?.progress && running && view.progress.jobId === running.id ? view.progress : null;
-  const rate = useTransferRate(progress);
-  const [finished, dismiss] = useNewlySettled(view?.jobs, (job: DeliveryJob) => job.id, (job) => job.status, SETTLED);
+  const rate = useTransferStats(progress?.jobId ?? null, progress?.phase ?? null)?.average ?? 0;
+  const [finished, dismiss] = useNewlySettled(view?.jobs, (job: DeliveryJob) => job.id, outcome, SETTLED);
   const codes = [...new Set([running?.workCode, finished?.workCode].filter((code): code is string => !!code))];
   const titles = useQuery({
     queryKey: catalogKeys.works(codes),

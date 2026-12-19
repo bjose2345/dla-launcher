@@ -5,7 +5,7 @@ import type {
   SearchRebuildProgress,
   SearchRequest,
   SearchResponse,
-  SearchShortcut,
+  SearchSuggestion,
 } from "@dla-launcher/shared-ui/search";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -39,7 +39,7 @@ export const tauriSearchGateway: SearchGateway = {
       items: response.items.map((item) => ({ ...item, work: cacheCatalogWork(item.work) })),
     };
   },
-  shortcuts(text: string, limit: number): Promise<SearchShortcut[]> {
-    return invoke("search_catalog_shortcuts", { request: { text, limit } });
+  suggestions(text: string, limit: number): Promise<SearchSuggestion[]> {
+    return invoke("search_catalog_suggestions", { request: { text, limit } });
   },
 };

@@ -9,10 +9,10 @@ native runtime check.
 
 | Tool | Version |
 | --- | --- |
-| Rust | 1.99.0 (from `rust-toolchain.toml`) |
+| Rust | 1.100.1 (from `rust-toolchain.toml`) |
 | Node.js | 24 LTS |
-| pnpm | 11.28.5 (from `package.json`) |
-| Tauri CLI (WebKitGTK and Windows builds) | 2.12.4 |
+| pnpm | 12.29.0 (from `package.json`) |
+| Tauri CLI (WebKitGTK and Windows builds) | 2.13.1 |
 | Tauri 3 CLI (Chromium build) | 3.0.0-alpha.5, built from source by `tauri3/scripts/install-tauri-cli.sh` |
 | CEF (Chromium build) | 154.0.34, the project's own build (`tauri3/cef-build/`) |
 | Android compile/target SDK | 36 |
@@ -24,7 +24,7 @@ Enable pnpm through Corepack and install the pinned frontend dependencies:
 ```bash
 corepack enable
 pnpm install --frozen-lockfile
-cargo install tauri-cli --version 2.12.4 --locked
+cargo install tauri-cli --version 2.13.1 --locked
 ```
 
 ## Bundled sidecars
@@ -79,6 +79,14 @@ Translations from the archive use a second route with its own token and CA
 certificate: `state/tunnel/overlays-token.json` and `state/overlays/ca.crt`,
 or `DLA_LAUNCHER_OVERLAYS_ACCESS_TOKEN_FILE` and `DLA_LAUNCHER_OVERLAYS_CA_FILE`.
 Without them the build succeeds and only those translations are unavailable.
+
+The launcher updates itself from the archive's releases folder for the members
+who can read it, and checks each installer against a public key built into it:
+`tauri2/certs/update-key.pub`, or the file `DLA_LAUNCHER_UPDATE_KEY_FILE` names
+(the base64 text `cargo tauri signer generate` writes). Without a key the build
+succeeds, says so in a build warning, and has its updates off. Only the NSIS
+installation on Windows and the Chromium deb on Linux update themselves; the
+MSI, the WebKitGTK build, an AppImage and a development build do not.
 
 ## Linux WebKitGTK build (Debian or Ubuntu)
 
@@ -251,7 +259,10 @@ The deb installs the launcher with its CEF files under
 `/usr/share/dla-launcher/` (a folder without a space, so Chromium's
 setuid sandbox can start) and a `/usr/bin/dla-launcher` symlink,
 declares Chromium's host libraries and GTK 4 as dependencies, and needs no
-GStreamer: video decodes inside Chromium. The package is a few hundred MB
+GStreamer: video decodes inside Chromium. It also installs a polkit policy
+(`/usr/share/polkit-1/actions/org.dlaproject.launcher.install-update.policy`)
+and recommends `pkexec`, so an update installs in one click after the
+system's password box. The package is a few hundred MB
 because Chromium ships inside it. An AppImage can be built with
 `--bundles appimage` and an RPM with `--bundles rpm`, but neither is part of
 the release; the RPM still uses `/usr/share/DLA Launcher/`.
@@ -271,14 +282,14 @@ Copy `tauri2\src-tauri\binaries` from a Linux checkout where the fetch scripts
 ran (see Bundled sidecars). Then, in PowerShell:
 
 ```powershell
-rustup toolchain install 1.99.0-x86_64-pc-windows-msvc `
+rustup toolchain install 1.100.1-x86_64-pc-windows-msvc `
   --profile minimal `
   --component rustfmt `
   --component clippy
-rustup override set 1.99.0-x86_64-pc-windows-msvc
+rustup override set 1.100.1-x86_64-pc-windows-msvc
 corepack enable
 pnpm install --frozen-lockfile
-cargo install tauri-cli --version 2.12.4 --locked
+cargo install tauri-cli --version 2.13.1 --locked
 Set-Location tauri2
 cargo tauri build --ci
 ```

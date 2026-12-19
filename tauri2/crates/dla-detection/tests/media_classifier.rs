@@ -57,7 +57,7 @@ fn classification_preserves_source_identity_and_file_observations() {
     entry.modified_at = Some("2026-08-07T10:00:00Z".to_owned());
     let session_id = ScanSessionId("scan-session-1".to_owned());
     let identity = CatalogIdentity {
-        work_code: "RJ01326398".to_owned(),
+        work_code: "RJ00000104".to_owned(),
         confidence: dla_domain::scanner::ScanMatchConfidence::Exact,
         reason_codes: vec!["archive_sha256_match".to_owned()],
     };
@@ -102,7 +102,7 @@ fn one_standalone_archive_is_reviewable_without_becoming_automatic_launch() {
     let detection = classify_media(MediaClassificationRequest {
         source_scan_session_id: None,
         catalog_identity: None,
-        entries: &[file_entry("RJ01326398.zip")],
+        entries: &[file_entry("RJ00000104.zip")],
     })
     .expect("classification");
 

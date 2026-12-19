@@ -1,3 +1,4 @@
+mod addons;
 mod catalog_import;
 mod cheats;
 #[cfg(feature = "chromium")]
@@ -11,7 +12,10 @@ mod delivery_access;
 mod file_jobs;
 mod fixes;
 mod game_update;
+mod install_queues;
 mod launch;
+#[cfg(desktop)]
+mod launcher_update;
 #[cfg(desktop)]
 mod library_add;
 mod license_texts;
@@ -33,6 +37,7 @@ mod translation;
 use std::sync::Arc;
 
 use dla_application::{
+    addons::{AddonService, AddonWorks, InstallsUnderWay},
     android_app::{AndroidAppAssociationStore, AndroidAppService},
     android_package::AndroidPackageService,
     catalog::{CatalogReader, CatalogService},
@@ -73,12 +78,12 @@ use dla_application::{
     recommendation::{CatalogRecommendationReader, CatalogRecommendationService},
     scan_changes::ScanChangeService,
     scan_execution::ScanExecutionService,
-    scan_findings::{IgnoredScanFindingStore, ScanFindingService},
+    scan_findings::{AddonBases, IgnoredScanFindingStore, ScanFindingService},
     scanner::{
         ArchiveHasher, FilesystemScanner, ScanClock, ScanIdentifiers, ScanRepository,
         ScanRootLocationProvider, ScanRootPreferenceRepository, ScanRootPreferenceService,
     },
-    search::{CatalogIndexSource, CatalogSearchIndex, CatalogSearchReader, CatalogSearchService},
+    search::{CatalogIndexSource, CatalogSearchIndex, CatalogSearchService},
     start_corrections::StartCorrectionShelf,
     start_program::StartFiles,
     translation::{TranslationService, TranslationStore},
@@ -115,7 +120,7 @@ use tauri::Manager;
 
 use catalog_import::CatalogImportController;
 use commands::AppState;
-use package_preparation::PackagePreparationController;
+use package_preparation::{PackagePreparationController, PrepareNow};
 use protocol_workers::ProtocolWorkers;
 use scanner::{ScanController, TauriScanProgressSink};
 use search::SearchIndexController;
@@ -128,15 +133,38 @@ use support::SupportRuntime;
 const HISTORY_RETENTION: time::Duration = time::Duration::days(30);
 const HISTORY_PRUNE_DELAY: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// Installs a launcher update and ends the process when `pkexec` started
+/// this program as root for that (ADR 0100); returns for every other start.
+/// Called first in `main`, before CEF looks at the arguments.
+#[cfg(all(feature = "chromium", target_os = "linux"))]
+pub fn install_launcher_update_if_asked() {
+    launcher_update::deb_install::install_as_root_if_asked();
+}
+
 pub fn run() {
     let arguments = std::env::args_os().collect::<Vec<_>>();
     let diagnostic_mode = arguments
         .iter()
         .any(|argument| argument == "--diagnostic-report");
     let context = tauri::generate_context!();
+    #[cfg(feature = "chromium")]
+    let profile = chromium::Profile::new(&context.config().identifier);
+    #[cfg(all(feature = "chromium", target_os = "linux"))]
+    if let Some(request) = dla_launcher_update::deb::parse_runner(&arguments) {
+        let data = dirs::data_dir()
+            .unwrap_or_default()
+            .join(&context.config().identifier);
+        launcher_update::deb_install::finish(request, &profile, &data);
+    }
+    #[cfg(all(feature = "chromium", target_os = "linux"))]
+    let update_return = dla_launcher_update::deb::parse_return(&arguments);
+    #[cfg(all(feature = "chromium", target_os = "linux"))]
+    if !diagnostic_mode {
+        profile.claim_or_hand_off(&arguments);
+    }
     let builder = tauri::Builder::default();
     #[cfg(feature = "chromium")]
-    let builder = builder.runtime(chromium::runtime(&context.config().identifier));
+    let builder = builder.runtime(chromium::runtime(&profile));
     let builder = builder
         .plugin(dla_android_package_tauri::init())
         .manage(read_only_navigation::ReadOnlyNavigationState::from_cli_arguments(&arguments));
@@ -144,10 +172,18 @@ pub fn run() {
     let builder = if diagnostic_mode {
         builder
     } else {
-        builder.plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
+        let on_second_start = |app: &tauri::AppHandle, arguments: Vec<String>, _| {
             read_only_navigation::deliver_cli_arguments(app, &arguments);
             reveal_main_window(app);
-        }))
+        };
+        #[cfg(not(feature = "chromium"))]
+        let single_instance = tauri_plugin_single_instance::init(on_second_start);
+        #[cfg(feature = "chromium")]
+        let single_instance = tauri_plugin_single_instance::Builder::new()
+            .callback(on_second_start)
+            .dbus_id(profile.dbus_id())
+            .build();
+        builder.plugin(single_instance)
     };
     // Artwork and media get separate pools so a burst of cover downloads can
     // never delay the audio or video the user is already playing.
@@ -330,20 +366,29 @@ pub fn run() {
             let index_source: Arc<dyn CatalogIndexSource> = catalog_store.clone();
             let catalog_identity: Arc<dyn CatalogIdentityReader> = catalog_store.clone();
             let scanner_catalog_identity = Arc::clone(&catalog_identity);
-            let search_reader: Arc<dyn CatalogSearchReader> = catalog_store.clone();
-            let search_index: Arc<dyn CatalogSearchIndex> = Arc::new(TantivyCatalogSearch::open(
-                cache_directory.join("search/catalog"),
-            )?);
-            let search = Arc::new(CatalogSearchService::new(
-                index_source,
-                Arc::clone(&catalog_identity),
-                search_reader,
-                search_index,
-            ));
+            let tantivy_search = TantivyCatalogSearch::open(cache_directory.join("search/catalog"))?;
+            let search_schema_changed = tantivy_search.built_for_another_schema();
+            let search_index: Arc<dyn CatalogSearchIndex> = Arc::new(tantivy_search);
+            let name_list = Arc::new(dla_translator::NameList::new());
+            let search = Arc::new(
+                CatalogSearchService::new(
+                    index_source,
+                    Arc::clone(&catalog_identity),
+                    search_index,
+                )
+                .with_name_dictionary(name_list.clone()),
+            );
             let search_index_controller = Arc::new(SearchIndexController::new(
                 Arc::clone(&search),
                 app.handle().clone(),
             ));
+            // The Scanner's and Library's catalog lookups search too, so an
+            // index of another schema is rebuilt now, not when Search opens.
+            if search_schema_changed
+                && let Err(error) = search_index_controller.start()
+            {
+                log::warn!(target: "dla::search", "event=search_rebuild_at_start_failed error={error}");
+            }
             let catalog_package_access = Arc::new(CatalogPackageAccessRegistry::new());
             let catalog_import_adapter = Arc::new(CatalogImportAdapter::new(
                 data_directory.clone(),
@@ -466,6 +511,18 @@ pub fn run() {
             launch::watch_published_start_corrections(Arc::clone(&start_corrections));
             let start_files: Arc<dyn StartFiles> =
                 Arc::new(DesktopStartFiles::new(start_corrections));
+            let install_queues = Arc::new(install_queues::InstallQueues::default());
+            let addons = AddonService::new(
+                catalog_store.clone(),
+                Arc::clone(&catalog_reader),
+                Arc::clone(&installation_store),
+                Arc::clone(&package_preparation_store),
+            )
+            .with_start_files(Arc::clone(&start_files))
+            .with_installs_under_way(Arc::clone(&install_queues) as Arc<dyn InstallsUnderWay>);
+            #[cfg(desktop)]
+            let addons = addons.with_jobs(library.clone());
+            let addons = Arc::new(addons);
             let maintenance = Arc::new(
                 LibraryMaintenanceService::new(
                     Arc::clone(&installation_store),
@@ -479,7 +536,8 @@ pub fn run() {
                 .with_launcher_changes(launcher_file_changes)
                 .with_file_names(installed_file_names, installed_paths)
                 .with_fixes(Arc::new(FixAsides::new(library.clone(), fix_files.clone())))
-                .with_start_files(Arc::clone(&start_files)),
+                .with_start_files(Arc::clone(&start_files))
+                .with_addons(Arc::clone(&addons) as Arc<dyn AddonWorks>),
             );
             let locale_remulator =
                 LocaleRemulator::new(data_directory.join("tools").join("locale-remulator"));
@@ -528,7 +586,7 @@ pub fn run() {
             );
             launch.reconcile_after_restart()?;
             #[cfg(desktop)]
-            let (delivery_client, delivery_forward) = {
+            let delivery_client = {
                 use dla_delivery::{DeliveryClient, Endpoint};
 
                 // A plain-HTTP loopback stand-in for the self-test, else the
@@ -552,8 +610,14 @@ pub fn run() {
                     }
                     (None, None) => (None, None),
                 };
-                let client = endpoint.map(DeliveryClient::new).transpose()?.map(Arc::new);
-                (client, forward)
+                // Every sign-in request opens the forward first; the
+                // archive's other requests come after one.
+                endpoint.map(DeliveryClient::new).transpose()?.map(|client| {
+                    Arc::new(match forward {
+                        Some(forward) => client.connecting_with(Arc::new(move || forward.ensure())),
+                        None => client,
+                    })
+                })
             };
             #[cfg(desktop)]
             let overlay_source = {
@@ -579,7 +643,7 @@ pub fn run() {
             );
             let translation_service = Arc::new(
                 TranslationService::new(translation_store)
-                    .with_name_readings(Arc::new(dla_translator::NameList::new())),
+                    .with_name_readings(name_list),
             );
             let game_translation_store: Arc<dyn GameTranslationStore> = library.clone();
             let game_folder: Arc<dyn GameFolder> = Arc::new(DesktopGameFolder::new());
@@ -760,20 +824,27 @@ pub fn run() {
                 fixes: fix_service,
                 jobs: Arc::clone(&file_jobs),
             });
+            // Without a route the service still lists and removes jobs;
+            // nothing can sign in, so nothing is downloaded.
+            #[cfg(desktop)]
+            let (delivery_remote, delivery_reachable) = match &delivery_client {
+                Some(client) => (Arc::clone(client), true),
+                None => (
+                    Arc::new(dla_delivery::DeliveryClient::new(
+                        dla_delivery::Endpoint::self_test("http://127.0.0.1:9/v1")?,
+                    )?),
+                    false,
+                ),
+            };
+            #[cfg(desktop)]
+            let account_line = Arc::new(delivery::AccountLine::default());
             #[cfg(desktop)]
             let delivery = {
                 use dla_application::delivery::{DeliveryService, DeliveryStore};
-                use dla_delivery::{DeliveryClient, Endpoint, FileTransfer, ManifestLocator};
+                use dla_delivery::{FileTransfer, ManifestLocator};
 
-                let (client, forward) = (delivery_client, delivery_forward);
-                // Without a route the service still lists and removes jobs;
-                // nothing can sign in, so nothing is downloaded.
-                let remote = match &client {
-                    Some(client) => Arc::clone(client),
-                    None => Arc::new(DeliveryClient::new(Endpoint::self_test(
-                        "http://127.0.0.1:9/v1",
-                    )?)?),
-                };
+                let client = delivery_client;
+                let remote = Arc::clone(&delivery_remote);
                 let delivery_store: Arc<dyn DeliveryStore> = library.clone();
                 let install_folders: Arc<dyn InstallFolderStore> = library.clone();
                 let service = Arc::new(DeliveryService::new(
@@ -789,27 +860,55 @@ pub fn run() {
                         delivery::ShellInstaller::new(
                             Arc::clone(&scanner),
                             Arc::clone(&installation_from_scan),
-                            Arc::clone(&package_preparation),
+                            Arc::clone(&installation_store),
+                            Arc::clone(&package_preparation_store),
+                            Arc::clone(&package_preparation) as Arc<dyn PrepareNow>,
                             Arc::clone(&installation_review),
                             known_digests,
                         )
-                        .with_updates(Arc::clone(&game_updates)),
+                        .with_updates(Arc::clone(&game_updates))
+                        .with_addons(Arc::clone(&addons) as Arc<dyn AddonWorks>),
                     ),
-                ));
+                    Arc::new(
+                        dla_application::delivery::LibraryStagedFiles::new(
+                            Arc::clone(&installation_store),
+                            Arc::clone(&package_preparation_store),
+                        )
+                        .with_removal(Arc::clone(&maintenance)),
+                    ),
+                )
+                .with_addons(Arc::clone(&addons) as Arc<dyn AddonBases>));
                 service.reconcile_after_restart(&current_timestamp())?;
+                // The entry is named after this build's own identifier, which
+                // differs between builds, so no build reads another's.
+                let config = app.config();
+                let remembered = Arc::new(
+                    dla_application::remembered_sign_in::RememberedSignInService::new(
+                        Arc::new(dla_keyring::SystemPasswordStore::new(
+                            &config.identifier,
+                            config.product_name.as_deref().unwrap_or(&config.identifier),
+                            data_directory.join("delivery/forget-sign-in"),
+                        )),
+                        Arc::clone(&delivery_remote) as Arc<dyn dla_application::remembered_sign_in::SignInArchive>,
+                    ),
+                );
                 Arc::new(
                     delivery::DeliveryController::new(
                         service,
                         client,
-                        forward,
                         app.handle().clone(),
                     )
                     .with_installations(
                         Arc::clone(&installation_store),
                         Arc::clone(&package_preparation_store),
-                    ),
+                    )
+                    .with_line(Arc::clone(&account_line))
+                    .with_remembered(remembered)
+                    .with_queues(Arc::clone(&install_queues)),
                 )
             };
+            #[cfg(desktop)]
+            install_queues.set_delivery(&delivery);
             let ignored_findings: Arc<dyn IgnoredScanFindingStore> = library.clone();
             let scan_findings = Arc::new(
                 ScanFindingService::new(
@@ -822,7 +921,8 @@ pub fn run() {
                 .with_versions(
                     Arc::clone(&catalog_reader),
                     Arc::clone(&package_preparation_store),
-                ),
+                )
+                .with_addons(Arc::clone(&addons) as Arc<dyn AddonBases>),
             );
             let install_folders: Arc<dyn InstallFolderStore> = library.clone();
             let scan_installs = Arc::new(
@@ -834,8 +934,10 @@ pub fn run() {
                     Arc::clone(&install_folders),
                     app.handle().clone(),
                 )
-                .with_updates(game_updates),
+                .with_updates(game_updates)
+                .with_queues(Arc::clone(&install_queues)),
             );
+            install_queues.set_scanner(&scan_installs);
             #[cfg(desktop)]
             let library_add = Arc::new(library_add::LibraryAddController::new(
                 Arc::clone(&scanner),
@@ -845,6 +947,64 @@ pub fn run() {
                 install_folders,
                 app.handle().clone(),
             ));
+            #[cfg(desktop)]
+            let launcher_update = {
+                use dla_application::launcher_update::{LauncherUpdatePorts, LauncherUpdateService};
+                use dla_launcher_update::{InstallerVerifier, UpdateFiles};
+
+                let verifier = Arc::new(InstallerVerifier::new(launcher_update::embedded_key()));
+                let sources = launcher_update::sources(
+                    delivery_remote,
+                    delivery_reachable,
+                    verifier.clone(),
+                );
+                let package = sources.package.filter(|_| verifier.has_key());
+                let service = Arc::new(LauncherUpdateService::new(
+                    env!("DLA_LAUNCHER_VERSION").to_owned(),
+                    package,
+                    LauncherUpdatePorts {
+                        feed: Arc::clone(&sources.feed),
+                        transfer: sources.transfer,
+                        verifier,
+                        installer: sources.installer,
+                        player_installer: sources.player_installer,
+                        blockers: Arc::new(launcher_update::InstallBlockers {
+                            launch: Arc::clone(&launch),
+                            delivery: Arc::clone(&delivery),
+                            file_jobs: Arc::clone(&file_jobs),
+                            preparation: Arc::clone(&package_preparation),
+                            scan_installs: Arc::clone(&scan_installs),
+                            library_add: Arc::clone(&library_add),
+                        }),
+                        store: Arc::new(
+                            UpdateFiles::new(&data_directory)
+                                .with_hand_out(launcher_update::hand_out_folder(app.handle())),
+                        ),
+                        events: Arc::new(launcher_update::TauriUpdateEvents(app.handle().clone())),
+                    },
+                ));
+                #[cfg(all(feature = "chromium", target_os = "linux"))]
+                if let Some(why) = update_return {
+                    log::warn!(
+                        target: "dla::update",
+                        "event=install_not_finished return={why:?} log={:?}",
+                        launcher_update::deb_install::read_log(&data_directory)
+                    );
+                    service.came_back(why);
+                }
+                let updater = Arc::new(launcher_update::LauncherUpdater::new(
+                    service,
+                    sources.feed,
+                    account_line,
+                ));
+                updater.start();
+                updater
+            };
+            #[cfg(desktop)]
+            {
+                let updates = Arc::clone(&launcher_update);
+                delivery.stay_signed_in(move || updates.wake());
+            }
             let android_package = Arc::new(AndroidPackageService::new(Arc::clone(
                 &app.state::<dla_android_package_tauri::AndroidPackagePlatformState>().0,
             )));
@@ -897,6 +1057,7 @@ pub fn run() {
                 log::warn!("media thumbnail cache prune could not start: {error}");
             }
             app.manage(thumbnails);
+            app.manage(addons::AddonState(addons));
             app.manage(AppState {
                 android_app,
                 android_package,
@@ -936,6 +1097,8 @@ pub fn run() {
                 native_video: Arc::new(native_video::NativeVideoController::default()),
                 #[cfg(desktop)]
                 delivery,
+                #[cfg(desktop)]
+                launcher_update,
             });
             Ok(())
             })();
@@ -955,6 +1118,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::browse_catalog,
             commands::read_catalog_context,
+            commands::read_catalog_facets,
             commands::read_catalog_work,
             commands::read_catalog_works,
             commands::read_catalog_recommendations,
@@ -978,7 +1142,7 @@ pub fn run() {
             commands::read_search_index_rebuild_progress,
             commands::cleanup_search_index_cache,
             commands::search_catalog,
-            commands::search_catalog_shortcuts,
+            commands::search_catalog_suggestions,
             commands::read_scan_root_preference,
             commands::select_scan_root,
             commands::select_preferred_scan_root,
@@ -994,6 +1158,7 @@ pub fn run() {
             commands::add_scan_findings,
             commands::update_from_scan_finding,
             commands::find_update_on_this_pc,
+            commands::find_work_on_this_pc,
             commands::read_scan_installs,
             commands::install_library_archive,
             commands::cancel_scan_install,
@@ -1023,6 +1188,8 @@ pub fn run() {
             commands::read_delivery,
             commands::delivery_sign_in,
             commands::delivery_sign_out,
+            commands::delivery_sign_out_everywhere,
+            commands::dismiss_delivery_signed_out,
             commands::delivery_install,
             commands::delivery_update,
             commands::delivery_pause,
@@ -1030,6 +1197,13 @@ pub fn run() {
             commands::delivery_cancel,
             commands::delivery_remove,
             commands::select_delivery_install_folder,
+            commands::read_delivery_install_folder_space,
+            commands::read_launcher_update,
+            commands::set_launcher_update_automatic,
+            commands::check_launcher_update,
+            commands::download_launcher_update,
+            commands::later_launcher_update,
+            commands::install_launcher_update,
             commands::read_prepared_package,
             commands::read_prepared_packages,
             commands::read_installation_health,
@@ -1041,6 +1215,12 @@ pub fn run() {
             commands::remove_library_installation,
             commands::uninstall_library_installation,
             commands::open_installation_folder,
+            addons::read_work_addons,
+            addons::read_library_addons,
+            addons::read_addon_needs,
+            addons::read_addon_install_question,
+            addons::has_installation_readme,
+            addons::open_installation_readme,
             commands::read_launch_options,
             commands::save_launch_options,
             commands::cleanup_library_maintenance,
@@ -1170,6 +1350,10 @@ pub fn run() {
     app.run(|app, event| {
         if matches!(event, tauri::RunEvent::Ready) {
             read_only_navigation::signal_runtime_ready(app);
+        }
+        #[cfg(all(feature = "chromium", target_os = "linux"))]
+        if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
+            chromium::stop_taking_starts(app);
         }
         if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. })
             && let Some(support) = app.try_state::<SupportRuntime>()

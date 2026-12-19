@@ -6,6 +6,17 @@ class TestResizeObserver implements ResizeObserver {
   disconnect() {}
 }
 
+// jsdom 31 draws on a real 2D canvas when @napi-rs/canvas is installed (pdfjs-dist
+// brings it), so canvas effects now reach their IntersectionObserver, which jsdom lacks.
+class TestIntersectionObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+  takeRecords() {
+    return [];
+  }
+}
+
 beforeEach(() => {
   if (typeof window === "undefined") return;
 
@@ -14,6 +25,14 @@ beforeEach(() => {
       configurable: true,
       writable: true,
       value: TestResizeObserver,
+    });
+  }
+
+  if (!("IntersectionObserver" in window)) {
+    Object.defineProperty(window, "IntersectionObserver", {
+      configurable: true,
+      writable: true,
+      value: TestIntersectionObserver,
     });
   }
 

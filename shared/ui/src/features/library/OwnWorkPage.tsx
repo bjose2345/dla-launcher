@@ -43,7 +43,6 @@ export function OwnWorkPage({
   onOpenScanner,
   onOpenInstallation,
   onOpenMedia,
-  onOpenExternal,
 }: {
   installationId: string;
   gateway: LibraryGateway;
@@ -52,7 +51,6 @@ export function OwnWorkPage({
   onOpenScanner: () => void;
   onOpenInstallation: (installationId: string, intent: "install" | "review") => void;
   onOpenMedia: (installationId: string) => void;
-  onOpenExternal: (url: string) => Promise<void>;
 }) {
   const { locale, theme, t } = usePresentation();
   const installation = useQuery({
@@ -175,7 +173,6 @@ export function OwnWorkPage({
                 onOpenScanner={onOpenScanner}
                 onOpenInstallation={onOpenInstallation}
                 onOpenMedia={onOpenMedia}
-                onOpenExternal={onOpenExternal}
               />
             </div>
           </div>

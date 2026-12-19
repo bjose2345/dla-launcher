@@ -219,7 +219,7 @@ function audioSession(): MediaSession {
   const item: MediaSessionItem = {
     ordinal: 0,
     installationId: "installation-audio",
-    workCode: "RJ01678999",
+    workCode: "RJ00000110",
     relativePath: "mp3/track.mp3",
     mediaType: "audio",
     sizeBytes: 1024,

@@ -1292,7 +1292,7 @@ mod tests {
         let source = SourceArtifact {
             scan_entry_id: ScanEntryId("entry-audio".to_owned()),
             kind: dla_domain::package::SourceArtifactKind::Archive,
-            relative_path: RelativePath::parse("RJ01678999.zip").expect("source path"),
+            relative_path: RelativePath::parse("RJ00000110.zip").expect("source path"),
             size_bytes: Some(245),
             sha256: None,
         };

@@ -21,6 +21,7 @@ use dla_domain::{
 use thiserror::Error;
 
 use crate::{
+    addons::AddonWorks,
     installation::{InstallationLibrary, InstallationLibraryError, InstallationStore},
     launch::FixAtStart,
     package_inspection::{PackageManifestError, PackageManifestReader},
@@ -99,6 +100,17 @@ pub trait LibraryMaintenanceStore: Send + Sync {
         &self,
         installation_id: &InstallationId,
     ) -> Result<(), LibraryMaintenanceError>;
+
+    /// Removes the installation, in one step with the check, while it is
+    /// only what a scan read: never unpacked, its overrides as a scan leaves
+    /// them, and no other record of it, such as play time, options, saves,
+    /// translations, cheats or fixes. Returns whether it went.
+    fn remove_unused_reading(
+        &self,
+        _installation_id: &InstallationId,
+    ) -> Result<bool, LibraryMaintenanceError> {
+        Ok(false)
+    }
 
     /// Whether the game or a medium is in use, or a fix is being applied to
     /// or undone from the installation.
@@ -223,6 +235,7 @@ pub struct LibraryMaintenanceService {
     file_names: Option<(Arc<dyn InstalledFileNames>, Arc<dyn InstalledPathStore>)>,
     fixes: Option<Arc<dyn InstallationFixes>>,
     start_files: Option<Arc<dyn StartFiles>>,
+    addons: Option<Arc<dyn AddonWorks>>,
 }
 
 impl LibraryMaintenanceService {
@@ -247,11 +260,17 @@ impl LibraryMaintenanceService {
             file_names: None,
             fixes: None,
             start_files: None,
+            addons: None,
         }
     }
 
     pub fn with_start_files(mut self, files: Arc<dyn StartFiles>) -> Self {
         self.start_files = Some(files);
+        self
+    }
+
+    pub fn with_addons(mut self, addons: Arc<dyn AddonWorks>) -> Self {
+        self.addons = Some(addons);
         self
     }
 
@@ -524,13 +543,20 @@ impl LibraryMaintenanceService {
             });
         let identified = detection.catalog_identity.is_some()
             || installation.overrides.catalog_identity.is_some();
+        // An add-on starts nothing by itself (ADR 0106), unpacked or added
+        // as a folder.
+        let addon = installation
+            .effective_catalog_work_code()
+            .zip(self.addons.as_ref())
+            .is_some_and(|(work, addons)| addons.needs_a_base(work));
         if identified
-            && start_file.is_some_and(|key| {
-                detection
-                    .content_items
-                    .iter()
-                    .any(|item| item.path_key == key)
-            })
+            && (addon
+                || start_file.is_some_and(|key| {
+                    detection
+                        .content_items
+                        .iter()
+                        .any(|item| item.path_key == key)
+                }))
         {
             detection.suggested_status = InstallationStatus::Ready;
         }
@@ -625,6 +651,20 @@ impl LibraryMaintenanceService {
         self.ensure_idle(installation_id)?;
         self.installation(installation_id)?;
         self.maintenance.remove_installation(installation_id)
+    }
+
+    /// Removes an installation that is only what a scan read, as
+    /// `LibraryMaintenanceStore::remove_unused_reading` says; one that is
+    /// gone already is not removed again.
+    pub fn remove_unused_reading(
+        &self,
+        installation_id: &InstallationId,
+    ) -> Result<bool, LibraryMaintenanceError> {
+        if self.installations.read(installation_id)?.is_none() {
+            return Ok(false);
+        }
+        self.ensure_idle(installation_id)?;
+        self.maintenance.remove_unused_reading(installation_id)
     }
 
     pub fn uninstall(
@@ -1266,6 +1306,126 @@ mod tests {
                 .expect("repairs")
                 .is_empty()
         );
+    }
+
+    struct Addon(&'static str);
+
+    impl AddonWorks for Addon {
+        fn needs_a_base(&self, work_code: &str) -> bool {
+            work_code == self.0
+        }
+    }
+
+    #[test]
+    fn a_refresh_keeps_an_unpacked_add_on_ready_without_a_program() {
+        let id = InstallationId("installation-1".to_owned());
+        let now = || "2026-12-18T00:00:00Z".to_owned();
+        let refreshed = |addon: &'static str| {
+            let MaintenanceFixture { service, .. } =
+                MaintenanceFixture::new(None, Vec::new(), false);
+            let service = service.with_addons(Arc::new(Addon(addon)));
+            let read = || {
+                service
+                    .installations
+                    .read(&id)
+                    .expect("read")
+                    .expect("installation")
+            };
+            let mut detection = read().detection;
+            detection.catalog_identity = Some(dla_domain::installation::CatalogIdentity {
+                work_code: "VJ000001".to_owned(),
+                confidence: dla_domain::scanner::ScanMatchConfidence::Exact,
+                reason_codes: vec!["archive_sha256_match".to_owned()],
+            });
+            service
+                .installations
+                .replace_detection(&id, detection, now())
+                .expect("identity");
+            service.rescan(&id, now()).expect("refresh");
+            read().detection.suggested_status
+        };
+        assert_eq!(refreshed("VJ000001"), InstallationStatus::Ready);
+        assert_eq!(refreshed("VJ000002"), InstallationStatus::NeedsReview);
+    }
+
+    /// A work added as a folder: nothing of it was unpacked.
+    struct NotUnpacked;
+
+    impl PackagePreparationStore for NotUnpacked {
+        fn read_prepared_package(
+            &self,
+            _installation_id: &InstallationId,
+        ) -> Result<Option<PreparedPackageInstallation>, PackagePreparationError> {
+            Ok(None)
+        }
+
+        fn save_prepared_package(
+            &self,
+            _prepared: &PreparedPackageInstallation,
+        ) -> Result<(), PackagePreparationError> {
+            unreachable!()
+        }
+    }
+
+    impl UnpackedFileStore for NotUnpacked {
+        fn save_installed_package(
+            &self,
+            _prepared: &PreparedPackageInstallation,
+            _unpacked_files: &[InnerUnpackFile],
+        ) -> Result<(), PackagePreparationError> {
+            unreachable!()
+        }
+
+        fn read_unpacked_files(
+            &self,
+            _installation_id: &InstallationId,
+        ) -> Result<Vec<InnerUnpackFile>, PackagePreparationError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn a_refresh_keeps_an_add_on_added_as_a_folder_ready_without_a_program() {
+        let id = InstallationId("installation-1".to_owned());
+        let refreshed = |addon: &'static str| {
+            let mut folder = installation(InstallationStatus::Ready);
+            folder.detection.catalog_identity = Some(dla_domain::installation::CatalogIdentity {
+                work_code: "VJ000001".to_owned(),
+                confidence: dla_domain::scanner::ScanMatchConfidence::Exact,
+                reason_codes: vec!["code_in_directory_name".to_owned()],
+            });
+            let installations = Arc::new(FixtureInstallations {
+                installation: Mutex::new(folder),
+            });
+            let service = LibraryMaintenanceService::new(
+                Arc::clone(&installations) as Arc<dyn InstallationStore>,
+                Arc::new(NotUnpacked),
+                Arc::new(NotUnpacked),
+                Arc::new(FixtureMaintenance::default()),
+                Arc::new(FixtureFilesystem {
+                    expected: Mutex::new(Vec::new()),
+                    counted: Mutex::new(0),
+                    bytes: Mutex::new(0),
+                }),
+                Arc::new(SetupManifest),
+                Arc::new(FixtureInstaller {
+                    repairs: Mutex::new(Vec::new()),
+                    result: (0, 0),
+                }),
+            )
+            .with_addons(Arc::new(Addon(addon)));
+            service
+                .rescan(&id, "2026-12-18T00:00:00Z".to_owned())
+                .expect("refresh");
+            installations
+                .installation
+                .lock()
+                .expect("installation")
+                .detection
+                .suggested_status
+        };
+        assert_eq!(refreshed("VJ000001"), InstallationStatus::Ready);
+        assert_eq!(refreshed("VJ000002"), InstallationStatus::NeedsReview);
     }
 
     #[test]

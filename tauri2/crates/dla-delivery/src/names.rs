@@ -53,7 +53,7 @@ mod tests {
 
     #[test]
     fn local_names_are_safe_on_both_systems() {
-        assert_eq!(local_name("RJ108375__作品.zip"), "RJ108375__作品.zip");
+        assert_eq!(local_name("RJ000111__作品.zip"), "RJ000111__作品.zip");
         assert_eq!(local_name("a/b\\c:d?.zip"), "a_b_c_d_.zip");
         assert_eq!(local_name("con.txt"), "_con.txt");
         assert_eq!(local_name("  name. . "), "name");

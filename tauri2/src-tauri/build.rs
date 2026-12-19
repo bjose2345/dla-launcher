@@ -68,7 +68,36 @@ fn main() {
     )
     .expect("write overlay CA");
     embed_license_files(&manifest_directory, &out);
+    embed_update_key(&manifest_directory);
     tauri_build::build()
+}
+
+/// Builds in the public key that installers of new launcher versions must
+/// be signed with (ADR 0100). The key is public; without one, the build
+/// has its updates off.
+fn embed_update_key(manifest_directory: &std::path::Path) {
+    println!("cargo:rerun-if-env-changed=DLA_LAUNCHER_UPDATE_KEY_FILE");
+    let path = env::var_os("DLA_LAUNCHER_UPDATE_KEY_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| manifest_directory.join("../../tauri2/certs/update-key.pub"));
+    println!("cargo:rerun-if-changed={}", path.display());
+    let Ok(key) = fs::read_to_string(&path) else {
+        println!(
+            "cargo:warning=No update key at {}; launcher updates are off in this build.",
+            path.display()
+        );
+        return;
+    };
+    let key = key.trim();
+    assert!(
+        !key.is_empty()
+            && key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte)),
+        "{} is not a `cargo tauri signer` public key",
+        path.display()
+    );
+    println!("cargo:rustc-env=DLA_LAUNCHER_UPDATE_KEY={key}");
 }
 
 /// Compiles the license texts of the programs a package installs with the

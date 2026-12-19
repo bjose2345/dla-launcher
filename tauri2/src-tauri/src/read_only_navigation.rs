@@ -245,13 +245,13 @@ mod tests {
         });
 
         assert!(receiver.recv_timeout(Duration::from_millis(25)).is_err());
-        state.replace(vec!["dla-launcher://works/RJ01326398".to_owned()]);
+        state.replace(vec!["dla-launcher://works/RJ00000104".to_owned()]);
         state.signal_runtime_ready();
         assert_eq!(
             receiver
                 .recv_timeout(Duration::from_secs(1))
                 .expect("reader should resume when the runtime is ready"),
-            ["dla-launcher://works/RJ01326398"]
+            ["dla-launcher://works/RJ00000104"]
         );
         task.join().expect("reader should finish cleanly");
     }
@@ -260,8 +260,8 @@ mod tests {
     fn accepts_only_the_exact_read_only_work_route() {
         for (value, expected) in [
             (
-                "dla-launcher://works/RJ01326398",
-                "dla-launcher://works/RJ01326398",
+                "dla-launcher://works/RJ00000104",
+                "dla-launcher://works/RJ00000104",
             ),
             (
                 "DLA-LAUNCHER://WORKS/bj12345",
@@ -279,29 +279,29 @@ mod tests {
     #[test]
     fn rejects_ambiguous_or_write_capable_routes_before_url_parsing() {
         for value in [
-            "https://works/RJ01326398",
-            "dla-launcher://scanner/RJ01326398",
-            "dla-launcher://import/RJ01326398",
-            "dla-launcher://launch/RJ01326398",
-            "dla-launcher://works.example/RJ01326398",
-            "dla-launcher://user@works/RJ01326398",
-            "dla-launcher://works:443/RJ01326398",
-            "dla-launcher://works/RJ01326398?launch=true",
-            "dla-launcher://works/RJ01326398?",
-            "dla-launcher://works/RJ01326398#section",
-            "dla-launcher://works/RJ01326398#",
-            "dla-launcher://works/RJ01326398/extra",
-            "dla-launcher://works/RJ01326398/",
-            "dla-launcher://works/%52J01326398",
-            "dla-launcher://works/%2e/RJ01326398",
-            " dla-launcher://works/RJ01326398",
-            "dla-launcher://works/RJ01326398 ",
+            "https://works/RJ00000104",
+            "dla-launcher://scanner/RJ00000104",
+            "dla-launcher://import/RJ00000104",
+            "dla-launcher://launch/RJ00000104",
+            "dla-launcher://works.example/RJ00000104",
+            "dla-launcher://user@works/RJ00000104",
+            "dla-launcher://works:443/RJ00000104",
+            "dla-launcher://works/RJ00000104?launch=true",
+            "dla-launcher://works/RJ00000104?",
+            "dla-launcher://works/RJ00000104#section",
+            "dla-launcher://works/RJ00000104#",
+            "dla-launcher://works/RJ00000104/extra",
+            "dla-launcher://works/RJ00000104/",
+            "dla-launcher://works/%52J00000104",
+            "dla-launcher://works/%2e/RJ00000104",
+            " dla-launcher://works/RJ00000104",
+            "dla-launcher://works/RJ00000104 ",
             "dla-launcher://works/RJ1234",
             "dla-launcher://works/RJ12345678901",
             "dla-launcher://works/RJ12345.exe",
-            "dla-launcher://workſ/RJ01326398",
+            "dla-launcher://workſ/RJ00000104",
             "dla-launcher://works/🧙12345",
-            "🧙dla-launcher://works/RJ01326398",
+            "🧙dla-launcher://works/RJ00000104",
         ] {
             assert_eq!(parse_exact_work_link(value), None, "accepted {value}");
         }
@@ -310,7 +310,7 @@ mod tests {
     #[test]
     fn requires_one_and_only_one_locator_argument() {
         let executable = "/opt/dla-launcher".to_owned();
-        let valid = "dla-launcher://works/RJ01326398".to_owned();
+        let valid = "dla-launcher://works/RJ00000104".to_owned();
         assert_eq!(
             validated_cli_link(&[executable.clone(), valid.clone()]).as_deref(),
             Some(valid.as_str())
@@ -324,7 +324,7 @@ mod tests {
 
     #[test]
     fn requires_one_and_only_one_open_url() {
-        let valid = "dla-launcher://works/RJ01326398";
+        let valid = "dla-launcher://works/RJ00000104";
         assert_eq!(validated_url_link([valid]).as_deref(), Some(valid));
         assert_eq!(validated_url_link(std::iter::empty::<&str>()), None);
         assert_eq!(
@@ -387,6 +387,7 @@ mod tests {
     #[test]
     fn the_desktop_entry_names_the_window_class_of_the_program() {
         let template = include_str!("../linux/dla-launcher.desktop.hbs");
-        assert!(template.contains("StartupWMClass=dla-launcher\n"));
+        assert!(template.contains("Exec={{exec}} %u\n"));
+        assert!(template.contains("StartupWMClass={{exec}}\n"));
     }
 }

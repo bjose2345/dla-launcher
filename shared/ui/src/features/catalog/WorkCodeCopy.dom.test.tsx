@@ -12,10 +12,10 @@ afterEach(cleanup);
 function renderChip() {
   render(
     <PresentationProvider>
-      <WorkCodeCopy code="RJ01109096" />
+      <WorkCodeCopy code="RJ00000102" />
     </PresentationProvider>,
   );
-  return screen.getByRole("button", { name: "Copy work code: RJ01109096" });
+  return screen.getByRole("button", { name: "Copy work code: RJ00000102" });
 }
 
 describe("WorkCodeCopy", () => {
@@ -24,10 +24,10 @@ describe("WorkCodeCopy", () => {
     installClipboardWriter(write);
     const chip = renderChip();
 
-    fireEvent.click(screen.getByText(/UID: RJ01109096/));
+    fireEvent.click(screen.getByText(/UID: RJ00000102/));
 
     await waitFor(() => expect(chip.className).toBe("work-code copied"));
-    expect(write).toHaveBeenCalledWith("RJ01109096");
+    expect(write).toHaveBeenCalledWith("RJ00000102");
     expect(screen.getByText("Work code copied")).toBeTruthy();
   });
 

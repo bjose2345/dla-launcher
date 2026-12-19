@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { DeliverySignInProvider } from "../delivery/DeliverySignInProvider";
 import type { DeliveryGateway } from "../delivery/types";
 import { PresentationProvider } from "../../preferences/PresentationProvider";
 import { GameTranslationTab } from "./GameTranslationTab";
@@ -333,8 +334,17 @@ describe("GameTranslationTab", () => {
     expect(onOpenExternal).toHaveBeenCalledWith(expect.stringMatching(/\/patron\/plans$/));
     view.unmount();
 
-    renderTab(gateway, { deliveryGateway: {} as DeliveryGateway });
-    expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
+    const deliveryGateway = {
+      read: vi.fn().mockResolvedValue({
+        revision: 0, available: true, account: null, installFolder: null, jobs: [], progress: null,
+      }),
+      subscribe: () => () => undefined,
+      signIn: vi.fn(),
+    } as unknown as DeliveryGateway;
+    renderTab(gateway, { deliveryGateway });
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("dialog", { name: "Sign in to the Archive" })).toBeTruthy();
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
   });
 
   it("says why preparation stopped and tries again", async () => {
@@ -428,9 +438,12 @@ function renderTab(
     playing?: "starting" | "running" | null;
   } = {},
 ) {
+  const { deliveryGateway, ...props } = options;
   return render(
     <Providers>
-      <GameTranslationTab installationId="installation-1" gateway={gateway} {...options} />
+      <DeliverySignInProvider gateway={deliveryGateway}>
+        <GameTranslationTab installationId="installation-1" gateway={gateway} {...props} />
+      </DeliverySignInProvider>
     </Providers>,
   );
 }

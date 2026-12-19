@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import type { Installation, PreparedPackageInstallation } from "../library/types";
-import { resolveWorkLibraryAction, type WorkInstallationSnapshot } from "./workLibraryAction";
+import type { Installation, LibraryGateway, PreparedPackageInstallation, WorkAddons } from "../library/types";
+import { readWorkLibraryAction, resolveWorkLibraryAction, type WorkInstallationSnapshot } from "./workLibraryAction";
 
 function installation(
   overrides: Partial<Installation> & { id: string },
@@ -16,7 +16,7 @@ function installation(
     detection: {
       sourceScanSessionId: null,
       catalogIdentity: {
-        workCode: "RJ01326398",
+        workCode: "RJ00000104",
         confidence: "exact",
         reasonCodes: ["archive_sha256_match"],
       },
@@ -55,7 +55,7 @@ function packageInstallation(id: string, safety: "safe" | "unsafe" = "safe"): In
         source: {
           scanEntryId: "archive-entry",
           kind: "archive",
-          relativePath: "RJ01326398.zip",
+          relativePath: "RJ00000104.zip",
           sizeBytes: 100,
           sha256: "fixture",
         },
@@ -229,5 +229,63 @@ describe("catalog work library action", () => {
 
     expect(resolveWorkLibraryAction([snapshot(value)]))
       .toEqual({ kind: "review", installationId: "generated" });
+  });
+});
+
+describe("an add-on's library action", () => {
+  const addons: WorkAddons = {
+    base: { code: "RJ09000001", title: "Base", titleEnglish: "", relationType: "dlc", thumbnailUrls: [] },
+    installedAddons: [],
+    installedRelated: [],
+  };
+  const unpacked = (chosenBy?: "launcher" | "player") => {
+    const value = packageInstallation("addon");
+    value.overrides.reviewedAt = "2026-08-09T00:00:00Z";
+    value.overrides.preferredAction = chosenBy
+      ? { action: "launch_executable", target: { kind: "relative_path", path: "Patch.exe" }, chosenBy }
+      : null;
+    return value;
+  };
+  const prepared = (found: boolean): PreparedPackageInstallation => ({
+    installationId: "addon",
+    destinationRoot: "/library/addon",
+    contentRoot: null,
+    preferredAction: found
+      ? {
+        action: "launch_executable",
+        relativePath: "Patch.exe",
+        supportedPlatforms: ["windows"],
+        confidence: "high",
+        reasonCodes: ["preferred_executable_name"],
+      }
+      : null,
+    sourceSet: { kind: "single_archive", volumes: [] },
+    archiveRetention: "keep",
+    sourcesDeleted: false,
+    sourceCleanupError: null,
+    installedFileCount: 1,
+    installedBytes: 200,
+    preparedAt: "2026-08-09T00:00:00Z",
+  });
+  const gateway = (value: Installation, found: boolean, workAddons: WorkAddons | null) => ({
+    listInstallationsForWork: async () => [value],
+    readPreparedPackages: async () => [prepared(found)],
+    readWorkAddons: async () => workAddons ?? { base: null, installedAddons: [], installedRelated: [] },
+  }) as unknown as LibraryGateway;
+
+  it("is installed without Play until the player chooses a program", async () => {
+    await expect(readWorkLibraryAction(gateway(unpacked(), false, addons), "RJ09000002"))
+      .resolves.toEqual({ kind: "installed", installationId: "addon" });
+    await expect(readWorkLibraryAction(gateway(unpacked(), true, addons), "RJ09000002"))
+      .resolves.toEqual({ kind: "installed", installationId: "addon" });
+    await expect(readWorkLibraryAction(gateway(unpacked("launcher"), true, addons), "RJ09000002"))
+      .resolves.toEqual({ kind: "installed", installationId: "addon" });
+    await expect(readWorkLibraryAction(gateway(unpacked("player"), true, addons), "RJ09000002"))
+      .resolves.toEqual({ kind: "play", installationId: "addon", action: "launch_executable" });
+  });
+
+  it("leaves a work that needs no base as it was", async () => {
+    await expect(readWorkLibraryAction(gateway(unpacked(), true, null), "RJ09000002"))
+      .resolves.toEqual({ kind: "play", installationId: "addon", action: "launch_executable" });
   });
 });
