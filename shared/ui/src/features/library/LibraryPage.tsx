@@ -2,22 +2,16 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type CSSProperties, type Ref } from "react";
 import {
   AlertTriangle,
-  FileText,
-  FolderOpen,
   Square,
   Gamepad2,
-  Grid3X3,
   Languages,
   Library as LibraryIcon,
-  List,
   ListChecks,
   LoaderCircle,
   Play,
-  Rows3,
   RefreshCw,
   ShieldAlert,
   Smartphone,
-  Sparkles,
   Trash2,
   Wrench,
   X,
@@ -27,7 +21,6 @@ import type { AndroidAppGateway, AndroidAppRuntimeState, AndroidAppView } from "
 import type { CatalogDetailGateway, CatalogWork } from "../catalog";
 import { catalogKeys } from "../catalog/catalogQueryKeys";
 import { localizedName, workTitle } from "../catalog/localizedNames";
-import { relationFamily } from "../catalog/RelatedWorks";
 import type { ScanInstallGateway } from "../scanner/types";
 import type { SearchGateway } from "../search/types";
 import { GameUpdateNotice } from "../delivery/GameUpdateNotice";
@@ -44,16 +37,40 @@ import { availableUpdate } from "./gameUpdate";
 import { LibraryArtwork } from "./LibraryArtwork";
 import { LibraryPersonalization } from "./LibraryPersonalization";
 import { LibraryShelves } from "./LibraryShelves";
-import { LibraryTable } from "./LibraryTable";
+import { LibraryHomeBar } from "./LibraryHomeBar";
+import { LibraryList } from "./LibraryTable";
+import { filedKinds, gamesOfAddons, groupAddons } from "./libraryGroups";
 import { effectiveIdentity } from "./libraryPresentation";
 import { LibraryLensRail } from "./LibraryLensRail";
 import { LibraryManageDrawer, type ManageTab } from "./LibraryManageDrawer";
 import { LibraryCoverFlags } from "./LibraryCoverFlags";
 import { LibraryWorkMenu } from "./LibraryWorkMenu";
 import { GameFixNotice, useGameFix } from "./GameFixNotice";
-import { AddonNotice, InstalledAddonsRow, RequiredBaseRow } from "./AddonParts";
-import { addonPrimaryAction, addonTypeKey, useInstallationReadme, useLibraryAddons, useWorkAddons } from "./addons";
-import { useMediaPlayback } from "./MediaPlaybackProvider";
+import {
+  addonBaseTitle,
+  AddonFolderButtons,
+  AddonForLine,
+  AddonNotice,
+  AddonReadmeButton,
+  InstalledAddonsRow,
+} from "./AddonParts";
+import {
+  AddonGameButton,
+  AddonGameLine,
+  AddonGameNotices,
+  AddonGameQuestion,
+  BaseButtonLabel,
+  namedWorkTitle,
+} from "./AddonGameParts";
+import { addonIsIn, useAddonGame, useAddonsInGames } from "./addonGame";
+import {
+  addonPrimaryAction,
+  useInstallationReadme,
+  useLibraryAddons,
+  useWorkAddons,
+} from "./addons";
+import { useWorkSizes, workTotals } from "./workSizes";
+import { usePlaybackPart, usePlaybackReader } from "./MediaPlaybackProvider";
 import { isReaderAction, useReader } from "./ReaderProvider";
 import { mediaItemName } from "./mediaSession";
 import { LibraryPlayed } from "./LibraryPlayTime";
@@ -63,6 +80,7 @@ import { LibraryAddButton, LibraryAddSheet, useLibraryAdd } from "./LibraryAddSh
 import {
   featureTitleSize,
   featuredInstallationId,
+  lastOpenedByInstallation,
   libraryContentKind,
   libraryDisplayCode,
   libraryDisplayCreator,
@@ -71,8 +89,10 @@ import {
   launchTotalsByInstallation,
   libraryLensCounts,
   matchesLibraryLens,
+  readLibraryView,
   resumeForInstallation,
   resumePlaceLabel,
+  writeLibraryView,
   type LibraryLens,
   type LibraryView,
 } from "./libraryHome";
@@ -82,7 +102,6 @@ import {
   mediaActionMessageKey,
 } from "./mediaSession";
 import type {
-  Installation,
   InstallationHealthReport,
   LaunchActionKind,
   LaunchActivity,
@@ -94,7 +113,7 @@ import type {
   PreparedPackageInstallation,
 } from "./types";
 import { launchActivityIsActive } from "./types";
-import { useWindowsOnly, WindowsOnlyMessage, windowsOnlyKey } from "./WindowsOnlyNotice";
+import { useWindowsOnly, useWindowsOnlyWorks, WindowsOnlyMessage, windowsOnlyKey } from "./WindowsOnlyNotice";
 import { launchPollInterval } from "./ActiveLaunchPill";
 import { pluralText } from "../../i18n/pluralText";
 import { AnimatedDots } from "../../app/AnimatedDots";
@@ -149,11 +168,11 @@ export function LibraryPage({
   onOpenExternal?: (url: string) => Promise<void>;
 }) {
   const { includeUnreviewed, locale, t } = usePresentation();
-  const playback = useMediaPlayback();
+  const player = usePlaybackReader();
   const reader = useReader();
   const queryClient = useQueryClient();
   const [lens, setLens] = useState<LibraryLens>("all");
-  const [view, setView] = useState<LibraryView>("shelves");
+  const [view, setView] = useState<LibraryView>(readLibraryView);
   const [adding, setAdding] = useLibraryAdd(addGateway);
   const [addOpen, setAddOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -242,68 +261,87 @@ export function LibraryPage({
   const healthByInstallation = new Map<string, InstallationHealthReport>(
     (installationHealth.data ?? []).map((report) => [report.installationId, report]),
   );
+  const lastOpened = shelves.data ? lastOpenedByInstallation(shelves.data) : new Map<string, string>();
   const totalsByInstallation = launchTotalsByInstallation(shelves.data?.launchTotals ?? []);
   const libraryAddons = useLibraryAddons(gateway);
-  const addonInstallations = new Set(libraryAddons.keys());
+  const missingBaseCodes = [...new Set([...libraryAddons.values()].map(({ base }) => base.code))]
+    .filter((code) => !workCodes.includes(code))
+    .sort();
+  const missingBases = useQuery({
+    queryKey: catalogKeys.works(missingBaseCodes),
+    queryFn: () => catalogGateway.readWorks(missingBaseCodes),
+    enabled: missingBaseCodes.length > 0,
+    staleTime: 5 * 60_000,
+  });
+  const addonTypes = new Map([...libraryAddons].map(([id, { base }]) => [id, base.relationType] as const));
+  const addonsInGames = useAddonsInGames(gateway);
+  const sizes = useWorkSizes(gateway);
   const collectionEntries: LibraryCollectionEntry[] = installations.map((installation) => {
     const code = effectiveIdentity(installation);
-    const addon = libraryAddons.has(installation.id);
+    const addon = libraryAddons.get(installation.id);
+    const prepared = preparedByInstallation.get(installation.id);
     const action = addon
       ? addonPrimaryAction(installation)
-      : installationPrimaryAction(installation, preparedByInstallation.get(installation.id));
+      : installationPrimaryAction(installation, prepared);
+    // An archive still to unpack is no work on the disk yet.
+    const totals = prepared || installation.detection.packageInspection === null
+      ? workTotals(installation, prepared ?? null, sizes)
+      : null;
     return {
       installation,
       work: code ? workByCode.get(code) : undefined,
       action,
-      opensFolder: addon && action === null && installation.status === "ready"
+      opensFolder: Boolean(addon) && action === null && installation.status === "ready"
         && Boolean(gateway.openInstallationFolder),
       resume: shelves.data ? resumeForInstallation(shelves.data, installation.id) : null,
       latestLaunch: launches.data?.find((activity) => activity.installationId === installation.id) ?? null,
       launchTotals: totalsByInstallation.get(installation.id) ?? null,
       health: healthByInstallation.get(installation.id) ?? null,
-      updateAvailable: availableUpdate(
-        installation,
-        preparedByInstallation.get(installation.id),
-        code ? workByCode.get(code)?.latestUpdate : null,
-      ) !== null,
-      fileCount: preparedByInstallation.get(installation.id)?.installedFileCount
-        ?? installation.detection.contentItems.length,
+      update: availableUpdate(installation, prepared, code ? workByCode.get(code)?.latestUpdate : null)?.newest ?? null,
+      fileCount: totals?.files ?? prepared?.installedFileCount ?? installation.detection.contentItems.length,
+      addonBase: addon?.base ?? null,
+      inGame: Boolean(addon) && addonsInGames.has(installation.id),
+      lastOpenedAt: lastOpened.get(installation.id) ?? null,
+      sizeBytes: totals?.bytes ?? null,
     };
   });
   const entryByInstallation = new Map(collectionEntries.map((entry) => [
     entry.installation.id,
     entry,
   ]));
-  const kindByInstallation = new Map(collectionEntries.map((entry) => [
-    entry.installation.id,
-    libraryContentKind(entry.installation, entry.action),
-  ]));
-  const countedEntries = includeUnreviewed
-    ? collectionEntries
-    : collectionEntries.filter((entry) => entry.installation.status !== "needs_review");
-  const lensCounts = libraryLensCounts(countedEntries.flatMap((entry) => {
-    const kind = kindByInstallation.get(entry.installation.id);
-    return kind ? [kind] : [];
-  }));
-  const needsReviewLenses = new Set<LibraryLens>();
-  for (const entry of countedEntries) {
-    if (entry.installation.status !== "needs_review") continue;
-    needsReviewLenses.add("all");
-    const kind = kindByInstallation.get(entry.installation.id);
-    if (kind && kind !== "other") needsReviewLenses.add(kind);
+  for (const entry of collectionEntries) {
+    const game = entry.opensFolder && entry.inGame
+      ? entryByInstallation.get(addonsInGames.get(entry.installation.id)!)
+      : undefined;
+    if (game?.action === "launch_executable") entry.plays = game;
   }
   const visibleIds = new Set(collectionEntries.flatMap((entry) => (
     includeUnreviewed || entry.installation.status !== "needs_review" ? [entry.installation.id] : []
   )));
-  const inLens = (installationId: string) => {
-    if (!visibleIds.has(installationId)) return false;
-    const kind = kindByInstallation.get(installationId);
-    return kind === undefined ? lens === "all" : matchesLibraryLens(lens, kind);
-  };
-  const lensEntries = collectionEntries.filter((entry) => inLens(entry.installation.id));
-  const lensInstallationIds = new Set(
-    lensEntries.map((entry) => entry.installation.id),
+  const isVisible = (installationId: string) => visibleIds.has(installationId);
+  const games = gamesOfAddons(collectionEntries, addonsInGames, isVisible);
+  const kindByInstallation = filedKinds(
+    collectionEntries,
+    games,
+    (code) => workByCode.get(code) ?? missingBases.data?.find((work) => work.code === code),
   );
+  // The tabs count exactly what the list and the grid show under them.
+  const topEntries = groupAddons(collectionEntries, games, isVisible);
+  const kindOf = ({ installation }: LibraryCollectionEntry) => kindByInstallation.get(installation.id)!;
+  const lensCounts = libraryLensCounts(topEntries.map(kindOf));
+  const needsReviewLenses = new Set<LibraryLens>(collectionEntries.flatMap((entry) => (
+    isVisible(entry.installation.id) && entry.installation.status === "needs_review" ? ["all", kindOf(entry)] : []
+  )));
+  const inLens = (installationId: string) => (
+    isVisible(installationId) && matchesLibraryLens(lens, kindByInstallation.get(installationId)!)
+  );
+  const lensEntries = topEntries.filter((entry) => inLens(entry.installation.id));
+  const lensInstallationIds = new Set(
+    collectionEntries.flatMap((entry) => (inLens(entry.installation.id) ? [entry.installation.id] : [])),
+  );
+  const windowsOnlyWorks = useWindowsOnlyWorks(gateway, view === "list" ? collectionEntries.flatMap((entry) => (
+    entry.action === "launch_executable" ? [entry.installation.id] : []
+  )) : []);
   const featuredId = shelves.data
     ? featuredInstallationId(shelves.data, lensInstallationIds)
     : null;
@@ -312,7 +350,7 @@ export function LibraryPage({
     : undefined;
   const featured = selected
     ?? (spotlight ? collectionEntries.find((entry) => entry.installation.id === spotlight) : undefined)
-    ?? lensEntries.find((entry) => entry.installation.id === featuredId)
+    ?? (featuredId ? entryByInstallation.get(featuredId) : undefined)
     ?? lensEntries[0]
     ?? null;
   const shown = useSteadyFeature(
@@ -322,21 +360,17 @@ export function LibraryPage({
     preparedInstallationIds.length === 0 || preparedPackages.status !== "pending",
   );
   const shownFeature = shown.entry;
-  const libraryWorkKeys = new Set([
-    ...installations.map((installation) => (
-      effectiveIdentity(installation)?.toLocaleLowerCase() ?? `installation:${installation.id}`
-    )),
-    ...androidAppViews.map((item) => item.association.workCode.toLocaleLowerCase()),
-  ]);
-  const readyWorkKeys = new Set([
-    ...installations.filter((installation) => installation.status === "ready").map((installation) => (
-      effectiveIdentity(installation)?.toLocaleLowerCase() ?? `installation:${installation.id}`
-    )),
-    ...androidAppViews.filter((item) => item.runtime.state === "ready")
+  // A work is counted once however often it is installed, and only where the page shows it.
+  const countedId = ({ installation }: LibraryCollectionEntry) => (
+    effectiveIdentity(installation)?.toLocaleLowerCase() ?? `installation:${installation.id}`
+  );
+  const countedEntries = collectionEntries.filter((entry) => isVisible(entry.installation.id));
+  const installedAddons = new Set(countedEntries.filter((entry) => entry.addonBase).map(countedId));
+  const installedWorks = new Set([
+    ...countedEntries.filter((entry) => !entry.addonBase).map(countedId),
+    ...androidAppViews.filter((item) => item.runtime.state !== "missing")
       .map((item) => item.association.workCode.toLocaleLowerCase()),
   ]);
-  const readyCount = readyWorkKeys.size;
-  const activeCount = shelves.data?.unfinished.length ?? 0;
 
   useEffect(() => {
     setSelection(null);
@@ -428,7 +462,9 @@ export function LibraryPage({
     entry: LibraryCollectionEntry,
     requestedAction: LaunchActionKind | null = entry.action,
   ) => {
-    if (!requestedAction && entry.opensFolder && browse) {
+    if (!requestedAction && entry.plays) {
+      activate(entry.plays);
+    } else if (!requestedAction && entry.opensFolder && browse) {
       browse(entry.installation.id);
     } else if (!requestedAction) {
       void onManage(entry.installation.id);
@@ -465,64 +501,27 @@ export function LibraryPage({
     <TranslatedWorksProvider gateway={translationGateway}>
     <OwnWorkDetailsProvider gateway={gateway} onOpenPage={onOpenOwnWork}>
       <main className="library-page">
-        <section className="library-home-heading">
-          <div>
-            <span className="library-eyebrow"><LibraryIcon aria-hidden="true" />{t("library.home.eyebrow")}</span>
-            <h1>{t("library.title")}</h1>
-            <p>{t("library.home.description")}</p>
-          </div>
-          <div className="library-home-actions">
-            <div className="library-home-summary">
-              <span><strong>{libraryWorkKeys.size}</strong>{t("library.home.works")}</span>
-              <span><strong>{readyCount}</strong>{t("library.home.ready")}</span>
-              <span><strong>{activeCount}</strong>{t("library.home.inProgress")}</span>
-              <div className="library-view-switch" role="group" aria-label={t("library.view.label")}>
-                <button
-                  type="button"
-                  aria-pressed={view === "shelves"}
-                  onClick={() => setView("shelves")}
-                >
-                  <Rows3 aria-hidden="true" />{t("library.view.shelves")}
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={view === "grid"}
-                  onClick={() => setView("grid")}
-                >
-                  <Grid3X3 aria-hidden="true" />{t("library.view.grid")}
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={view === "list"}
-                  onClick={() => setView("list")}
-                >
-                  <List aria-hidden="true" />{t("library.view.list")}
-                </button>
-              </div>
-              <button
-                className="library-home-refresh"
-                type="button"
-                title={t("library.refresh")}
-                aria-label={t("library.refresh")}
-                disabled={refreshing}
-                onClick={() => { void refresh(); }}
-              >
-                {refreshing
-                  ? <LoaderCircle className="app-spin" aria-hidden="true" />
-                  : <RefreshCw aria-hidden="true" />}
-              </button>
-            </div>
-            {addGateway ? (
-              <LibraryAddButton
-                gateway={addGateway}
-                installs={installs}
-                view={adding}
-                onView={setAdding}
-                onOpen={() => setAddOpen(true)}
-              />
-            ) : null}
-          </div>
-        </section>
+        <LibraryHomeBar
+          count={shelves.isPending || androidApps.isLoading ? null : installedWorks.size}
+          addons={installedAddons.size}
+          view={view}
+          onView={(next) => {
+            setView(next);
+            writeLibraryView(next);
+          }}
+          refreshing={refreshing}
+          onRefresh={() => { void refresh(); }}
+        >
+          {addGateway ? (
+            <LibraryAddButton
+              gateway={addGateway}
+              installs={installs}
+              view={adding}
+              onView={setAdding}
+              onOpen={() => setAddOpen(true)}
+            />
+          ) : null}
+        </LibraryHomeBar>
 
         {shelves.isPending ? <LibraryLoading /> : null}
         <LibraryErrors
@@ -572,17 +571,22 @@ export function LibraryPage({
                 preferEnglish={locale !== "ja-JP"}
                 settling={shown.waiting}
                 windowsOnly={shown.windowsOnly}
-                busy={launch.isPending && launch.variables === shownFeature.installation.id}
+                launchingId={launch.isPending ? launch.variables ?? null : null}
+                entryOf={(installationId) => entryByInstallation.get(installationId)}
                 stopping={stop.isPending}
                 english={Boolean(shownGames.data?.includes(shownFeature.installation.id))}
                 resetting={resetPlayTime.isPending}
                 onResetPlayTime={gateway.resetPlayTime
                   ? () => resetPlayTime.mutate(shownFeature.installation.id)
                   : undefined}
-                onActivate={() => activate(shownFeature)}
-                onStop={() => {
+                onActivate={(played) => {
+                  // The game played last is featured: an add-on's card that starts its base stays.
+                  if (played !== shownFeature) select(shownFeature.installation.id);
+                  activate(played);
+                }}
+                onStop={(installationId) => {
                   const active = launches.data?.find((activity) => (
-                    activity.installationId === shownFeature.installation.id && launchActivityIsActive(activity.status)
+                    activity.installationId === installationId && launchActivityIsActive(activity.status)
                   ));
                   if (active) stop.mutate(active.id);
                 }}
@@ -615,8 +619,11 @@ export function LibraryPage({
             ) : null}
 
             {view === "list" ? (
-              <LibraryTable
-                entries={lensEntries}
+              <LibraryList
+                entries={lensEntries.map((entry) => (
+                  windowsOnlyWorks.has(entry.installation.id) ? { ...entry, windowsOnly: true } : entry
+                ))}
+                activatingInstallationId={launch.isPending ? launch.variables ?? null : null}
                 selectedId={featured?.installation.id ?? null}
                 onSelect={select}
                 onActivate={activate}
@@ -644,7 +651,17 @@ export function LibraryPage({
                     preparedByInstallation={preparedByInstallation}
                     inLens={inLens}
                     blockedExecutableInstallations={blockedExecutableInstallations}
-                    addonInstallations={addonInstallations}
+                    addonTypes={addonTypes}
+                    addonsInGames={addonsInGames}
+                    gamesOfAddons={games}
+                    gamesPlayed={new Map(collectionEntries.flatMap(({ installation, addonBase, plays }) => (
+                      plays && addonBase
+                        ? [[installation.id, {
+                          installationId: plays.installation.id,
+                          title: addonBaseTitle(addonBase, locale !== "ja-JP"),
+                        }] as const]
+                        : []
+                    )))}
                     selectedId={featured?.installation.id ?? null}
                     onSelect={select}
                     onActivate={(installationId, action) => {
@@ -662,7 +679,7 @@ export function LibraryPage({
                     gateway={gateway}
                     personalization={personalization.data}
                     onOpenWork={onOpenWork}
-                    onOpenVoiceQueue={() => { void playback.openVoiceQueue(); }}
+                    onOpenVoiceQueue={() => { void player().openVoiceQueue(); }}
                   />
                 ) : null}
               </>
@@ -904,12 +921,13 @@ function LibraryFeature({
   gateway,
   preferEnglish,
   settling = false,
-  windowsOnly = false,
-  busy,
+  windowsOnly: ownWindowsOnly = false,
+  launchingId,
+  entryOf,
   stopping,
   english,
   resetting,
-  onActivate,
+  onActivate: activate,
   onStop,
   onResetPlayTime,
   onManage,
@@ -943,31 +961,32 @@ function LibraryFeature({
   settling?: boolean;
   /** The game runs only on Windows: a chip, and a notice by Play. */
   windowsOnly?: boolean;
-  busy: boolean;
+  /** The entry whose game is being started. */
+  launchingId: string | null;
+  /** Another entry of the Library, for an add-on whose card plays its base. */
+  entryOf: (installationId: string) => LibraryCollectionEntry | undefined;
   /** Stopping the running game. */
   stopping: boolean;
   /** The game's translation is on and shown. */
   english: boolean;
   resetting: boolean;
   onResetPlayTime?: () => void;
-  onActivate: () => void;
-  onStop: () => void;
+  onActivate: (entry: LibraryCollectionEntry) => void;
+  onStop: (installationId: string) => void;
   onManage: (tab: ManageTab) => void;
   onOpenWork?: () => void;
   onBrowse?: () => void;
 }) {
   const { locale, setShowPlayTime, showPlayTime, t } = usePresentation();
-  const playback = useMediaPlayback();
-  const [seekPreview, setSeekPreview] = useState<number | null>(null);
+  const player = usePlaybackReader();
   const [confirmReset, setConfirmReset] = useState(false);
-  const currentHere = playback.session?.installationId === entry.installation.id;
-  const running = entry.latestLaunch !== null
-    && launchActivityIsActive(entry.latestLaunch.status);
+  const onActivate = () => activate(entry);
   const playbackFor = async (
     installationId: string,
     ordinal: number,
     positionSeconds = 0,
   ) => {
+    const playback = player();
     if (
       (entry.action === "play_video" || entry.action === "play_audio")
       && await playInChosenPlayer(gateway, installationId, entry.action === "play_audio" ? "audio" : "video", ordinal)
@@ -986,6 +1005,22 @@ function LibraryFeature({
   const fix = useGameFix(gateway, action === "launch_executable" ? installation.id : null);
   const addons = useWorkAddons(gateway, effectiveIdentity(installation));
   const hasReadme = useInstallationReadme(gateway, addon ? installation.id : null);
+  const addonGame = useAddonGame(gateway, {
+    addon: addon ? installation.id : null,
+    game: !addon && action === "launch_executable" ? installation.id : null,
+  });
+  const inGame = addonGame.view;
+  // An add-on in its game plays that game, as the game's own Play does.
+  const base = entry.opensFolder && inGame?.state === "in_game" && inGame.baseInstallationId
+    ? entryOf(inGame.baseInstallationId)
+    : undefined;
+  const played = base ?? entry;
+  const running = played.latestLaunch !== null && launchActivityIsActive(played.latestLaunch.status);
+  const busy = launchingId === played.installation.id;
+  const baseWindowsOnly = useWindowsOnly(gateway, base?.action === "launch_executable" ? base.installation.id : null);
+  const windowsOnly = ownWindowsOnly || baseWindowsOnly.windowsOnly;
+  const changing = addonGame.working !== null;
+  const [removing, setRemoving] = useState<string | null>(null);
   const openReadme = gateway.openInstallationReadme
     ? () => void gateway.openInstallationReadme!(installation.id).catch(() => onBrowse?.())
     : undefined;
@@ -993,6 +1028,32 @@ function LibraryFeature({
   const own = useOwnWork();
   const details = own.details(installation.id);
   const title = libraryDisplayTitle(installation, work, preferEnglish);
+  const baseTitle = addon ? addonBaseTitle(addon.base, preferEnglish) : title;
+  const addonMenu = [
+    ...(addon && inGame && entry.opensFolder && (inGame.state === "ready" || inGame.state === "in_game") ? [
+      { label: t("addon.place.addonFolder"), onSelect: () => addonGame.openFolder("addon") },
+      { label: t("addon.place.gameFolder"), onSelect: () => addonGame.openFolder("game") },
+    ] : []),
+    // Its main button starts the program the player chose for it.
+    ...(inGame?.state === "ready" && !entry.opensFolder ? [
+      { label: t("addon.game.install"), onSelect: () => addonGame.install(installation.id) },
+    ] : []),
+    ...(inGame?.operationId && (inGame.state === "in_game" || !entry.opensFolder) ? [
+      { label: t("addon.game.remove"), onSelect: () => setRemoving(inGame.operationId), danger: true },
+    ] : []),
+    // The Library no longer has these, so only the game's own card can take them out.
+    ...addonGame.gameAddons.filter((item) => item.state === "in_game" && item.addonInstallationId === null).map((item) => ({
+      label: t("addon.game.removeNamed", { addon: namedWorkTitle(item.work, preferEnglish) }),
+      onSelect: () => setRemoving(item.operationId),
+      danger: true,
+    })),
+  ];
+  const inBase = inGame?.state === "already_in"
+    || (inGame ? addonIsIn(inGame) : false)
+    || (inGame?.place?.state === "placed" && inGame.place.alreadyIn);
+  const heldAddons = new Set(addonGame.gameAddons.flatMap((item) => (
+    item.state === "in_game" && item.addonInstallationId ? [item.addonInstallationId] : []
+  )));
   const creator = libraryDisplayCreator(work, preferEnglish, details);
   const code = libraryDisplayCode(installation, details);
   const releaseDate = libraryReleaseDate(work, details);
@@ -1004,213 +1065,330 @@ function LibraryFeature({
       : action === "launch_executable"
         ? t("detail.play")
         : t("library.setUp");
-  const featureItems = useQuery({
-    queryKey: ["library", "media", "items", installation.id],
-    queryFn: () => gateway.listMediaItems(installation.id),
-    enabled: action === "play_audio",
-    staleTime: 5 * 60_000,
-  });
-  const resumeOrdinal = currentHere && playback.item
-    ? playback.item.ordinal
-    : featureItems.data?.find((item) => item.relativePath === resume?.relativePath)?.ordinal
-      ?? featureItems.data?.[0]?.ordinal;
-  const timelineDuration = currentHere
-    ? playback.durationSeconds
-    : resume?.durationMs ? resume.durationMs / 1_000 : null;
-  const timelinePosition = seekPreview ?? (currentHere
-    ? playback.positionSeconds
-    : resume?.positionMs ? resume.positionMs / 1_000 : 0);
-  const progress = timelineDuration && timelineDuration > 0
-    ? Math.round(Math.max(0, Math.min(100, (timelinePosition / timelineDuration) * 100)))
-    : null;
+  const featureItems = useFeatureItems(gateway, installation.id, action);
+  useEffect(() => {
+    setConfirmReset(false);
+    setRemoving(null);
+  }, [installation.id]);
 
-  useEffect(() => setSeekPreview(null), [installation.id, resumeOrdinal]);
-  useEffect(() => setConfirmReset(false), [installation.id]);
-
-  // A seek on the card starts the player at that point and opens it.
-  const commitSeek = (positionSeconds: number) => {
-    setSeekPreview(null);
-    if (currentHere) playback.seek(positionSeconds);
-    else if (resumeOrdinal !== undefined) {
-      void playbackFor(installation.id, resumeOrdinal, positionSeconds).then(onActivate);
-    }
-  };
+  const menu = (
+    <LibraryWorkMenu
+      className="library-feature-menu"
+      title={title}
+      onOpenWork={onOpenWork}
+      ownWork={!work}
+      onManage={onManage}
+      onBrowse={addon && addonMenu.length && entry.opensFolder ? undefined : onBrowse}
+      playTime={entry.launchTotals ? {
+        shown: showPlayTime,
+        onShow: setShowPlayTime,
+        onReset: onResetPlayTime ? () => setConfirmReset(true) : undefined,
+      } : undefined}
+      onRemoveFix={fixApplied && !fix.working ? fix.undo : undefined}
+      addon={addonMenu}
+      disabled={changing}
+    />
+  );
 
   return (
     <section ref={ref} className="library-feature" aria-label={t("library.home.featured")}>
       <div className="library-feature-backdrop" aria-hidden="true" key={installation.id}>
         <LibraryArtwork kind={kind} title={title} work={work} cover={own.coverUrl(installation.id)} />
       </div>
-      <div className="library-feature-art cover-hover-frame">
-        <LibraryArtwork kind={kind} title={title} work={work} cover={own.coverUrl(installation.id)} />
-        <span className="library-feature-art-shade" aria-hidden="true" />
-        <LibraryCoverFlags kind={kind} code={effectiveIdentity(installation)} />
-      </div>
-      <div className="library-feature-copy" data-settling={settling ? "" : undefined} aria-busy={settling || undefined}>
-        <span className="library-feature-kicker">
-          {running
-            ? <Gamepad2 aria-hidden="true" />
-            : resume ? <Play fill="currentColor" aria-hidden="true" /> : <Sparkles aria-hidden="true" />}
-          {running
-            ? <>{t("library.launchStatus.running")}<AnimatedDots /></>
-            : t(resume ? "library.home.continue" : "library.home.featured")}
-        </span>
-        <h2 data-size={featureTitleSize(title)} title={title}>{title}</h2>
-        {creator ? <p>{creator}</p> : null}
-        <div className="library-feature-meta">
-          {code ? <span className="library-feature-code"><code>{code}</code></span> : null}
-          {addon ? (
-            <span className="library-feature-relation relation-tinted" data-family={relationFamily(addon.base.relationType)}>
-              {t(addonTypeKey(addon.base.relationType))}
-            </span>
-          ) : null}
-          {work?.categories.map((category) => (
-            <span key={category.code}>
-              {localizedName(category.name, category.nameEnglish, preferEnglish)}
-            </span>
-          ))}
-          {kind === "apps" ? null : (
-            <span>
-              {pluralText(t, locale, entry.fileCount, "library.home.filesOne", "library.home.files")}
-            </span>
-          )}
-          {releaseDate ? <span>{releaseDate.slice(0, 4)}</span> : null}
-          {english ? (
-            <span className="library-feature-english">
-              <Languages aria-hidden="true" />
-              {t("library.home.english")}
-            </span>
-          ) : null}
-          {windowsOnly ? <span className="library-feature-windows-only">{t("runtime.windowsOnly.chip")}</span> : null}
-          {fixApplied ? (
-            <span className="library-feature-fix">
-              <Wrench aria-hidden="true" />
-              {t("library.fix.applied")}
-            </span>
-          ) : null}
+      <div className="library-feature-stage">
+        <div className="library-feature-art cover-hover-frame">
+          <LibraryArtwork kind={kind} title={title} work={work} cover={own.coverUrl(installation.id)} />
+          <span className="library-feature-art-shade" aria-hidden="true" />
+          <LibraryCoverFlags kind={kind} code={effectiveIdentity(installation)} addonType={addon?.base.relationType} />
         </div>
-        {addon ? <RequiredBaseRow base={addon.base} onOpen={onShowBase} /> : null}
-        <InstalledAddonsRow addons={addons.installedAddons} onOpen={onOpenEntry} />
-        <LibraryFeatureUpNext
-          items={featureItems.data ?? []}
-          enabled={action === "play_audio"}
-          onPlay={(ordinal) => void playbackFor(installation.id, ordinal).then(onActivate)}
-        />
-        {resume || currentHere || (kind === "audio" && timelineDuration) ? (
-          <div className="library-feature-resume">
-            <span>{currentHere && playback.item
-              ? resumePlaceLabel(action, playback.item.relativePath, 0, null, t)
-              : resume
-                ? resumePlaceLabel(resume.action, resume.relativePath, resume.positionMs, resume.durationMs, t)
-                : null}</span>
-            {progress !== null && timelineDuration ? (
-              <input
-                className="library-feature-progress"
-                type="range"
-                min={0}
-                max={timelineDuration}
-                step={0.1}
-                value={timelinePosition}
-                aria-label={t("media.seek")}
-                aria-valuetext={t("library.shelf.progress", { percent: progress })}
-                style={{ "--library-progress": `${progress}%` } as CSSProperties}
-                onChange={(event) => setSeekPreview(Number(event.currentTarget.value))}
-                onPointerUp={(event) => commitSeek(Number(event.currentTarget.value))}
-                onPointerCancel={() => setSeekPreview(null)}
-                onKeyUp={(event) => {
-                  if (["ArrowLeft", "ArrowRight", "ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
-                    commitSeek(Number(event.currentTarget.value));
-                  }
-                }}
-                onBlur={(event) => {
-                  if (seekPreview !== null) commitSeek(Number(event.currentTarget.value));
-                }}
-              />
+        <div className="library-feature-copy" data-settling={settling ? "" : undefined} aria-busy={settling || undefined}>
+          {running ? (
+            <span className="library-feature-kicker">
+              <Gamepad2 aria-hidden="true" />
+              {t("library.launchStatus.running")}<AnimatedDots />
+            </span>
+          ) : resume ? (
+            <span className="library-feature-kicker">
+              <Play fill="currentColor" aria-hidden="true" />
+              {t("library.home.continue")}
+            </span>
+          ) : null}
+          <h2 data-size={featureTitleSize(title)} title={title}>{title}</h2>
+          {creator ? <p>{creator}</p> : null}
+          {addon ? <AddonForLine base={addon.base} inGame={inBase} onOpen={onShowBase} /> : null}
+          <div className="library-feature-meta">
+            {work?.categories.map((category) => (
+              <span key={category.code}>
+                {localizedName(category.name, category.nameEnglish, preferEnglish)}
+              </span>
+            ))}
+            {kind === "apps" ? null : (
+              <span>
+                {pluralText(t, locale, entry.fileCount, "library.home.filesOne", "library.home.files")}
+              </span>
+            )}
+            {releaseDate ? <span>{releaseDate.slice(0, 4)}</span> : null}
+            {english ? (
+              <span>
+                <Languages aria-hidden="true" />
+                {t("library.home.english")}
+              </span>
+            ) : null}
+            {code ? <span className="library-feature-code"><code>{code}</code></span> : null}
+            {windowsOnly ? <span className="library-feature-windows-only">{t("runtime.windowsOnly.chip")}</span> : null}
+            {fixApplied ? (
+              <span className="library-feature-fix">
+                <Wrench aria-hidden="true" />
+                {t("library.fix.applied")}
+              </span>
             ) : null}
           </div>
-        ) : null}
-        <div className="library-feature-actions">
-          {entry.opensFolder && !running ? (
-            <>
-              <button className="library-feature-primary" type="button" onClick={onBrowse}>
-                <FolderOpen aria-hidden="true" />
-                {t("addon.openFolder")}
-              </button>
-              {hasReadme && openReadme ? (
-                <button className="app-button addon-readme" type="button" onClick={openReadme}>
-                  <FileText aria-hidden="true" />
-                  {t("addon.readme")}
-                </button>
-              ) : null}
-            </>
-          ) : (
-            <button
-              className={`library-feature-primary${running ? " is-running" : ""}`}
-              type="button"
-              disabled={busy || stopping}
-              onClick={running ? onStop : onActivate}
-            >
-              {running
-                ? <Square fill="currentColor" aria-hidden="true" />
-                : action ? <Play fill="currentColor" aria-hidden="true" /> : <ListChecks aria-hidden="true" />}
-              {busy
-                ? t("detail.launching")
-                : running
-                  ? t("library.stopLaunch")
-                  : actionLabel}
-            </button>
-          )}
-          <LibraryWorkMenu
-            className="library-feature-menu"
-            title={title}
-            onOpenWork={onOpenWork}
-            ownWork={!work}
-            onManage={onManage}
-            onBrowse={onBrowse}
-            playTime={entry.launchTotals ? {
-              shown: showPlayTime,
-              onShow: setShowPlayTime,
-              onReset: onResetPlayTime ? () => setConfirmReset(true) : undefined,
-            } : undefined}
-            onRemoveFix={fixApplied && !fix.working ? fix.undo : undefined}
+          <LibraryFeatureUpNext
+            items={featureItems.data ?? []}
+            enabled={action === "play_audio"}
+            onPlay={(ordinal) => void playbackFor(installation.id, ordinal).then(onActivate)}
           />
-          {showPlayTime && entry.launchTotals ? <LibraryPlayed totals={entry.launchTotals} /> : null}
-          {windowsOnly ? <WindowsOnlyMessage /> : null}
         </div>
-        {confirmReset && entry.launchTotals && onResetPlayTime ? (
-          <div
-            className="library-feature-confirm"
-            role="alertdialog"
-            aria-modal="false"
-            aria-label={t("library.playTime.resetConfirm")}
-          >
-            <span>{t("library.playTime.resetConfirm")}</span>
-            <button className="app-button is-solid-danger" type="button" disabled={resetting} onClick={onResetPlayTime}>
-              {resetting ? <LoaderCircle className="app-spin" aria-hidden="true" /> : null}
-              {t("library.playTime.reset")}
-            </button>
-            <button className="library-manage-link" type="button" disabled={resetting} onClick={() => setConfirmReset(false)}>
-              {t("common.cancel")}
-            </button>
+      </div>
+      <div className="library-feature-dock" data-settling={settling ? "" : undefined}>
+        <LibraryFeatureResume
+          gateway={gateway}
+          installationId={installation.id}
+          action={action}
+          resume={resume}
+          playFrom={playbackFor}
+          onActivate={onActivate}
+        />
+        <div className="library-feature-bar">
+          <div className="library-feature-actions">
+            {entry.opensFolder && !base && !running ? (
+              inGame && inGame.state !== "by_hand" && inGame.state !== "already_in" ? (
+                <AddonGameButton
+                  view={inGame}
+                  working={addonGame.working}
+                  base={baseTitle}
+                  onInstall={() => addonGame.install(installation.id)}
+                  onRemove={() => setRemoving(inGame.operationId)}
+                />
+              ) : (
+                <AddonFolderButtons
+                  place={inGame?.state === "already_in"
+                    ? { alreadyIn: true }
+                    : inGame?.place?.state === "placed" ? inGame.place : null}
+                  onOpenPlace={addonGame.openFolder}
+                  onOpenFolder={onBrowse}
+                />
+              )
+            ) : base && changing ? (
+              <AddonGameButton
+                view={inGame!}
+                working={addonGame.working}
+                base={baseTitle}
+                onInstall={() => undefined}
+                onRemove={() => undefined}
+              />
+            ) : (
+              <button
+                className={`library-feature-primary${base ? " addon-game-button" : ""}${running ? " is-running" : ""}`}
+                type="button"
+                disabled={busy || stopping || changing}
+                onClick={running ? () => onStop(played.installation.id) : () => activate(played)}
+              >
+                {running
+                  ? <Square fill="currentColor" aria-hidden="true" />
+                  : played.action ? <Play fill="currentColor" aria-hidden="true" /> : <ListChecks aria-hidden="true" />}
+                {busy
+                  ? t("detail.launching")
+                  : running
+                    ? t("library.stopLaunch")
+                    : base ? <BaseButtonLabel messageKey="addon.game.play" base={baseTitle} /> : actionLabel}
+              </button>
+            )}
+            {entry.opensFolder && hasReadme && openReadme ? (
+              <div className="addon-actions-rest">
+                <AddonReadmeButton disabled={changing} onOpen={openReadme} />
+                {menu}
+              </div>
+            ) : menu}
+            {showPlayTime && entry.launchTotals ? <LibraryPlayed totals={entry.launchTotals} /> : null}
           </div>
-        ) : null}
-        {work && entry.updateAvailable ? (
-          <GameUpdateNotice
-            installationId={entry.installation.id}
-            workCode={work.code}
-            workTitle={title}
-            latest={work.latestUpdate}
-            showsProgress
-            gateway={gateway}
-            deliveryGateway={deliveryGateway}
-            installs={installs}
-            onFindOnThisPc={onFindUpdateOnThisPc}
+          <InstalledAddonsRow
+            key={installation.id}
+            addons={addons.installedAddons}
+            inGame={heldAddons}
+            onOpen={onOpenEntry}
+          />
+        </div>
+        <div className="library-feature-notes">
+          {windowsOnly ? <WindowsOnlyMessage /> : null}
+          {confirmReset && entry.launchTotals && onResetPlayTime ? (
+            <div
+              className="library-feature-confirm"
+              role="alertdialog"
+              aria-modal="false"
+              aria-label={t("library.playTime.resetConfirm")}
+            >
+              <span>{t("library.playTime.resetConfirm")}</span>
+              <button className="app-button is-solid-danger" type="button" disabled={resetting} onClick={onResetPlayTime}>
+                {resetting ? <LoaderCircle className="app-spin" aria-hidden="true" /> : null}
+                {t("library.playTime.reset")}
+              </button>
+              <button className="library-manage-link" type="button" disabled={resetting} onClick={() => setConfirmReset(false)}>
+                {t("common.cancel")}
+              </button>
+            </div>
+          ) : null}
+          {work && entry.update && !changing ? (
+            <GameUpdateNotice
+              installationId={entry.installation.id}
+              workCode={work.code}
+              workTitle={title}
+              latest={work.latestUpdate}
+              showsProgress
+              gateway={gateway}
+              deliveryGateway={deliveryGateway}
+              installs={installs}
+              onFindOnThisPc={onFindUpdateOnThisPc}
+            />
+          ) : null}
+          {changing ? null : <GameFixNotice fix={fix} />}
+          {addon && inGame && (inGame.state !== "by_hand" || inGame.place?.state === "placed") ? (
+            <AddonGameLine view={inGame} base={addon.base} onOpenBase={onOpenBase} />
+          ) : addon ? <AddonNotice base={addon.base} hasReadme={hasReadme} onOpenBase={onOpenBase} /> : null}
+          <AddonGameNotices
+            game={addonGame}
+            base={baseTitle}
+            installed={addons.installedAddons}
+            onInstall={(id) => addonGame.install(id)}
+            onRemove={(item) => setRemoving(item.operationId)}
+          />
+        </div>
+        {removing !== null ? (
+          <AddonGameQuestion
+            kind="remove"
+            base={baseTitle}
+            onConfirm={() => {
+              setRemoving(null);
+              addonGame.remove(removing);
+            }}
+            onCancel={() => setRemoving(null)}
+          />
+        ) : addonGame.asksAnyway !== null ? (
+          <AddonGameQuestion
+            kind="anyway"
+            base={baseTitle}
+            onConfirm={() => addonGame.install(addonGame.asksAnyway!, true)}
+            onCancel={addonGame.dismiss}
           />
         ) : null}
-        <GameFixNotice fix={fix} />
-        {addon ? <AddonNotice base={addon.base} hasReadme={hasReadme} onOpenBase={onOpenBase} /> : null}
       </div>
     </section>
+  );
+}
+
+function useFeatureItems(gateway: LibraryGateway, installationId: string, action: LibraryCollectionEntry["action"]) {
+  return useQuery({
+    queryKey: ["library", "media", "items", installationId],
+    queryFn: () => gateway.listMediaItems(installationId),
+    enabled: action === "play_audio",
+    staleTime: 5 * 60_000,
+  });
+}
+
+/** Where the featured work stands: the player's time while it plays, else its saved place. */
+function LibraryFeatureResume({
+  gateway,
+  installationId,
+  action,
+  resume,
+  playFrom,
+  onActivate,
+}: {
+  gateway: LibraryGateway;
+  installationId: string;
+  action: LibraryCollectionEntry["action"];
+  resume: LibraryCollectionEntry["resume"];
+  playFrom: (installationId: string, ordinal: number, positionSeconds: number) => Promise<void>;
+  onActivate: () => void;
+}) {
+  const { t } = usePresentation();
+  const player = usePlaybackReader();
+  const playback = usePlaybackPart((value) => (value.session?.installationId === installationId ? value : null));
+  const [seekPreview, setSeekPreview] = useState<number | null>(null);
+  const { data: items } = useFeatureItems(gateway, installationId, action);
+  const resumeOrdinal = playback?.item
+    ? playback.item.ordinal
+    : resume
+      ? items?.find((item) => item.relativePath === resume.relativePath)?.ordinal
+      : items?.[0]?.ordinal;
+  // The place was saved in a file the work no longer plays. Opening the work
+  // moves it to the version that plays, or starts at the first track.
+  const placeLeftList = Boolean(resume && items && resumeOrdinal === undefined);
+  const timelineDuration = playback
+    ? playback.durationSeconds
+    : resume?.durationMs ? resume.durationMs / 1_000 : null;
+  const timelinePosition = seekPreview ?? (playback
+    ? playback.positionSeconds
+    : resume?.positionMs ? resume.positionMs / 1_000 : 0);
+  const progress = timelineDuration && timelineDuration > 0
+    ? Math.round(Math.max(0, Math.min(100, (timelinePosition / timelineDuration) * 100)))
+    : null;
+
+  useEffect(() => setSeekPreview(null), [installationId, resumeOrdinal]);
+
+  const playFromMovedPlace = async (positionSeconds: number) => {
+    const now = player();
+    if (await playInChosenPlayer(gateway, installationId, "audio", null)) return;
+    const place = (await now.openWork(installationId))?.progress;
+    if (place && (place.itemOrdinal > 0 || place.positionMs > 0)) {
+      now.selectOrdinal(place.itemOrdinal, positionSeconds);
+    }
+  };
+
+  // A seek on the card starts the player at that point and opens it.
+  const commitSeek = (positionSeconds: number) => {
+    setSeekPreview(null);
+    if (playback) playback.seek(positionSeconds);
+    else if (resumeOrdinal !== undefined) {
+      void playFrom(installationId, resumeOrdinal, positionSeconds).then(onActivate);
+    } else if (placeLeftList) {
+      void playFromMovedPlace(positionSeconds).then(onActivate);
+    }
+  };
+
+  if (!resume && !playback) return null;
+  return (
+    <div className="library-feature-resume">
+      <span>{playback?.item
+        ? resumePlaceLabel(action, playback.item.relativePath, 0, null, t)
+        : resume
+          ? resumePlaceLabel(resume.action, resume.relativePath, resume.positionMs, resume.durationMs, t)
+          : null}</span>
+      {progress !== null && timelineDuration ? (
+        <input
+          className="library-feature-progress"
+          type="range"
+          min={0}
+          max={timelineDuration}
+          step={0.1}
+          value={timelinePosition}
+          aria-label={t("media.seek")}
+          aria-valuetext={t("library.shelf.progress", { percent: progress })}
+          style={{ "--library-progress": `${progress}%` } as CSSProperties}
+          onChange={(event) => setSeekPreview(Number(event.currentTarget.value))}
+          onPointerUp={(event) => commitSeek(Number(event.currentTarget.value))}
+          onPointerCancel={() => setSeekPreview(null)}
+          onKeyUp={(event) => {
+            if (["ArrowLeft", "ArrowRight", "ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+              commitSeek(Number(event.currentTarget.value));
+            }
+          }}
+          onBlur={(event) => {
+            if (seekPreview !== null) commitSeek(Number(event.currentTarget.value));
+          }}
+        />
+      ) : null}
+    </div>
   );
 }
 

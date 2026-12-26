@@ -2,7 +2,6 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -11,9 +10,12 @@ import {
   type WheelEvent as ReactWheelEvent,
 } from "react";
 
+import { Maximize, Minimize } from "lucide-react";
+
 import { useKeyBindings } from "../../preferences/KeyBindingsProvider";
 import { actionsInScope, bindingsForAction, formatCombo } from "../../preferences/keyBindings";
 import { usePresentation } from "../../preferences/PresentationProvider";
+import type { PageFullscreen } from "./playerFullscreen";
 import type { PageBox } from "./readerModel";
 import type { LibraryGateway } from "./types";
 
@@ -94,21 +96,18 @@ export function useElementSize(ref: RefObject<HTMLElement | null>): PageBox {
   return size;
 }
 
-export function useFullscreen(ref: RefObject<HTMLElement | null>) {
-  const [active, setActive] = useState(() => Boolean(document.fullscreenElement));
-  useEffect(() => {
-    const onChange = () => setActive(Boolean(document.fullscreenElement));
-    document.addEventListener("fullscreenchange", onChange);
-    return () => document.removeEventListener("fullscreenchange", onChange);
-  }, []);
-  const toggle = useCallback(() => {
-    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
-    else void ref.current?.closest<HTMLElement>(".reader-overlay")?.requestFullscreen().catch(() => undefined);
-  }, [ref]);
-  return useMemo(() => ({ supported: Boolean(document.fullscreenEnabled), active, toggle }), [active, toggle]);
+export function ReaderFullscreenButton({ fullscreen }: { fullscreen: PageFullscreen }) {
+  const { t } = usePresentation();
+  if (!fullscreen.supported) return null;
+  const label = t(fullscreen.active ? "media.video.exitFullscreen" : "settings.action.fullscreen");
+  return (
+    <button className="reader-icon-button" type="button" aria-label={label} title={label} onClick={() => void fullscreen.toggle()}>
+      {fullscreen.active ? <Minimize aria-hidden="true" /> : <Maximize aria-hidden="true" />}
+    </button>
+  );
 }
 
-/** Escape closes an open panel before it closes the reader. */
+/** Escape closes an open panel before it leaves full screen or closes the reader. */
 export function useEscapeClosesPanel(open: boolean, close: () => void) {
   useEffect(() => {
     if (!open) return;

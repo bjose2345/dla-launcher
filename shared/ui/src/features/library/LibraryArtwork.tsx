@@ -11,7 +11,7 @@ export function LibraryArtwork({
 }: {
   kind: LibraryContentKind;
   title: string;
-  work?: CatalogWork;
+  work?: Pick<CatalogWork, "code" | "mainImageUrls" | "thumbnailUrls">;
   /** The cover the user chose for a work outside the catalog. */
   cover?: string | null;
 }) {

@@ -52,10 +52,6 @@ impl InstallationReviewService {
         }
     }
 
-    pub fn list(&self) -> Result<Vec<Installation>, InstallationReviewError> {
-        Ok(self.library.list()?)
-    }
-
     pub fn list_for_work(
         &self,
         work_code: &str,

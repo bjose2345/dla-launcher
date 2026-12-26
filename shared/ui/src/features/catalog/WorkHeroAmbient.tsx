@@ -1,5 +1,8 @@
 import { useEffect, useRef, type RefObject } from "react";
 
+import { animateInView, watchInView } from "../../app/inView";
+
+/** The hero's backdrop follows the pointer, and stands still while the hero is out of view. */
 export function useHeroBackdropParallax(): RefObject<HTMLElement | null> {
   const heroRef = useRef<HTMLElement>(null);
 
@@ -20,8 +23,10 @@ export function useHeroBackdropParallax(): RefObject<HTMLElement | null> {
       });
     };
 
+    const unwatch = watchInView(hero, (inView) => hero.toggleAttribute("data-out-of-view", !inView));
     hero.addEventListener("mousemove", move);
     return () => {
+      unwatch();
       hero.removeEventListener("mousemove", move);
       if (frameId) window.cancelAnimationFrame(frameId);
     };
@@ -40,7 +45,6 @@ export function WorkHeroAmbient({ theme }: { theme: string }) {
 
     let width = 0;
     let height = 0;
-    let frameId = 0;
     let glintAt = 2200;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const primary = getComputedStyle(document.documentElement).getPropertyValue("--color-primary").trim() || "#f43f5e";
@@ -87,35 +91,15 @@ export function WorkHeroAmbient({ theme }: { theme: string }) {
       }
     };
 
-    const frame = (time: number) => {
-      draw(time);
-      frameId = window.requestAnimationFrame(frame);
-    };
-    const start = () => {
-      if (!frameId) frameId = window.requestAnimationFrame(frame);
-    };
-    const stop = () => {
-      if (frameId) window.cancelAnimationFrame(frameId);
-      frameId = 0;
-    };
-    const visibility = () => {
-      if (document.hidden) stop();
-      else start();
-    };
-
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(canvas);
+    const stop = reduced ? null : animateInView(canvas, draw);
     if (reduced) draw(0);
-    else {
-      document.addEventListener("visibilitychange", visibility);
-      start();
-    }
 
     return () => {
       observer.disconnect();
-      document.removeEventListener("visibilitychange", visibility);
-      stop();
+      stop?.();
     };
   }, [theme]);
 

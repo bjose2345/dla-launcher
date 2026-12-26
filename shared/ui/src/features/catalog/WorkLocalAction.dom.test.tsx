@@ -83,6 +83,24 @@ describe("a work's launch block outside the Library", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Play/ }));
     expect((await screen.findByRole("alert")).textContent).toBe("Wait for the fix to finish.");
   });
+
+  it("starts a sound work in the app's own player", async () => {
+    const openMediaSession = vi.fn(() => new Promise<never>(() => undefined));
+    const entry = installation();
+    renderBlock({
+      totals: null,
+      launches: [],
+      openMediaSession,
+      installed: {
+        ...entry,
+        overrides: { ...entry.overrides, preferredAction: { action: "play_audio", target: { kind: "relative_path", path: "mp3" } } },
+      },
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: /^(Play|Listen)/ }));
+    await waitFor(() => expect(openMediaSession).toHaveBeenCalledTimes(1));
+    expect(openMediaSession.mock.calls[0]).toContain(INSTALLATION);
+  });
 });
 
 describe("a work's copy on this PC", () => {
@@ -198,14 +216,18 @@ function renderBlock({
   launches,
   onOpenLibrary,
   launchInstallation = vi.fn(),
+  openMediaSession = vi.fn(),
+  installed = installation(),
 }: {
   totals: LibraryLaunchTotals | null;
   launches: LaunchActivity[];
   onOpenLibrary?: (installationId: string) => void;
   launchInstallation?: LibraryGateway["launchInstallation"];
+  openMediaSession?: LibraryGateway["openMediaSession"];
+  installed?: Installation;
 }) {
   const gateway = {
-    listInstallationsForWork: vi.fn().mockResolvedValue([installation()]),
+    listInstallationsForWork: vi.fn().mockResolvedValue([installed]),
     readPreparedPackages: vi.fn().mockResolvedValue([]),
     readShelves: vi.fn().mockResolvedValue({
       installations: [],
@@ -217,6 +239,7 @@ function renderBlock({
     }),
     listInstallationLaunchHistory: vi.fn().mockResolvedValue(launches),
     launchInstallation,
+    openMediaSession,
     stopLaunch: vi.fn(),
   } as unknown as LibraryGateway;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

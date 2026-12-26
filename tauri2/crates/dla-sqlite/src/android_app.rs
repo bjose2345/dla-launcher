@@ -1,8 +1,8 @@
 use dla_application::android_app::{AndroidAppAssociationStore, AndroidAppError};
 use dla_domain::android_app::{AndroidAppAssociation, AndroidAppAssociationId};
-use rusqlite::{OptionalExtension, Row, params, types::Type};
+use rusqlite::{OptionalExtension, Row, params};
 
-use crate::SqliteLibraryStore;
+use crate::{SqliteLibraryStore, database::conversion_error};
 
 impl AndroidAppAssociationStore for SqliteLibraryStore {
     fn read(
@@ -187,13 +187,6 @@ fn association_from_row(row: &Row<'_>) -> rusqlite::Result<AndroidAppAssociation
         .validate()
         .map_err(|error| conversion_error(0, error))?;
     Ok(association)
-}
-
-fn conversion_error(
-    column: usize,
-    error: impl std::error::Error + Send + Sync + 'static,
-) -> rusqlite::Error {
-    rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error))
 }
 
 #[cfg(test)]

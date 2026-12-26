@@ -126,7 +126,7 @@ pub fn repacked_release(
 /// is what the DAT import writes for every scan and file an export carries,
 /// `hashed` what the archive's own records say of a file read and hashed.
 /// Any other, an unknown one included, proves nothing.
-const PROVING_STATUSES: [&str; 2] = ["complete", "hashed"];
+pub const PROVING_STATUSES: [&str; 2] = ["complete", "hashed"];
 
 /// Whether the catalog's file records prove that `archive` holds the very
 /// files of `original`, the scans of the archives of one release: the same
@@ -161,7 +161,7 @@ type Reading = BTreeMap<String, (u64, String)>;
 
 /// Every file of a release with its path, size and lower-case SHA-256, as
 /// [`same_files`] reads them.
-fn release_files(scans: &[CatalogRomContents]) -> Option<Vec<(String, u64, String)>> {
+pub(crate) fn release_files(scans: &[CatalogRomContents]) -> Option<Vec<(String, u64, String)>> {
     let mut files = Vec::new();
     for scan in scans {
         let whole = !scan.truncated
@@ -234,6 +234,21 @@ fn installed_archive_sha256(prepared: &PreparedPackageInstallation) -> Option<&s
 
 fn same_archive(rom: &CatalogRom, sha256: &str) -> bool {
     !rom.sha256.is_empty() && rom.sha256.eq_ignore_ascii_case(sha256)
+}
+
+/// The version day of a release the catalog lists, as [`fix_version_day`]
+/// tells it of an installed one.
+pub fn listed_version_day(detail: &CatalogWorkDetail, rom: &CatalogRom) -> Option<String> {
+    match rom.update_date.trim() {
+        "" => release_day(detail),
+        day => {
+            let stated = GameVersion {
+                day: day.to_owned(),
+                version: None,
+            };
+            stated.is_sound().then_some(stated.day)
+        }
+    }
 }
 
 /// The day the work came out, when the catalog's release date reads as one.

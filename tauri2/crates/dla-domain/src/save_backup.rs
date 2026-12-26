@@ -15,15 +15,18 @@ pub enum SaveBackupReason {
     /// Made before the game is brought to a newer version; it stays, as a
     /// way back to the saves of the version before.
     BeforeUpdate,
+    /// Made before an add-on goes into the game or comes out of it.
+    BeforeAddon,
 }
 
 impl SaveBackupReason {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Manual,
         Self::AfterPlaying,
         Self::BeforeCheats,
         Self::BeforeRestore,
         Self::BeforeUpdate,
+        Self::BeforeAddon,
     ];
 
     pub fn name(self) -> &'static str {
@@ -33,6 +36,7 @@ impl SaveBackupReason {
             Self::BeforeCheats => "before_cheats",
             Self::BeforeRestore => "before_restore",
             Self::BeforeUpdate => "before_update",
+            Self::BeforeAddon => "before_addon",
         }
     }
 
@@ -46,6 +50,7 @@ impl SaveBackupReason {
         match self {
             Self::Manual | Self::BeforeUpdate => None,
             Self::AfterPlaying => Some(10),
+            Self::BeforeAddon => Some(5),
             Self::BeforeCheats | Self::BeforeRestore => Some(1),
         }
     }

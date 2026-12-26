@@ -3,19 +3,18 @@
 //! are published as one file with every work's sheet, so asking for it
 //! names no work a user owns.
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, RwLock},
-};
+use std::sync::{Arc, RwLock};
 
 use dla_domain::{
     cheat::{CHEAT_SHEET_FORMAT, Cheat, CheatSheet},
     game_engine::GameEngine,
 };
-use serde::Deserialize;
 use serde_json::Value;
 
-use crate::cheats::{CheatError, CheatSheets};
+use crate::{
+    cheats::{CheatError, CheatSheets},
+    published::{self, Newest, PublishedEntry},
+};
 
 /// Where the sheets are published.
 pub trait CheatSheetSource: Send + Sync {
@@ -30,84 +29,44 @@ pub trait CheatSheetCache: Send + Sync {
     fn write(&self, published: &str) -> Result<(), CheatError>;
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Published {
-    format: u32,
-    sheets: Vec<Value>,
+impl PublishedEntry for CheatSheet {
+    const FORMAT: u32 = CHEAT_SHEET_FORMAT;
+    const LIST: &'static str = "sheets";
+    const TWO: &'static str = "sheets";
+
+    fn work(&self) -> &str {
+        &self.work
+    }
+
+    fn revision(&self) -> u32 {
+        self.revision
+    }
+
+    fn check(&self) -> Result<(), String> {
+        self.validate().map_err(|problem| problem.to_string())
+    }
+
+    /// A cheat or an engine this launcher does not know is left out, and a
+    /// sheet with nothing left is skipped.
+    fn usable(mut value: Value) -> Option<Self> {
+        keep::<Cheat>(&mut value, "cheats");
+        keep::<GameEngine>(&mut value, "engines");
+        let sheet = serde_json::from_value::<Self>(value).ok()?;
+        (!sheet.engines.is_empty() && sheet.check().is_ok()).then_some(sheet)
+    }
 }
 
 /// The published file for `sheets`: one line a work, in the order of the
 /// work codes, so a change to one sheet changes one line.
 pub fn publish(sheets: &[CheatSheet]) -> Result<String, String> {
-    let mut by_work = sheets.iter().collect::<Vec<_>>();
-    by_work.sort_by(|a, b| a.work.cmp(&b.work));
-    let mut lines = Vec::new();
-    for pair in by_work.windows(2) {
-        if pair[0].work == pair[1].work {
-            return Err(format!("{} has two sheets", pair[0].work));
-        }
-    }
-    for sheet in by_work {
-        sheet
-            .validate()
-            .map_err(|problem| format!("{}: {problem}", sheet.work))?;
-        lines.push(serde_json::to_string(sheet).map_err(|error| error.to_string())?);
-    }
-    Ok(format!(
-        "{{\"format\":{CHEAT_SHEET_FORMAT},\"sheets\":[\n{}\n]}}\n",
-        lines.join(",\n")
-    ))
+    published::publish(sheets)
 }
 
 /// Every sheet of a published file, each exactly as the launcher reads
 /// sheets. For the file the launcher is built with and for the tool that
 /// writes it.
 pub fn read_exact(published: &str) -> Result<Vec<CheatSheet>, String> {
-    let mut works = HashMap::new();
-    let mut sheets = Vec::new();
-    for value in parts(published)? {
-        let sheet =
-            serde_json::from_value::<CheatSheet>(value).map_err(|error| error.to_string())?;
-        sheet
-            .validate()
-            .map_err(|problem| format!("{}: {problem}", sheet.work))?;
-        if works.insert(sheet.work.clone(), ()).is_some() {
-            return Err(format!("{} has two sheets", sheet.work));
-        }
-        sheets.push(sheet);
-    }
-    Ok(sheets)
-}
-
-/// The sheets of a fetched file this launcher can use. A newer launcher's
-/// file may hold what this one does not know: such a cheat or engine is
-/// left out, and a sheet with nothing left is skipped.
-fn read_usable(published: &str) -> Result<HashMap<String, CheatSheet>, String> {
-    let mut sheets = HashMap::<String, CheatSheet>::new();
-    for mut value in parts(published)? {
-        keep::<Cheat>(&mut value, "cheats");
-        keep::<GameEngine>(&mut value, "engines");
-        let Ok(sheet) = serde_json::from_value::<CheatSheet>(value) else {
-            continue;
-        };
-        let newest = sheets
-            .get(&sheet.work)
-            .is_none_or(|other| other.revision < sheet.revision);
-        if newest && !sheet.engines.is_empty() && sheet.validate().is_ok() {
-            sheets.insert(sheet.work.clone(), sheet);
-        }
-    }
-    Ok(sheets)
-}
-
-fn parts(published: &str) -> Result<Vec<Value>, String> {
-    let published =
-        serde_json::from_str::<Published>(published).map_err(|error| error.to_string())?;
-    if published.format != CHEAT_SHEET_FORMAT {
-        return Err(format!("format {} is not known", published.format));
-    }
-    Ok(published.sheets)
+    published::read_exact(published)
 }
 
 fn keep<T: serde::de::DeserializeOwned>(sheet: &mut Value, list: &str) {
@@ -126,8 +85,7 @@ pub struct SheetsUpdate {
 }
 
 pub struct CheatSheetShelf {
-    built_in: HashMap<String, CheatSheet>,
-    fetched: RwLock<HashMap<String, CheatSheet>>,
+    sheets: Newest<CheatSheet>,
     checked_at: RwLock<Option<String>>,
     cache: Arc<dyn CheatSheetCache>,
     source: Arc<dyn CheatSheetSource>,
@@ -140,21 +98,8 @@ impl CheatSheetShelf {
         cache: Arc<dyn CheatSheetCache>,
         source: Arc<dyn CheatSheetSource>,
     ) -> Result<Self, String> {
-        let built_in = read_exact(built_in)?
-            .into_iter()
-            .map(|sheet| (sheet.work.clone(), sheet))
-            .collect();
-        // A copy that cannot be read is as good as none: the next look at
-        // the published sheets replaces it.
-        let fetched = cache
-            .read()
-            .ok()
-            .flatten()
-            .and_then(|published| read_usable(&published).ok())
-            .unwrap_or_default();
         Ok(Self {
-            built_in,
-            fetched: RwLock::new(fetched),
+            sheets: Newest::new(built_in, cache.read().ok().flatten())?,
             checked_at: RwLock::new(None),
             cache,
             source,
@@ -164,47 +109,22 @@ impl CheatSheetShelf {
     /// Fetches the published sheets and keeps them for the next start.
     pub fn update(&self, now: &str) -> Result<SheetsUpdate, CheatError> {
         let published = self.source.fetch()?;
-        let sheets = read_usable(&published).map_err(CheatError::Sheets)?;
-        let mut changed = {
-            let fetched = self.fetched.read().expect("cheat sheets lock");
-            sheets
-                .keys()
-                .chain(fetched.keys())
-                .filter(|work| {
-                    self.newest(work, sheets.get(*work)) != self.newest(work, fetched.get(*work))
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        changed.sort();
-        changed.dedup();
-        self.cache.write(&published)?;
-        let update = SheetsUpdate {
-            sheets: sheets.len(),
-            changed,
-        };
-        *self.fetched.write().expect("cheat sheets lock") = sheets;
+        let look = self
+            .sheets
+            .take(&published, CheatError::Sheets, |published| {
+                self.cache.write(published)
+            })?;
         *self.checked_at.write().expect("cheat sheets lock") = Some(now.to_owned());
-        Ok(update)
-    }
-
-    /// Of the sheet built in and a fetched one, the later revision; the
-    /// built-in one when they are the same.
-    fn newest<'a>(&'a self, work: &str, fetched: Option<&'a CheatSheet>) -> Option<&'a CheatSheet> {
-        match (self.built_in.get(work), fetched) {
-            (Some(built_in), Some(fetched)) if fetched.revision > built_in.revision => {
-                Some(fetched)
-            }
-            (Some(built_in), _) => Some(built_in),
-            (None, fetched) => fetched,
-        }
+        Ok(SheetsUpdate {
+            sheets: look.entries,
+            changed: look.changed,
+        })
     }
 }
 
 impl CheatSheets for CheatSheetShelf {
     fn sheet(&self, work: &str) -> Option<CheatSheet> {
-        let fetched = self.fetched.read().expect("cheat sheets lock");
-        self.newest(work, fetched.get(work)).cloned()
+        self.sheets.entry(work)
     }
 
     fn checked_at(&self) -> Option<String> {

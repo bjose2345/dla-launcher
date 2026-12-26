@@ -61,11 +61,49 @@ describe("key bindings", () => {
     expect(conflictsWith(resolved, "videoPlayPause", "arrowright")).toBe("videoSkipForward");
   });
 
+  it("gives both players the same keys, and the audio page its panel and pictures besides", () => {
+    const resolved = resolveBindings({});
+    const keysOf = (scope: "audio" | "video") => bindingActions
+      .filter((action) => action.scope === scope)
+      .map((action) => [action.id.slice(scope.length), action.labelKey, action.defaults]);
+
+    const shared = keysOf("video");
+    expect(shared.map(([action, , defaults]) => [action, defaults])).toEqual([
+      ["PlayPause", ["space", "k"]],
+      ["SkipBack", ["arrowleft", "j"]],
+      ["SkipForward", ["arrowright", "l"]],
+      ["VolumeUp", ["arrowup", "ctrl+arrowup"]],
+      ["VolumeDown", ["arrowdown", "ctrl+arrowdown"]],
+      ["Mute", ["m"]],
+      ["Next", ["n"]],
+      ["Previous", ["p"]],
+      ["Shuffle", ["r"]],
+      ["Repeat", ["shift+l"]],
+      ["Faster", ["plus", "]"]],
+      ["Slower", ["-", "["]],
+      ["NormalSpeed", ["=", "backspace"]],
+      ["Subtitles", ["c", "v"]],
+      ["Fullscreen", ["f"]],
+    ]);
+    expect(keysOf("audio")).toEqual([
+      ["TogglePanel", "settings.action.togglePanel", ["t"]],
+      ["PreviousPicture", "settings.action.previousPicture", ["pageup"]],
+      ["NextPicture", "settings.action.nextPicture", ["pagedown"]],
+      ...shared,
+    ]);
+    for (const action of bindingActions.filter(({ scope }) => scope === "audio" || scope === "video")) {
+      for (const combo of action.defaults) {
+        expect(bindingConflicts(resolved, action.id, combo)).toEqual([]);
+      }
+    }
+  });
+
   it("treats playback as always live, so it conflicts across scopes", () => {
     const resolved = resolveBindings({});
 
     expect(conflictsWith(resolved, "videoPlayPause", "ctrl+space")).toBe("playPause");
-    expect(conflictsWith(resolved, "playPause", "space")).toBe("videoPlayPause");
+    expect(bindingConflicts(resolved, "playPause", "space").map((action) => action.id))
+      .toEqual(["audioPlayPause", "videoPlayPause", "readerScrollForward"]);
   });
 
   it("lets the video player and the reader share a key", () => {
@@ -88,10 +126,11 @@ describe("key bindings", () => {
   it("takes a global key from every overlapping scope", () => {
     const resolved = resolveBindings({});
     expect(bindingConflicts(resolved, "toggleSidebar", "arrowleft").map((action) => action.id))
-      .toEqual(["videoSkipBack", "readerPreviousPage"]);
+      .toEqual(["audioSkipBack", "videoSkipBack", "readerPreviousPage"]);
 
     const after = resolveBindings(assignBinding({}, resolved, "toggleSidebar", 0, "arrowleft"));
     expect(bindingsForAction(after, "toggleSidebar")).toEqual(["arrowleft"]);
+    expect(bindingsForAction(after, "audioSkipBack")).toEqual(["j"]);
     expect(bindingsForAction(after, "videoSkipBack")).toEqual(["j"]);
     expect(bindingsForAction(after, "readerPreviousPage")).toEqual([]);
   });
@@ -111,6 +150,28 @@ describe("key bindings", () => {
     expect(bindingsForAction(resolved, "toggleSidebar")).toEqual(["arrowleft"]);
     expect(bindingsForAction(resolved, "videoSkipBack")).toEqual(["j"]);
     expect(bindingsForAction(resolved, "readerPreviousPage")).toEqual([]);
+  });
+
+  it("keeps a key stored before a new default took it, and never gives it to two actions", () => {
+    const stored = sanitizeOverrides({
+      audioPreviousPicture: ["arrowleft", "a"],
+      audioFullscreen: ["n"],
+      videoSubtitles: ["r"],
+    });
+    const resolved = resolveBindings(stored);
+
+    expect(bindingsForAction(resolved, "audioPreviousPicture")).toEqual(["arrowleft", "a"]);
+    expect(bindingsForAction(resolved, "audioSkipBack")).toEqual(["j"]);
+    expect(bindingsForAction(resolved, "audioFullscreen")).toEqual(["n"]);
+    expect(bindingsForAction(resolved, "audioNext")).toEqual([]);
+    expect(bindingsForAction(resolved, "videoNext")).toEqual(["n"]);
+    expect(bindingsForAction(resolved, "videoShuffle")).toEqual([]);
+    for (const scope of ["audio", "video"]) {
+      const live = bindingActions
+        .filter((action) => [scope, "playback", "global"].includes(action.scope))
+        .flatMap((action) => bindingsForAction(resolved, action.id));
+      expect(new Set(live).size).toBe(live.length);
+    }
   });
 
   it("does not duplicate a shortcut inside one action", () => {

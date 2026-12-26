@@ -1,5 +1,7 @@
-/* The full-screen audio player (AudioPlayer.tsx): the work's artwork with the
-   waveform or the analyser over it, and the track list beside it. */
+/* The full-screen audio player (AudioPlayerPage.tsx): the work's cover or one
+   of its pictures (AudioStagePicture.tsx) with the waveform or the analyser
+   over it, and beside it a drawer of tabs: the tracks, the sound room
+   (SoundRoomPanel.tsx) and the pictures (AudioPicturesPanel.tsx). */
 .audio-player {
   position: relative;
   display: flex;
@@ -70,34 +72,244 @@
   color: var(--color-base-content);
 }
 
+/* The stage fills the workspace and the panel is a drawer over its right
+   side (its bottom at 960px and below). Hiding the panel only moves the
+   drawer (a transform) and fades between the picture's box beside it and its
+   box over the whole stage, neither of which changes size; nothing is laid
+   out again while it moves except the view with the waveform, which takes
+   the new width once, faded out meanwhile. */
 .audio-player-workspace {
-  display: grid;
+  --audio-drawer-width: 340px;
+  --audio-drawer-gap: 18px;
+  --audio-drawer-space: calc(var(--audio-drawer-width) + var(--audio-drawer-gap));
+  --audio-drawer-time: 320ms;
+  --audio-drawer-ease: cubic-bezier(0.2, 0.75, 0.25, 1);
+
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
-  grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
-  gap: 18px;
-  padding: 0 18px 18px;
+  margin: 0 18px 18px;
+  overflow: hidden;
 }
 
 .audio-player-stage {
-  position: relative;
-  min-height: 0;
+  position: absolute;
+  inset: 0;
+}
+
+.audio-player-picture {
+  position: absolute;
+  inset: 0;
   overflow: hidden;
   background: var(--color-base-300);
   clip-path: var(--app-notch);
+  container-type: size;
 }
 
-.audio-player-stage .library-artwork .work-card-image img {
+.audio-player-picture.is-framed {
+  right: var(--audio-drawer-space);
+  transition: visibility 0s;
+}
+
+.audio-player-picture.is-whole {
+  background: #08080c;
+  transition:
+    opacity var(--audio-drawer-time) ease,
+    visibility 0s;
+}
+
+.audio-player-workspace[data-panel="hidden"] .audio-player-picture.is-framed {
+  visibility: hidden;
+  transition: visibility 0s linear var(--audio-drawer-time);
+}
+
+.audio-player-workspace[data-panel="shown"] .audio-player-picture.is-whole {
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity var(--audio-drawer-time) ease,
+    visibility 0s linear var(--audio-drawer-time);
+}
+
+/* A new picture fades in over the last one once it has loaded. */
+.audio-player-picture-layer {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 700ms ease;
+}
+
+.audio-player-picture-layer.is-ready {
+  opacity: 1;
+}
+
+.audio-player-picture-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* The picture itself over its thumbnail, shown once it has loaded. */
+.audio-player-picture-image.is-full {
+  opacity: 0;
+  transition: opacity 250ms ease;
+}
+
+.audio-player-picture-image.is-full.is-loaded {
+  opacity: 1;
+}
+
+.audio-player-picture .library-artwork .work-card-image {
+  background: transparent;
+  animation: none;
+}
+
+/* How a picture sits in its box is the layer's data-fit
+   (AudioStagePicture.tsx): it fills the box, or shows whole over its own
+   blur; with "Move slowly" it fills the box and zooms gently, or drifts
+   along the side filling cuts, from the top (or left) end and back. The
+   frame holds both copies of the picture, so the picture itself replaces
+   its thumbnail without moving. Only the frame's transform animates, and
+   only once the layer can be drawn, so a new picture starts at its start;
+   it holds its place while the work does not play. */
+.audio-player-picture-frame {
+  --audio-picture-ease: cubic-bezier(0.37, 0, 0.63, 1);
+
+  position: absolute;
+  inset: 0;
+  animation-duration: 30s;
+  animation-timing-function: var(--audio-picture-ease);
+  animation-iteration-count: infinite;
+  animation-direction: alternate;
+}
+
+.audio-player-picture:not([data-playing]) .audio-player-picture-frame {
+  animation-play-state: paused;
+}
+
+.audio-player-picture-layer:is([data-fit="fill"], [data-fit="zoom"]) .audio-player-picture-frame img {
   object-position: center 28%;
+}
+
+.audio-player-picture-layer[data-fit="whole"] {
+  background: #08080c;
+}
+
+.audio-player-picture-layer[data-fit="whole"] .audio-player-picture-frame img {
+  object-fit: contain;
+}
+
+.audio-player-picture-layer[data-fit="zoom"] > .audio-player-picture-frame {
+  transform-origin: 50% 28%;
+}
+
+.audio-player-picture-layer.is-ready[data-fit="zoom"] > .audio-player-picture-frame {
+  animation-name: audio-player-picture-zoom;
+}
+
+.audio-player-picture-layer[data-fit="drift-y"] > .audio-player-picture-frame {
+  right: auto;
+  bottom: auto;
+  width: 100%;
+  height: auto;
+  aspect-ratio: var(--audio-picture-shape);
+}
+
+.audio-player-picture-layer[data-fit="drift-x"] > .audio-player-picture-frame {
+  right: auto;
+  bottom: auto;
+  width: auto;
+  height: 100%;
+  aspect-ratio: var(--audio-picture-shape);
+}
+
+.audio-player-picture-layer.is-ready[data-fit="drift-y"] > .audio-player-picture-frame {
+  animation-name: audio-player-picture-drift-y;
+  animation-duration: var(--audio-picture-pace);
+}
+
+.audio-player-picture-layer.is-ready[data-fit="drift-x"] > .audio-player-picture-frame {
+  animation-name: audio-player-picture-drift-x;
+  animation-duration: var(--audio-picture-pace);
+}
+
+@keyframes audio-player-picture-zoom {
+  to {
+    transform: scale(1.04);
+  }
+}
+
+@keyframes audio-player-picture-drift-y {
+  to {
+    transform: translateY(calc(100cqh - 100%));
+  }
+}
+
+@keyframes audio-player-picture-drift-x {
+  to {
+    transform: translateX(calc(100cqw - 100%));
+  }
+}
+
+/* Around the whole picture: the same picture, blurred, as the library hero's
+   backdrop does. */
+.audio-player-picture-blur {
+  position: absolute;
+  inset: -48px;
+  opacity: 0.55;
+  filter: blur(28px) saturate(1.3);
 }
 
 .audio-player-shade {
   position: absolute;
+  z-index: 2;
   inset: 0;
   background:
     linear-gradient(to top, rgb(0 0 0 / 74%), transparent 45%),
     linear-gradient(to bottom, rgb(0 0 0 / 30%), transparent 30%);
   pointer-events: none;
+}
+
+.audio-player-view {
+  --audio-visualizer-bottom: clamp(26px, 6%, 54px);
+  --audio-visualizer-height: clamp(110px, 24%, 168px);
+
+  position: absolute;
+  z-index: 5;
+  inset: 0 var(--audio-drawer-space) 0 0;
+}
+
+.audio-player-view.is-tall {
+  --audio-visualizer-height: clamp(200px, 52%, 340px);
+}
+
+.audio-player-workspace[data-panel="hidden"] .audio-player-view {
+  right: 0;
+}
+
+/* Two names for one fade, so each move of the drawer starts it again. */
+.audio-player-workspace[data-moved][data-panel="shown"] .audio-player-view {
+  animation: audio-player-view-settle-a 440ms ease-out;
+}
+
+.audio-player-workspace[data-moved][data-panel="hidden"] .audio-player-view {
+  animation: audio-player-view-settle-b 440ms ease-out;
+}
+
+@keyframes audio-player-view-settle-a {
+  0%,
+  40% {
+    opacity: 0;
+  }
+}
+
+@keyframes audio-player-view-settle-b {
+  0%,
+  40% {
+    opacity: 0;
+  }
 }
 
 .audio-player-error {
@@ -109,14 +321,12 @@
 }
 
 .audio-player-visualizer-stage {
-  --library-visualizer-time-row: calc(0.66rem + 7px);
-
   position: absolute;
   z-index: 5;
   right: 24px;
-  bottom: clamp(26px, 6%, 54px);
+  bottom: var(--audio-visualizer-bottom);
   left: 24px;
-  height: clamp(110px, 24%, 168px);
+  height: var(--audio-visualizer-height);
 }
 
 .audio-player-visualizer-layer {
@@ -140,59 +350,1097 @@
   filter: blur(0);
 }
 
-.audio-player-visualizer-stage.is-tall {
-  height: clamp(200px, 52%, 340px);
+/* The subtitle line sits just above the visual, in the part of the stage
+   that shows, so it stays when the drawer slides away and never covers the
+   waveform it would otherwise take the pointer from. It starts no higher
+   than 40% up the stage, which the usual visual never reaches: over a tall
+   visual it covers the visual's top rather than climb onto the picture's
+   face. */
+.audio-subtitle-line {
+  position: absolute;
+  z-index: 6;
+  right: 24px;
+  bottom: min(calc(var(--audio-visualizer-bottom) + var(--audio-visualizer-height) + 14px), 40%);
+  left: 24px;
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  pointer-events: none;
+  text-align: center;
 }
 
-.audio-player-visual-menu {
+.audio-subtitle-text {
+  max-width: min(46rem, 100%);
+  margin: 0;
+  padding: 0.28em 0.7em;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 44%);
+  color: #fff;
+  font-size: clamp(0.95rem, 1.5vw, 1.3rem);
+  font-weight: 600;
+  line-height: 1.42;
+  overflow-wrap: anywhere;
+  text-shadow:
+    0 1px 2px rgb(0 0 0 / 85%),
+    0 0 12px rgb(0 0 0 / 55%);
+  white-space: pre-line;
+  animation: audio-subtitle-in 160ms ease-out;
+}
+
+.audio-subtitle-text.is-japanese {
+  color: rgb(255 255 255 / 88%);
+  font-size: clamp(0.76rem, 1.1vw, 0.98rem);
+  font-weight: 500;
+}
+
+/* The romaji under its Japanese, in the same box, so three rows take the
+   room of little more than two. */
+.audio-subtitle-reading {
+  display: block;
+  color: rgb(255 255 255 / 82%);
+  font-size: max(0.78em, 0.72rem);
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+@keyframes audio-subtitle-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* The visual menu and the drawer's switch, in the corner of the stage that
+   shows; they ride with the drawer. */
+.audio-player-stage-controls {
   position: absolute;
   z-index: 7;
   top: 14px;
   right: 14px;
+  display: flex;
+  gap: 8px;
+  transform: translateX(calc(-1 * var(--audio-drawer-space)));
+  transition: transform var(--audio-drawer-time) var(--audio-drawer-ease);
 }
 
-.audio-player-visual-menu .media-dock-menu > button {
+.audio-player-workspace[data-panel="hidden"] .audio-player-stage-controls {
+  transform: none;
+}
+
+.audio-player-visual-menu .media-dock-menu > button,
+.audio-player-stage-button {
+  display: grid;
   width: 36px;
   height: 36px;
-  color: var(--color-base-content);
+  place-items: center;
+  padding: 0;
   border: 1px solid color-mix(in oklch, var(--color-base-content) 18%, transparent);
+  border-radius: 999px;
   background: color-mix(in oklch, var(--color-base-200) 84%, transparent);
   box-shadow: 0 10px 28px -18px rgb(0 0 0 / 90%);
+  color: var(--color-base-content);
+  cursor: pointer;
   backdrop-filter: blur(16px);
 }
 
+.audio-player-stage-button:hover {
+  border-color: color-mix(in oklch, var(--color-accent) 50%, transparent);
+  color: var(--color-accent);
+}
+
+.audio-player-stage-button:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.audio-player-stage-button svg {
+  width: 16px;
+  height: 16px;
+}
+
+.audio-player-panel-toggle .is-narrow {
+  display: none;
+}
+
+/* Previous and next picture while the drawer is hidden: at the sides, so the
+   strip above the waveform stays free. */
+.audio-player-picture-step {
+  position: absolute;
+  z-index: 7;
+  top: 50%;
+  width: 42px;
+  height: 42px;
+  margin-top: -21px;
+  animation: audio-player-step-in 240ms ease-out;
+}
+
+.audio-player-picture-step.is-previous {
+  left: 14px;
+}
+
+.audio-player-picture-step.is-next {
+  right: 14px;
+}
+
+.audio-player-picture-step svg {
+  width: 20px;
+  height: 20px;
+}
+
+@keyframes audio-player-step-in {
+  from {
+    opacity: 0;
+  }
+}
+
 .audio-player-queue {
+  position: absolute;
+  z-index: 10;
+  top: 0;
+  right: 0;
+  bottom: 0;
   display: flex;
   flex-direction: column;
+  width: var(--audio-drawer-width);
   min-height: 0;
   border: 1px solid var(--app-border);
   background: var(--app-panel);
   clip-path: var(--app-notch-sm);
+  transition:
+    transform var(--audio-drawer-time) var(--audio-drawer-ease),
+    visibility 0s;
+  will-change: transform;
 }
 
-.audio-player-queue > header {
+.audio-player-workspace[data-panel="hidden"] .audio-player-queue {
+  visibility: hidden;
+  transform: translateX(calc(100% + var(--audio-drawer-gap)));
+  transition:
+    transform var(--audio-drawer-time) var(--audio-drawer-ease),
+    visibility 0s linear var(--audio-drawer-time);
+}
+
+.audio-player-tab-row {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  padding: 13px 15px 11px;
+  flex: none;
+  min-width: 0;
   border-bottom: 1px solid var(--app-border);
+}
+
+/* Room for four icons and two open names at the narrowest panel. Where a long
+   name still has none, the selected tab's name gives way to the pointed one's. */
+.audio-player-tabs {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* The drawer into a window of its own, at the end of the tab row. */
+.audio-player-detach {
+  display: grid;
+  flex: none;
+  width: 34px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--app-border);
+  background: transparent;
   color: var(--app-subtle);
+  cursor: pointer;
+}
+
+.audio-player-detach:hover {
+  background: color-mix(in oklch, var(--color-base-content) 5%, transparent);
+  color: var(--color-accent);
+}
+
+.audio-player-detach:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+.audio-player-detach svg {
+  width: 15px;
+  height: 15px;
+}
+
+.audio-player-tabs button {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  min-width: 0;
+  height: 40px;
+  padding: 0 5px;
+  border: 0;
+  background: transparent;
+  color: var(--app-muted);
+  cursor: pointer;
+  font: inherit;
   font-size: 0.6rem;
   font-weight: 900;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
+  white-space: nowrap;
 }
 
-.audio-player-queue > header strong {
+.audio-player-tabs button[data-open] {
+  flex-shrink: 1;
+}
+
+.audio-player-tabs:has([data-pointed]) button[data-open]:not([data-pointed]) {
+  flex-shrink: 1000;
+}
+
+.audio-player-tabs svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+
+.audio-player-tab-name {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-columns 160ms ease-out,
+    opacity 160ms ease-out;
+}
+
+[data-open] > .audio-player-tab-name {
+  grid-template-columns: 1fr;
+  opacity: 1;
+}
+
+.audio-player-tab-name > span {
+  min-width: 0;
+  overflow: hidden;
+  padding-left: 5px;
+  text-overflow: ellipsis;
+}
+
+.audio-player-tabs button:hover {
+  background: color-mix(in oklch, var(--color-base-content) 5%, transparent);
   color: var(--color-base-content);
 }
 
-.audio-player-queue ol {
+.audio-player-tabs button:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+.audio-player-tabs button[aria-selected="true"] {
+  color: var(--color-base-content);
+  box-shadow: inset 0 -2px 0 var(--color-primary);
+}
+
+.audio-player-tabs button[aria-selected="true"] > svg {
+  color: var(--color-primary);
+}
+
+.audio-player-tabs button strong {
+  flex: none;
+  margin-left: 4px;
+  color: var(--color-base-content);
+}
+
+.audio-player-tab-dot {
+  flex: none;
+  width: 6px;
+  margin-left: 4px;
+  height: 6px;
+  align-self: center;
+  background: var(--color-primary);
+  clip-path: polygon(2px 0, 100% 0, calc(100% - 2px) 100%, 0 100%);
+}
+
+.audio-player-panel {
   flex: 1 1 auto;
   min-height: 0;
+  overflow-y: auto;
+}
+
+/* One line: a long name is cut in its middle. */
+.middle-cut-name {
+  display: flex;
+  min-width: 0;
+  font-weight: 700;
+  white-space: pre;
+}
+
+.middle-cut-name > span:not(.middle-cut-name-whole) {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.middle-cut-name > .is-end[aria-hidden]:last-of-type,
+.audio-list-track small > .is-end[aria-hidden]:last-of-type {
+  flex: none;
+  max-width: 60%;
+}
+
+/* Where a track was searched for, the name gives way around what was found. */
+.middle-cut-name > mark,
+.audio-list-track small > mark {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 3px;
+  background: color-mix(in oklab, var(--color-primary) 38%, transparent);
+  color: var(--color-base-content);
+  text-overflow: ellipsis;
+}
+
+.middle-cut-name:has(> mark) {
+  overflow: hidden;
+}
+
+.middle-cut-name-tooltip {
+  padding: 7px 10px;
+  border: 1px solid var(--app-border);
+  background: var(--color-base-100);
+  box-shadow: 0 12px 34px rgb(0 0 0 / 38%);
+  color: var(--color-base-content);
+  font-size: 0.7rem;
+  font-weight: 500;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  white-space: normal;
+}
+
+.middle-cut-name-tooltip small {
+  display: block;
+  color: var(--app-muted);
+  font-size: 0.64rem;
+}
+
+/* The Tracks tab (ADR 0117): the work's files and the player's list. */
+.audio-tracks {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.audio-tracks-head {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  flex: none;
+  container: audio-tracks-head / inline-size;
+  background: var(--app-panel);
+}
+
+.audio-tracks-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  container: audio-tracks-bar / inline-size;
+  height: 40px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--app-border);
+}
+
+.audio-tracks-bar [role="tablist"] {
+  display: flex;
+  /* All of the room it can give comes before any of the buttons'. */
+  flex: 1 1000000 auto;
+  align-self: stretch;
+  min-width: min-content;
+}
+
+/* Where a grown side of the switch leaves no room for the search button beside
+   it, that wraps out of sight until the switch is small again. */
+.audio-tracks-tools {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap-reverse;
+  align-content: flex-end;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0 4px;
+  min-width: min-content;
+  height: 39px;
+  overflow: hidden;
+}
+
+.audio-tracks-tools > * {
+  margin-block: 5px;
+}
+
+.audio-tracks-find {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--color-base-content) 7%, transparent);
+  color: var(--app-muted);
+}
+
+.audio-tracks-find:focus-within {
+  outline: 1px solid var(--color-primary);
+}
+
+.audio-tracks .audio-tracks-find input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--color-base-content);
+  font: inherit;
+  font-size: 0.74rem;
+}
+
+.audio-tracks .audio-tracks-find input:focus-visible {
+  outline: none;
+}
+
+.audio-tracks-find input::-webkit-search-cancel-button {
+  display: none;
+}
+
+/* Its box is in line with those of the outermost rows. */
+.audio-select-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 34px;
+  padding: 0 14px 0 32px;
+  border-bottom: 1px solid var(--app-border);
+  font-size: 0.72rem;
+}
+
+.audio-tracks:not(:has(.has-carets)) .audio-select-row {
+  padding-left: 16px;
+}
+
+.audio-select-row label {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+/* A long note takes the room of the words, which stay the name of the box. */
+@container audio-tracks-head (max-width: 330px) {
+  .audio-select-row:has(.is-note) label > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+.audio-select-row > span {
+  min-width: 0;
+  color: var(--app-muted);
+  font-size: 0.66rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  text-align: right;
+}
+
+.audio-tracks button {
+  border: 0;
+  background: transparent;
+  color: var(--color-base-content);
+  cursor: pointer;
+  font: inherit;
+}
+
+.audio-tracks button:disabled {
+  cursor: default;
+}
+
+.audio-tracks :is(button, input, [role="treeitem"]):focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+.audio-tracks-bar button {
+  flex: none;
+  padding: 0 10px;
+  color: var(--app-muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* Where a tab's number has no room beside the name, it wraps out of sight
+   whole, and the name is never cut. */
+.audio-tracks-bar [role="tab"] {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  column-gap: 0.25em;
+  min-width: min-content;
+  padding: 0 6px;
+  overflow: hidden;
+}
+
+.audio-tracks-bar [role="tab"] > span {
+  line-height: 39px;
+}
+
+.audio-tracks-bar button:hover:not(:disabled) {
+  color: var(--color-base-content);
+}
+
+.audio-tracks-bar button:disabled {
+  opacity: 0.45;
+}
+
+.audio-tracks-bar [aria-selected="true"] {
+  color: var(--color-base-content);
+  box-shadow: inset 0 -2px 0 var(--color-primary);
+}
+
+.audio-tracks-bar :is(.audio-tracks-tools, .audio-tracks-find) > button,
+.audio-tracks-bar > button {
+  height: 28px;
+}
+
+/* Boxed and smaller than the tabs, so that it is not taken for two more. */
+.audio-tracks-bar .audio-select-switch {
+  flex: none;
+}
+
+.audio-tracks-bar .audio-select-switch button {
+  gap: 0;
+  height: 24px;
+  padding: 0 6px;
+  font-size: 0.64rem;
+}
+
+.audio-tracks-bar .audio-select-switch svg {
+  width: 12px;
+  height: 12px;
+}
+
+.audio-select-word {
+  display: grid;
+  grid-template-columns: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-columns 180ms cubic-bezier(0, 0, 0.2, 1),
+    opacity 180ms cubic-bezier(0, 0, 0.2, 1);
+}
+
+/* The mouse comes before the keyboard, so that there is one word at most. */
+.audio-select-switch button:hover .audio-select-word,
+.audio-select-switch:not(:hover) button:focus-visible .audio-select-word {
+  grid-template-columns: 1fr;
+  opacity: 1;
+}
+
+.audio-select-word > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.audio-select-word > span > span,
+.audio-select-word > span::after {
+  display: block;
+  padding: 0 4px 0 5px;
+}
+
+/* Both sides grow by the longer word. Otherwise the edge of the side with the
+   shorter one could leave the mouse that moves on to it. */
+.audio-select-word > span::after {
+  height: 0;
+  content: attr(data-other);
+  visibility: hidden;
+}
+
+.audio-tracks-bar button.is-icon {
+  display: grid;
+  width: 28px;
+  place-items: center;
+  padding: 0;
+}
+
+.audio-tracks-bar svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* The narrowest drawer window, less its scroll bar. */
+@container audio-tracks-bar (max-width: 300px) {
+  .audio-tracks-bar [role="tablist"] {
+    margin-left: -4px;
+  }
+
+  .audio-tracks-bar [role="tab"] {
+    padding: 0 4px;
+  }
+
+  .audio-tracks-tools {
+    column-gap: 2px;
+    margin-right: -4px;
+  }
+
+  .audio-tracks-bar .audio-tracks-tools > button {
+    padding: 0 6px;
+  }
+
+  .audio-tracks-bar .audio-tracks-tools > button.is-icon {
+    width: 24px;
+    padding: 0;
+  }
+
+  .audio-tracks-bar .audio-select-switch button {
+    font-size: 0.6rem;
+  }
+}
+
+.audio-tracks-text {
+  margin: 0;
+  padding: 12px 16px;
+  color: var(--app-muted);
+  font-size: 0.68rem;
+}
+
+.audio-tracks-text.is-late {
+  animation: audio-tracks-late 0s 300ms both;
+}
+
+@keyframes audio-tracks-late {
+  from {
+    visibility: hidden;
+  }
+}
+
+.audio-tracks input[type="checkbox"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--color-primary);
+  cursor: pointer;
+}
+
+/* Over the end of the list, without room of its own. */
+.audio-tracks-note {
+  position: sticky;
+  z-index: 2;
+  bottom: 0;
+  height: 0;
+  margin-top: auto;
+}
+
+.audio-tracks-note span {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  max-width: calc(100% - 24px);
+  width: max-content;
+  padding: 7px 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--color-base-content) 8%, var(--app-panel));
+  box-shadow: 0 6px 18px rgb(0 0 0 / 35%);
+  font-size: 0.7rem;
+  font-weight: 700;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+.audio-select-bar {
+  position: sticky;
+  z-index: 2;
+  bottom: 0;
+  display: flex;
+  flex: none;
+  gap: 8px;
+  margin-top: auto;
+  padding: 10px 12px;
+  border-top: 1px solid var(--app-border);
+  background: var(--app-panel);
+}
+
+.audio-select-bar button {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--app-border);
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.audio-select-bar button:hover:not(:disabled) {
+  border-color: color-mix(in oklch, var(--color-primary) 60%, transparent);
+}
+
+.audio-select-bar button:disabled {
+  opacity: 0.45;
+}
+
+.audio-select-bar button svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.audio-list {
+  padding: 6px 8px;
+  user-select: none;
+}
+
+.audio-list > [role="listitem"] {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 46px;
+  padding-right: 2px;
+  border-radius: 8px;
+  contain-intrinsic-size: auto 46px;
+  content-visibility: auto;
+}
+
+.audio-list > [role="listitem"]:hover {
+  background: color-mix(in oklab, var(--color-base-content) 6%, transparent);
+}
+
+.audio-list.is-moving {
+  cursor: grabbing;
+}
+
+.audio-list.is-moving > [role="listitem"]:not(.is-held) {
+  background: none;
+  transition: transform 140ms ease-out;
+}
+
+.audio-list > .is-held {
+  z-index: 1;
+  background: color-mix(in oklab, var(--color-base-content) 10%, var(--app-panel));
+  box-shadow: 0 6px 18px rgb(0 0 0 / 35%);
+}
+
+.audio-list :is(.audio-list-handle, .audio-list-remove) {
+  display: grid;
+  flex: none;
+  width: 26px;
+  height: 34px;
+  place-items: center;
+  padding: 0;
+  color: var(--app-muted);
+}
+
+.audio-list .audio-list-handle {
+  align-self: stretch;
+  height: auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+.audio-list.is-moving .audio-list-handle {
+  cursor: grabbing;
+}
+
+.audio-list :is(.audio-list-handle, .audio-list-remove):hover {
+  color: var(--color-base-content);
+}
+
+.audio-list :is(.audio-list-handle, .audio-list-remove) svg {
+  width: 15px;
+  height: 15px;
+}
+
+.audio-list .audio-list-track {
+  display: grid;
+  flex: 1 1 auto;
+  align-content: center;
+  gap: 2px;
+  align-self: stretch;
+  min-width: 0;
+  padding: 0 4px;
+  font-size: 0.74rem;
+  text-align: left;
+}
+
+.audio-list .audio-list-track small {
+  overflow: hidden;
+  color: var(--app-muted);
+  font-size: 0.62rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audio-list .audio-list-track small:has(> mark) {
+  display: flex;
+  white-space: pre;
+}
+
+.audio-list .audio-list-track:first-child {
+  padding-left: 10px;
+}
+
+.audio-list-track small > span:not(.middle-cut-name-whole) {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.audio-list .audio-list-length {
+  flex: none;
+  color: var(--app-muted);
+  font-size: 0.64rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.audio-list .is-playing .middle-cut-name {
+  color: var(--color-primary);
+}
+
+.audio-list .is-dimmed .audio-list-track {
+  opacity: 0.55;
+}
+
+.audio-list-said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.audio-list-empty {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 44px 24px;
+  text-align: center;
+  font-size: 0.78rem;
+}
+
+.audio-tracks .audio-list-empty button {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 0 16px;
+  border: 0;
+  background: var(--color-primary);
+  color: var(--color-primary-content);
+  font-size: 0.74rem;
+  font-weight: 850;
+  white-space: nowrap;
+  clip-path: var(--app-chip);
+}
+
+.audio-tracks .audio-list-empty button:hover {
+  background: color-mix(in oklch, var(--color-primary) 88%, white);
+}
+
+.audio-tracks .audio-list-empty button:focus-visible {
+  outline: 2px solid var(--color-primary-content);
+  outline-offset: -4px;
+}
+
+.audio-list-empty > svg {
+  width: 26px;
+  height: 26px;
+  color: var(--app-subtle);
+}
+
+.audio-list-empty button svg {
+  width: 15px;
+  height: 15px;
+}
+
+.audio-list-empty p {
+  margin: 0;
+  color: var(--app-muted);
+  font-size: 0.7rem;
+}
+
+.audio-files button {
+  display: grid;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  padding: 0;
+  border-radius: 8px;
+}
+
+.audio-files button:hover {
+  background: color-mix(in oklab, var(--color-base-content) 10%, transparent);
+}
+
+.audio-files button svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* Its room is always kept, so nothing in the row moves when it shows. */
+.audio-files .audio-files-add {
+  margin-left: -4px;
+  opacity: 0;
+}
+
+.audio-files [role="treeitem"]:is(:hover, :focus-visible) .audio-files-add,
+.audio-files .audio-files-add:is(:focus-visible, .is-listed) {
+  opacity: 1;
+}
+
+.audio-files .audio-files-add.is-listed {
+  color: var(--app-muted);
+}
+
+.audio-files .audio-files-add + button {
+  margin-left: -8px;
+}
+
+.audio-files [role="tree"] {
+  --start: 8px;
+  --line: 15px;
+
+  position: relative;
+  margin: 6px 8px;
+}
+
+.audio-files .has-carets {
+  --start: 24px;
+  --line: 14px;
+}
+
+.audio-files .has-carets.is-found {
+  --line: 31px;
+}
+
+.audio-files [role="treeitem"] {
+  position: absolute;
+  right: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 2px 4px 2px calc(var(--start) + var(--in));
+  border-radius: 8px;
+  color: var(--color-base-content);
+  font-size: 0.72rem;
+}
+
+.audio-files [role="treeitem"] {
+  --in: calc(min(var(--level), 5) * 14px);
+}
+
+/* A line for each folder around it, under that folder's caret or icon. */
+.audio-files [role="treeitem"]::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--line);
+  width: var(--in);
+  background: repeating-linear-gradient(to right, var(--app-border) 0 1px, transparent 1px 14px);
+  content: "";
+  pointer-events: none;
+}
+
+.audio-files [role="treeitem"] > .audio-files-caret {
+  position: absolute;
+  left: calc(8px + var(--in));
+  width: 12px;
+  height: 12px;
+  color: var(--app-muted);
+}
+
+.audio-files [aria-expanded="true"] > .audio-files-caret {
+  transform: rotate(90deg);
+}
+
+.audio-files [role="treeitem"].is-usable {
+  cursor: pointer;
+}
+
+.audio-files [role="treeitem"].is-usable:hover {
+  background: color-mix(in oklab, var(--color-base-content) 6%, transparent);
+}
+
+.audio-files [role="treeitem"] > svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--app-muted);
+}
+
+.audio-files-number {
+  flex: none;
+  min-width: 15px;
+  color: var(--app-subtle);
+  font-size: 0.62rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.audio-files .middle-cut-name {
+  flex: 1 1 auto;
+}
+
+.audio-files [role="treeitem"]:not(:has(> button)) {
+  padding-right: 10px;
+}
+
+.audio-files .is-file .middle-cut-name {
+  font-weight: 500;
+}
+
+.audio-files [role="treeitem"] > small {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  color: var(--app-muted);
+  font-size: 0.64rem;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audio-files [role="treeitem"] > em {
+  flex: none;
+  padding-inline: 4px;
+  color: var(--color-primary);
+  font-size: 0.64rem;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.audio-files .is-playing :is(.middle-cut-name, .middle-cut-name span),
+.audio-files .is-playing > svg:not(.audio-files-caret) {
+  color: var(--color-primary);
+}
+
+.audio-files .is-dimmed > :is(svg, .middle-cut-name) {
+  opacity: 0.55;
+}
+
+.audio-player-queue ol {
   margin: 0;
   padding: 6px;
-  overflow-y: auto;
   list-style: none;
 }
 
@@ -252,15 +1500,1035 @@
   height: 13px;
 }
 
+.audio-player-queue .audio-text-lines .audio-text-line {
+  align-items: flex-start;
+  text-align: left;
+}
+
+.audio-player-queue .audio-text-lines .audio-text-line > time {
+  flex: none;
+  min-width: 3.4em;
+  padding-top: 0.2em;
+  color: var(--app-subtle);
+  font-size: 0.62rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.audio-player-queue .audio-text-lines .audio-text-line > span {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 2px;
+  color: inherit;
+  font-size: inherit;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.audio-text-lines small {
+  color: var(--app-subtle);
+  font-size: 0.66rem;
+}
+
+.audio-text-empty {
+  margin: 0;
+  padding: 18px 16px;
+  color: var(--app-subtle);
+  font-size: 0.74rem;
+}
+
+.audio-text-pack {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin: 10px 12px 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  background: var(--app-panel-raised);
+}
+
+.audio-text-pack p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--app-muted);
+  font-size: 0.74rem;
+  line-height: 1.4;
+}
+
+.audio-text-pack svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.audio-text-made {
+  display: grid;
+  gap: 8px;
+  margin: 10px 12px 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  background: var(--app-panel-raised);
+}
+
+.audio-text-made p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 0.76rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.audio-text-made p[role="alert"] {
+  color: var(--color-warning);
+}
+
+.audio-text-made small {
+  color: var(--app-subtle);
+  font-size: 0.7rem;
+  line-height: 1.4;
+}
+
+.audio-text-made svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.audio-text-made-bar {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--app-border);
+}
+
+.audio-text-made-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--color-primary);
+  transition: width 240ms ease;
+}
+
+.audio-text-made-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.audio-text-source {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 8px 16px 0;
+  color: var(--app-subtle);
+  font-size: 0.68rem;
+  line-height: 1.4;
+}
+
+.audio-text-source svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  margin-top: 0.14em;
+}
+
+.audio-text-source p {
+  text-wrap: pretty;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.audio-text-source small {
+  display: block;
+  font-size: inherit;
+}
+
+.audio-player-queue .audio-text-words {
+  flex: none;
+  width: auto;
+  margin: -5px -6px 0 auto;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-primary);
+  cursor: pointer;
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.audio-player-queue .audio-text-words:hover:not(:disabled) {
+  background: var(--app-panel-raised);
+}
+
+.audio-player-queue .audio-text-words:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.audio-player-queue .audio-text-made-actions .audio-text-words {
+  margin: 0 0 0 auto;
+  padding: 4px 8px;
+  color: var(--app-muted);
+}
+
+.audio-player-queue .audio-text-made-actions .audio-text-words:hover:not(:disabled) {
+  color: var(--color-base-content);
+}
+
+.audio-words {
+  display: grid;
+  gap: 10px;
+  padding: 8px 12px 14px;
+}
+
+.audio-words header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.audio-words h3 {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.audio-words > p {
+  margin: 0;
+  padding: 0 4px;
+  color: var(--app-muted);
+  font-size: 0.7rem;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+
+.audio-words > p[role="alert"] {
+  color: var(--color-warning);
+}
+
+.audio-words ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.audio-words-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 12px minmax(0, 1.15fr) 28px;
+  align-items: center;
+  gap: 5px;
+}
+
+.audio-words-row > svg {
+  width: 12px;
+  height: 12px;
+  color: var(--app-subtle);
+}
+
+.audio-words-row input {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-base-content);
+  font: inherit;
+  font-size: 0.76rem;
+  text-overflow: ellipsis;
+}
+
+.audio-words-row input:hover,
+.audio-words-row.is-new input {
+  border-color: var(--app-border);
+  background: var(--app-panel-raised);
+}
+
+.audio-words-row input:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -1px;
+  background: var(--app-panel-raised);
+}
+
+.audio-words-row input::placeholder {
+  color: var(--app-subtle);
+}
+
+.audio-player-queue .audio-words .audio-words-icon {
+  display: flex;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--app-muted);
+  cursor: pointer;
+}
+
+.audio-player-queue .audio-words .audio-words-icon:disabled {
+  cursor: default;
+}
+
+.audio-player-queue .audio-words .audio-words-icon:hover:not(:disabled) {
+  background: var(--app-panel-raised);
+  color: var(--color-base-content);
+}
+
+.audio-words-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.audio-words .audio-text-made {
+  margin: 0;
+}
+
+.audio-words-again {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--app-border);
+}
+
+.audio-words-again small {
+  color: var(--app-subtle);
+  font-size: 0.68rem;
+}
+
+.audio-player-queue .audio-words-again .app-button {
+  width: auto;
+  min-height: 32px;
+  padding: 0 14px;
+}
+
+.audio-text-lines li {
+  position: relative;
+}
+
+.audio-player-queue .audio-text-lines .is-editable .audio-text-line {
+  padding-right: 40px;
+}
+
+.audio-player-queue .audio-text-lines .audio-text-pencil {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+  justify-content: center;
+  padding: 0;
+  color: var(--app-muted);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.audio-player-queue .audio-text-lines .audio-text-pencil:hover:not(:disabled) {
+  color: var(--color-base-content);
+}
+
+.audio-text-lines li:is(:hover, :has(:focus-visible)) > .audio-text-pencil:not(:disabled) {
+  opacity: 1;
+}
+
+.audio-text-pencil svg {
+  width: 13px;
+  height: 13px;
+}
+
+.audio-text-edited {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: -6px 0 4px calc(20px + 3.4em);
+  color: var(--app-subtle);
+  font-size: 0.62rem;
+}
+
+.audio-player-queue .audio-text-lines .audio-text-undo {
+  width: auto;
+  padding: 4px 6px;
+  color: var(--color-primary);
+  font-size: inherit;
+  font-weight: 700;
+}
+
+.audio-text-form {
+  display: grid;
+  gap: 8px;
+  margin: 4px 0;
+  padding: 10px;
+  border: 1px solid color-mix(in oklch, var(--color-primary) 40%, var(--app-border));
+  border-radius: 8px;
+  background: var(--app-panel-raised);
+}
+
+.audio-text-form > time {
+  color: var(--app-subtle);
+  font-size: 0.62rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.audio-text-form label {
+  display: grid;
+  gap: 4px;
+}
+
+.audio-text-form label > span {
+  color: var(--app-muted);
+  font-size: 0.64rem;
+  font-weight: 700;
+}
+
+.audio-text-form textarea {
+  width: 100%;
+  max-height: 9em;
+  padding: 7px 9px;
+  border: 1px solid var(--app-border);
+  border-radius: 6px;
+  background: var(--app-panel);
+  color: var(--color-base-content);
+  field-sizing: content;
+  font: inherit;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  resize: none;
+}
+
+.audio-text-form textarea:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -1px;
+}
+
+.audio-text-form > p {
+  margin: 0;
+  color: var(--color-warning);
+  font-size: 0.7rem;
+}
+
+.audio-text-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.audio-player-queue .audio-text-form .app-button {
+  width: auto;
+  min-height: 32px;
+  padding: 0 14px;
+}
+
+.audio-player-queue .audio-text-form .app-button.is-quiet {
+  background: var(--app-panel);
+}
+
+.audio-player-queue .audio-text-form .app-button.is-primary {
+  background: var(--color-primary);
+  color: var(--color-primary-content);
+  font-weight: 800;
+}
+
+.audio-sound-room {
+  display: grid;
+  gap: 4px;
+  padding: 6px 14px 14px;
+}
+
+.audio-sound-room-note {
+  margin: 8px 0 0;
+  color: var(--app-muted);
+  font-size: 0.72rem;
+  line-height: 1.45;
+}
+
+.audio-sound-room-section {
+  display: grid;
+  gap: 8px;
+  padding: 12px 0;
+}
+
+.audio-sound-room-section + .audio-sound-room-section {
+  border-top: 1px solid var(--app-border);
+}
+
+.audio-sound-room-section h3 {
+  margin: 0 0 2px;
+  color: var(--app-subtle);
+  font-size: 0.6rem;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.audio-sound-room-group {
+  display: grid;
+  gap: 2px;
+}
+
+.audio-sound-room-group h4 {
+  margin: 2px 0 0;
+  color: var(--app-muted);
+  font-size: 0.66rem;
+  font-weight: 700;
+}
+
+.audio-sound-room-sound {
+  display: grid;
+  align-items: center;
+  gap: 10px;
+  grid-template-columns: auto minmax(0, 8.5rem) minmax(0, 1fr);
+  min-height: 32px;
+}
+
+.audio-sound-room-switch {
+  display: grid;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.audio-sound-room-switch:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.audio-sound-room-switch:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.audio-sound-room-name,
+.audio-sound-room-voice > label {
+  overflow: hidden;
+  color: var(--color-base-content);
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audio-sound-room input[type="range"] {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  accent-color: var(--color-primary);
+}
+
+.audio-sound-room input[type="range"]:disabled {
+  opacity: 0.55;
+}
+
+.audio-sound-room-equalizer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 30px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-base-content);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-align: left;
+}
+
+.audio-sound-room-equalizer:hover:not(:disabled) {
+  color: var(--color-accent);
+}
+
+.audio-sound-room-equalizer:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.audio-sound-room-equalizer:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.audio-sound-room-equalizer svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--app-muted);
+}
+
+.audio-sound-room-voice {
+  display: grid;
+  gap: 4px;
+}
+
+.audio-sound-room-scale {
+  display: grid;
+  align-items: center;
+  gap: 8px;
+  grid-template-columns: 3.2rem minmax(0, 1fr) 3.2rem;
+}
+
+.audio-sound-room-scale > span {
+  overflow: hidden;
+  color: var(--app-subtle);
+  font-size: 0.66rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audio-sound-room-scale > span:first-child {
+  text-align: right;
+}
+
+.audio-sound-room-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.audio-sound-room-chip {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  padding: 0 11px;
+  border: 0;
+  box-shadow: inset 0 0 0 1px var(--app-border);
+  background: var(--app-panel-raised);
+  color: var(--color-base-content);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  clip-path: var(--app-chip-sm);
+}
+
+.audio-sound-room-chip:hover:not(.is-active) {
+  background: color-mix(in oklch, var(--color-base-content) 9%, var(--app-panel-raised));
+}
+
+.audio-sound-room-chip:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.audio-sound-room-chip.is-active {
+  box-shadow: none;
+  background: var(--color-primary);
+  color: var(--color-primary-content);
+}
+
+.audio-sound-room-status {
+  margin: 0;
+  color: var(--color-base-content);
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+}
+
+/* The Pictures tab: the slideshow switch over the grid of thumbnails. */
+.audio-pictures {
+  display: grid;
+  gap: 14px;
+  padding: 14px;
+}
+
+.audio-pictures-switches {
+  display: grid;
+  gap: 8px;
+}
+
+.audio-pictures-grid .image-choice-grid {
+  grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
+  padding: 4px;
+}
+
+.audio-pictures-grid .image-choice-tile .library-artwork {
+  position: absolute;
+  inset: 0;
+}
+
+.audio-pictures-cover-label {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 10px 6px 4px;
+  background: linear-gradient(to top, rgb(0 0 0 / 72%), transparent);
+  color: #fff;
+  font-size: 0.6rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+/* The drawer in a window of its own (ADR 0113): a slim header with the
+   work, then the drawer filling the rest of the window. The window has no
+   frame: the 1 px edge keeps it apart from a dark desktop, the header moves
+   it and the grips along the edges resize it. */
+.audio-panel-window {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  border: 1px solid var(--app-border);
+  background: #08080c;
+}
+
+.audio-panel-window > .app-callout {
+  flex: none;
+}
+
+/* The page's own 320 px floor would push the right edge and its grips out of
+   a window at its least width (300 px). */
+html:has(.audio-panel-window),
+html:has(.audio-panel-window) body,
+html:has(.audio-panel-window) #root {
+  min-width: 0;
+}
+
+.audio-panel-window-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--app-border);
+  user-select: none;
+}
+
+.audio-panel-window-grip {
+  position: absolute;
+  z-index: 40;
+}
+
+.audio-panel-window-grip[data-edge="north"],
+.audio-panel-window-grip[data-edge="south"] {
+  right: 12px;
+  left: 12px;
+  height: 5px;
+  cursor: ns-resize;
+}
+
+.audio-panel-window-grip[data-edge="east"],
+.audio-panel-window-grip[data-edge="west"] {
+  top: 12px;
+  bottom: 12px;
+  width: 5px;
+  cursor: ew-resize;
+}
+
+.audio-panel-window-grip[data-edge="north"] {
+  top: -1px;
+}
+
+.audio-panel-window-grip[data-edge="south"] {
+  bottom: -1px;
+}
+
+.audio-panel-window-grip[data-edge="east"] {
+  right: -1px;
+}
+
+.audio-panel-window-grip[data-edge="west"] {
+  left: -1px;
+}
+
+.audio-panel-window-grip[data-edge="northWest"],
+.audio-panel-window-grip[data-edge="northEast"],
+.audio-panel-window-grip[data-edge="southWest"],
+.audio-panel-window-grip[data-edge="southEast"] {
+  width: 12px;
+  height: 12px;
+}
+
+.audio-panel-window-grip[data-edge="northWest"] {
+  top: -1px;
+  left: -1px;
+  cursor: nwse-resize;
+}
+
+.audio-panel-window-grip[data-edge="northEast"] {
+  top: -1px;
+  right: -1px;
+  cursor: nesw-resize;
+}
+
+.audio-panel-window-grip[data-edge="southWest"] {
+  bottom: -1px;
+  left: -1px;
+  cursor: nesw-resize;
+}
+
+.audio-panel-window-grip[data-edge="southEast"] {
+  right: -1px;
+  bottom: -1px;
+  cursor: nwse-resize;
+}
+
+.audio-panel-window-title {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 2px;
+}
+
+.audio-panel-window-title strong,
+.audio-panel-window-title small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audio-panel-window-title strong {
+  font-size: 0.86rem;
+}
+
+.audio-panel-window-title small {
+  color: var(--app-muted);
+  font-size: 0.72rem;
+}
+
+.audio-panel-window-header .audio-player-stage-button[aria-pressed="true"] {
+  border-color: color-mix(in oklch, var(--color-primary) 60%, transparent);
+  color: var(--color-primary);
+}
+
+.audio-panel-window .audio-player-queue {
+  position: relative;
+  inset: auto;
+  flex: 1 1 auto;
+  width: auto;
+  height: auto;
+  border: 0;
+  clip-path: none;
+  transform: none;
+  transition: none;
+  will-change: auto;
+}
+
+/* Full screen (ADR 0115): only the stage, edge to edge, with the picture
+   whole over its own blur. The back arrow, the stage's buttons and the
+   bottom bar (video-player.css) lie over it and leave together with the
+   pointer; the view with the waveform and the subtitle line lifts over the
+   bar while it shows. The panel floats over the right side and moves
+   nothing. */
+.audio-player.is-fullscreen {
+  --audio-overlay-time: 260ms;
+}
+
+.audio-player.is-fullscreen .audio-player-workspace {
+  margin: 0;
+}
+
+.audio-player.is-fullscreen .audio-player-stage {
+  user-select: none;
+}
+
+.audio-player.is-fullscreen .audio-player-topbar {
+  position: absolute;
+  z-index: 11;
+  top: 0;
+  left: 0;
+  padding: 16px;
+}
+
+.audio-player.is-fullscreen :is(.audio-player-title, .audio-player-position) {
+  display: none;
+}
+
+.audio-player.is-fullscreen .audio-player-picture {
+  clip-path: none;
+}
+
+.audio-player.is-fullscreen .audio-player-stage-controls {
+  top: 16px;
+  right: 16px;
+}
+
+.audio-player.is-fullscreen :is(.audio-player-topbar, .audio-player-stage-controls, .audio-player-picture-step) {
+  transition:
+    opacity var(--audio-overlay-time) ease,
+    transform var(--audio-drawer-time, 320ms) var(--audio-drawer-ease, ease);
+}
+
+.audio-player.is-controls-hidden :is(.audio-player-topbar, .audio-player-stage-controls, .audio-player-picture-step) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.audio-player.is-controls-hidden,
+.audio-player.is-controls-hidden * {
+  cursor: none;
+}
+
+.audio-player.is-fullscreen .audio-player-view {
+  --audio-visualizer-bottom: 40px;
+
+  transform: translateY(-76px);
+  transition: transform var(--audio-overlay-time) cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.audio-player.is-controls-hidden .audio-player-view {
+  transform: none;
+}
+
+/* As under a film: larger, and on a soft shadow instead of a box. */
+.audio-player.is-fullscreen .audio-subtitle-line::before {
+  position: absolute;
+  z-index: -1;
+  inset: -1.4rem 8%;
+  background: radial-gradient(closest-side, rgb(0 0 0 / 52%), rgb(0 0 0 / 30%) 55%, transparent);
+  content: "";
+}
+
+.audio-player.is-fullscreen .audio-subtitle-text {
+  max-width: min(72rem, 86%);
+  padding: 0.06em 0.4em;
+  background: none;
+  font-size: clamp(1.4rem, 2.5vw, 2.8rem);
+  line-height: 1.32;
+  text-shadow:
+    0 0 2px rgb(0 0 0 / 95%),
+    0 2px 4px rgb(0 0 0 / 90%),
+    0 0 18px rgb(0 0 0 / 75%);
+}
+
+.audio-player.is-fullscreen .audio-subtitle-text.is-japanese {
+  font-size: clamp(1.05rem, 1.7vw, 1.9rem);
+}
+
+.audio-player.is-fullscreen .audio-player-queue {
+  top: 18px;
+  right: 18px;
+  bottom: 118px;
+}
+
+.audio-player.is-fullscreen .audio-player-workspace[data-drawer="floating"] .audio-player-queue {
+  visibility: visible;
+  transform: none;
+  transition:
+    transform var(--audio-drawer-time) var(--audio-drawer-ease),
+    visibility 0s;
+}
+
+.audio-player.is-fullscreen .audio-player-workspace[data-drawer="floating"] :is(.audio-player-stage-controls, .audio-player-picture-step.is-next) {
+  transform: translateX(calc(-1 * var(--audio-drawer-space)));
+}
+
+/* Narrow: the drawer at the bottom, as tall as the old second row. */
 @media (max-width: 960px) {
   .audio-player-workspace {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(260px, 1fr) minmax(0, 38vh);
+    --audio-drawer-height: max(0px, min(38vh, 100% - 260px - var(--audio-drawer-gap)));
+  }
+
+  .audio-player-picture.is-framed {
+    right: 0;
+    bottom: calc(var(--audio-drawer-height) + var(--audio-drawer-gap));
+  }
+
+  .audio-player-view {
+    inset: 0 0 calc(var(--audio-drawer-height) + var(--audio-drawer-gap));
+  }
+
+  .audio-player-workspace[data-panel="hidden"] .audio-player-view {
+    bottom: 0;
+  }
+
+  .audio-player-workspace .audio-player-stage-controls {
+    transform: none;
+  }
+
+  .audio-player-queue {
+    top: auto;
+    left: 0;
+    width: auto;
+    height: var(--audio-drawer-height);
+  }
+
+  .audio-player-workspace[data-panel="hidden"] .audio-player-queue {
+    transform: translateY(calc(100% + var(--audio-drawer-gap)));
+  }
+
+  .audio-player.is-fullscreen .audio-player-queue {
+    top: auto;
+    left: 18px;
+  }
+
+  .audio-player.is-fullscreen .audio-player-workspace:not([data-drawer]) .audio-player-queue {
+    transform: translateY(calc(100% + 118px));
+  }
+
+  .audio-player.is-fullscreen .audio-player-workspace[data-drawer="floating"] :is(.audio-player-stage-controls, .audio-player-picture-step.is-next) {
+    transform: none;
+  }
+
+  .audio-player-panel-toggle .is-wide {
+    display: none;
+  }
+
+  .audio-player-panel-toggle .is-narrow {
+    display: block;
   }
 }
 
+/* Reduced motion: the drawer, the pictures and the subtitle line change
+   without moving or fading. */
 @media (prefers-reduced-motion: reduce) {
+  .audio-player-tab-name,
+  .audio-select-word,
+  .audio-list.is-moving > [role="listitem"]:not(.is-held) {
+    transition: none;
+  }
+
   .audio-player-visualizer-layer {
     transition-duration: 0ms;
+  }
+
+  .audio-player-workspace[data-panel] .audio-player-queue,
+  .audio-player.is-fullscreen .audio-player-workspace[data-drawer="floating"] .audio-player-queue,
+  .audio-player.is-fullscreen .audio-player-view,
+  .audio-player.is-fullscreen :is(.audio-player-topbar, .audio-player-stage-controls, .audio-player-picture-step),
+  .audio-player-workspace[data-panel] .audio-player-picture.is-framed,
+  .audio-player-workspace[data-panel] .audio-player-picture.is-whole,
+  .audio-player-workspace[data-panel] .audio-player-stage-controls,
+  .audio-player-picture-layer,
+  .audio-player-picture-image.is-full,
+  .audio-text-made-bar > span {
+    transition: none;
+  }
+
+  .audio-player-workspace[data-moved][data-panel] .audio-player-view,
+  .audio-player-picture-step,
+  .audio-subtitle-text {
+    animation: none;
+  }
+
+  .audio-player-picture-layer.is-ready[data-fit] > .audio-player-picture-frame {
+    animation-name: none;
   }
 }

@@ -153,7 +153,6 @@ fn the_launcher_speaks_the_receivers_downloads_protocol() {
     let paths = locator
         .locate(
             &ReleaseLookup {
-                work_code: "RJ01234567",
                 release_date: "2026-10-01",
                 update_date: "",
                 archives: std::slice::from_ref(&wanted),

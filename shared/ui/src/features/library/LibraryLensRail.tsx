@@ -5,6 +5,7 @@ import {
   Headphones,
   Images,
   Library as LibraryIcon,
+  Package,
   type LucideIcon,
 } from "lucide-react";
 
@@ -19,6 +20,7 @@ const lensIcons: Record<LibraryLens, LucideIcon> = {
   images: Images,
   video: Film,
   documents: BookOpen,
+  other: Package,
 };
 
 const lensLabels: Record<LibraryLens, MessageKey> = {
@@ -28,6 +30,7 @@ const lensLabels: Record<LibraryLens, MessageKey> = {
   images: "library.home.filterImages",
   video: "library.home.filterVideo",
   documents: "library.home.filterDocuments",
+  other: "library.home.filterOther",
 };
 
 export function LibraryLensRail({

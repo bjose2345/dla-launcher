@@ -9,7 +9,8 @@ import { PresentationProvider } from "../../preferences/PresentationProvider";
 import { MediaPlaybackProvider } from "./MediaPlaybackProvider";
 import { MediaSessionPage } from "./MediaSessionPage";
 import { ReaderProvider } from "./ReaderProvider";
-import type { LibraryGateway, MediaSession } from "./types";
+import type { CatalogWorkDetail } from "../catalog/types";
+import type { Installation, LibraryGateway, MediaSession } from "./types";
 
 afterEach(cleanup);
 
@@ -45,7 +46,71 @@ describe("MediaSessionPage", () => {
 
     await waitFor(() => expect(gateway.openMediaSession).toHaveBeenCalledTimes(2));
   });
+
+  it("names a catalog work as the Library does, not by its code", async () => {
+    const gateway = {
+      readInstallation: vi.fn().mockResolvedValue(identifiedInstallation()),
+      openMediaSession: vi.fn().mockResolvedValue(session()),
+      mediaAssetUrl: vi.fn().mockReturnValue(""),
+    } as unknown as LibraryGateway;
+    const work = {
+      code: "RJ00000104",
+      title: "テスト作品",
+      titleEnglish: "Made-up video work",
+      mainImageUrls: [],
+      thumbnailUrls: [],
+    } as unknown as CatalogWorkDetail;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <PresentationProvider>
+          <KeyBindingsProvider>
+            <MediaPlaybackProvider gateway={gateway}>
+              <ReaderProvider gateway={gateway}>
+                <MediaSessionPage
+                  installationId="installation-1"
+                  gateway={gateway}
+                  catalogGateway={{ read: vi.fn().mockResolvedValue(work) }}
+                  onBack={vi.fn()}
+                />
+              </ReaderProvider>
+            </MediaPlaybackProvider>
+          </KeyBindingsProvider>
+        </PresentationProvider>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(view.container.querySelector(".video-player-title strong")?.textContent)
+      .toBe("Made-up video work"));
+  });
 });
+
+function identifiedInstallation(): Installation {
+  return {
+    id: "installation-1",
+    scanRootId: null,
+    rootPath: "/library/video-work",
+    platform: "linux",
+    status: "ready",
+    detection: {
+      sourceScanSessionId: null,
+      catalogIdentity: { workCode: "RJ00000104", confidence: "exact", reasonCodes: [] },
+      suggestedStatus: "ready",
+      contentItems: [],
+      launchCandidates: [],
+      packageInspection: null,
+    },
+    overrides: {
+      catalogIdentity: null,
+      customTitle: null,
+      preferredAction: null,
+      contentItems: [],
+      reviewedAt: "2026-11-01T00:00:00Z",
+    },
+    discoveredAt: "2026-11-01T00:00:00Z",
+    updatedAt: "2026-11-01T00:00:00Z",
+  };
+}
 
 function session(): MediaSession {
   return {

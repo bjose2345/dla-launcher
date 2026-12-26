@@ -20,6 +20,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   localStorage.clear();
   document.body.style.overflow = "";
@@ -61,6 +62,18 @@ describe("ReaderOverlay", () => {
     expect(gateway.closeMediaSession).toHaveBeenCalledWith("session-1");
   });
 
+  it("leaves although its session is gone", async () => {
+    const { gateway } = renderReader(documentSession({ positionMs: 3, durationMs: PAGES }));
+    gateway.closeMediaSession.mockRejectedValue("media session not found");
+    fireEvent.click(screen.getByRole("button", { name: "Open test reader" }));
+    const dialog = await screen.findByRole("dialog");
+    await screen.findByText("3 / 5");
+
+    fireEvent.keyDown(dialog, { key: "Escape" });
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("opens where the reading stopped, turns pages with the keys, and saves the place", async () => {
     const { gateway } = renderReader(documentSession({ positionMs: 3, durationMs: PAGES }));
     fireEvent.click(screen.getByRole("button", { name: "Open test reader" }));
@@ -76,7 +89,7 @@ describe("ReaderOverlay", () => {
       durationMs: PAGES,
       completed: false,
       status: "active",
-    }), { timeout: 2_000 });
+    }));
     expect(screen.queryByText("Continuing from page 3")).toBeNull();
 
     // Turning the page hid the bars; a click in the middle brings them back.
@@ -86,6 +99,35 @@ describe("ReaderOverlay", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Page 1" }));
     expect(await screen.findByText("1 / 5")).toBeTruthy();
+  });
+
+  it("saves the place at once and leaves no timer when it goes away with a save waiting", async () => {
+    const { gateway } = renderReader(documentSession({ positionMs: 3, durationMs: PAGES }));
+    fireEvent.click(screen.getByRole("button", { name: "Open test reader" }));
+    await screen.findByText("3 / 5");
+    await waitFor(() => expect(gateway.updateMediaProgress).toHaveBeenCalledTimes(1));
+    gateway.updateMediaProgress.mockClear();
+
+    vi.useFakeTimers();
+    fireEvent.keyDown(document.activeElement ?? window, { key: "ArrowRight" });
+    expect(gateway.updateMediaProgress).not.toHaveBeenCalled();
+
+    cleanup();
+    // One frame, for the focus frame jsdom keeps of its own.
+    await vi.advanceTimersByTimeAsync(20);
+    expect(vi.getTimerCount()).toBe(0);
+    const saved = {
+      sessionId: "session-1",
+      itemOrdinal: 0,
+      positionMs: 4,
+      durationMs: PAGES,
+      completed: false,
+      status: "active",
+    };
+    expect(gateway.updateMediaProgress.mock.calls).toEqual([[saved]]);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(gateway.updateMediaProgress).toHaveBeenCalledTimes(1);
   });
 
   it("marks the work finished on its last page and offers to read it again", async () => {

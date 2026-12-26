@@ -9,7 +9,10 @@ are independent community projects and are not affiliated with or endorsed by
 DLsite or EISYS.
 
 Third-party dependencies remain under their respective licenses. Their package
-names and exact versions are recorded in pnpm-lock.yaml and tauri2/Cargo.lock.
+names and exact versions are recorded in pnpm-lock.yaml, tauri2/Cargo.lock and
+tauri3/Cargo.lock, and for the Linux packages' mini player (dla-miniplayer),
+which draws with GPUI (Apache-2.0, Copyright 2022 - 2025 Zed Industries, Inc.),
+in tauri2/sidecars/dla-miniplayer/Cargo.lock.
 
 The desktop packages also install programs that are not in those lock files,
 each listed in About under Included software, where a License button shows its

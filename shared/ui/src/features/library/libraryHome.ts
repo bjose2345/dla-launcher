@@ -1,5 +1,6 @@
 import { basename } from "../../basename";
 import type { MessageKey } from "../../i18n/catalogs";
+import { readStoredText, writeStoredText } from "../../preferences/browserStorage";
 import type { CatalogWork } from "../catalog";
 import { localizedName, workTitle } from "../catalog/localizedNames";
 import { effectiveIdentity, installationTitle } from "./libraryPresentation";
@@ -28,7 +29,7 @@ export function libraryContentKindLabel(
   }
 }
 
-export const libraryLenses = ["all", "audio", "apps", "images", "video", "documents"] as const;
+export const libraryLenses = ["all", "audio", "apps", "images", "video", "documents", "other"] as const;
 
 export type LibraryLens = (typeof libraryLenses)[number];
 
@@ -36,12 +37,22 @@ export const libraryViews = ["shelves", "grid", "list"] as const;
 
 export type LibraryView = (typeof libraryViews)[number];
 
+const VIEW_STORAGE_KEY = "dla-launcher:library-view:v1";
+
+/** The view kept from last time; one this version does not have reads as the shelves. */
+export function readLibraryView(): LibraryView {
+  const stored = readStoredText(VIEW_STORAGE_KEY);
+  return libraryViews.find((view) => view === stored) ?? "shelves";
+}
+
+export function writeLibraryView(view: LibraryView): void {
+  writeStoredText(VIEW_STORAGE_KEY, view);
+}
+
+/** How many entries each tab has; "all" is the sum of the others. */
 export function libraryLensCounts(kinds: LibraryContentKind[]): Map<LibraryLens, number> {
   const counts = new Map<LibraryLens, number>([["all", kinds.length]]);
-  for (const kind of kinds) {
-    if (kind === "other") continue;
-    counts.set(kind, (counts.get(kind) ?? 0) + 1);
-  }
+  for (const kind of kinds) counts.set(kind, (counts.get(kind) ?? 0) + 1);
   return counts;
 }
 
@@ -63,6 +74,43 @@ export function lastPlayedDay(lastStartedAt: string, now: Date): "today" | "yest
   return days === 1 ? "yesterday" : null;
 }
 
+/** When each work was last started, played or read, as far as the shelves say. */
+export function lastOpenedByInstallation(
+  shelves: Pick<LibraryShelves, "recent" | "continueItems" | "unfinished" | "launchTotals" | "lastOpened">,
+): Map<string, string> {
+  const last = new Map<string, string>();
+  const see = (installationId: string, openedAt: string) => {
+    const time = Date.parse(openedAt);
+    const before = last.get(installationId);
+    if (Number.isFinite(time) && (before === undefined || time > Date.parse(before))) last.set(installationId, openedAt);
+  };
+  for (const item of shelves.lastOpened ?? []) see(item.installationId, item.openedAt);
+  for (const item of shelves.recent) see(item.installationId, item.occurredAt);
+  for (const item of [...shelves.continueItems, ...shelves.unfinished]) see(item.installationId, item.updatedAt);
+  for (const item of shelves.launchTotals) see(item.installationId, item.lastStartedAt);
+  return last;
+}
+
+/** A day as a few letters: "Today", "Yesterday", else its date. */
+export function dayLabel(
+  at: string,
+  locale: string,
+  t: (key: MessageKey, values?: Record<string, string | number>) => string,
+): string {
+  const day = lastPlayedDay(at, new Date());
+  if (day) return t(day === "today" ? "detail.playedToday" : "detail.playedYesterday");
+  return shortDate(at, locale);
+}
+
+export function shortDate(at: string, locale: string): string {
+  return new Date(at).toLocaleDateString(locale, { day: "numeric", month: "short", year: "numeric" });
+}
+
+export function resumePercent(resume: Pick<MediaResume, "positionMs" | "durationMs"> | null): number | null {
+  if (!resume || resume.durationMs === null || resume.durationMs <= 0) return null;
+  return Math.round(Math.max(0, Math.min(100, (resume.positionMs / resume.durationMs) * 100)));
+}
+
 export function playTimeParts(totalDurationMs: number): { hours: number; minutes: number } {
   const totalMinutes = Math.max(0, Math.floor(totalDurationMs / 60_000));
   return { hours: Math.floor(totalMinutes / 60), minutes: totalMinutes % 60 };
@@ -76,6 +124,24 @@ const actionKinds: Partial<Record<LaunchActionKind, LibraryContentKind>> = {
   play_video: "video",
   open_android_package: "apps",
 };
+
+const catalogKinds: Record<string, LibraryContentKind> = {
+  ACN: "apps", ADV: "apps", DNV: "apps", ETC: "apps", PZL: "apps", QIZ: "apps", RPG: "apps", SLN: "apps",
+  STG: "apps", TBL: "apps", TOL: "apps", TYP: "apps",
+  AMT: "audio", MUS: "audio", SOU: "audio",
+  ICG: "images", IMT: "images", MDC: "images", MNG: "images",
+  MOV: "video",
+  NRE: "documents",
+};
+
+/** What the catalog's work type says a work is, or null where it does not say. */
+export function catalogContentKind(work: CatalogWork | undefined): LibraryContentKind | null {
+  for (const { code } of work?.categories ?? []) {
+    const kind = catalogKinds[code.toUpperCase()];
+    if (kind) return kind;
+  }
+  return null;
+}
 
 export function libraryContentKind(
   installation: Installation,
@@ -171,7 +237,7 @@ export function libraryDisplayTitle(
   return workTitle(work, preferEnglish);
 }
 
-export type FeatureTitleSize = "short" | "medium" | "long" | "longest";
+export type FeatureTitleSize = "shortest" | "short" | "medium" | "long" | "longest";
 
 /**
  * How large the featured work's title is set: the longer the title, the
@@ -181,6 +247,7 @@ export type FeatureTitleSize = "short" | "medium" | "long" | "longest";
 export function featureTitleSize(title: string): FeatureTitleSize {
   let room = 0;
   for (const character of title) room += (character.codePointAt(0) ?? 0) > 0x2e7f ? 2 : 1;
+  if (room <= 14) return "shortest";
   if (room <= 28) return "short";
   if (room <= 56) return "medium";
   if (room <= 110) return "long";

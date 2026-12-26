@@ -150,6 +150,16 @@ export function addonTypeKey(relationType: AddonRelationType): MessageKey {
   }
 }
 
+/** "<type> for <base>", the line that says what an add-on belongs to. */
+export function addonForKey(relationType: AddonRelationType): MessageKey {
+  switch (relationType) {
+    case "dlc": return "addon.for.dlc";
+    case "patch": return "addon.for.patch";
+    case "live2d_patch": return "addon.for.live2dPatch";
+    case "ai_translation": return "addon.for.aiTranslation";
+  }
+}
+
 /** Whether a readme was found among the work's files; false until the launcher answers. */
 export function useInstallationReadme(
   gateway: Pick<LibraryGateway, "hasInstallationReadme">,

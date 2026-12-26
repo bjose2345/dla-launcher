@@ -21,102 +21,60 @@
   color-scheme: dark;
 }
 
-.media-dock.is-video {
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  grid-template-rows: 18px 38px;
-  column-gap: 16px;
-  row-gap: 3px;
-  padding: 5px 14px 7px;
-}
-
-.media-dock.is-video .media-dock-center {
-  display: contents;
-}
-
-.media-dock.is-video .media-dock-scrub {
-  grid-row: 1;
-  grid-column: 1 / -1;
-  gap: 9px;
-}
-
-.media-dock.is-video .media-dock-now,
-.media-dock.is-video .media-dock-transport,
-.media-dock.is-video .media-dock-actions {
-  grid-row: 2;
-}
-
-.media-dock.is-video .media-dock-transport {
-  grid-column: 2;
-}
-
-.media-dock.is-video .media-dock-actions {
-  grid-column: 3;
-}
-
-.media-dock.is-video .media-dock-art {
-  width: 36px;
-  height: 36px;
-  border-radius: 9px;
-}
-
-/* In fullscreen the dock lies over the bottom of the picture and leaves with
-   the player's controls; the native surface is told to show it through. */
 /* In fullscreen the dock is a compact box over the picture, as a desktop
-   player's. It slides rather than fades: the Chromium build's video window
-   shows it through a cut-out, which has no half-way state. */
-.media-dock.is-video.is-overlay {
+   player's, and leaves with the player's controls, over a video and over the
+   audio page's picture alike. It slides rather than fades: a native video
+   surface shows it through a cut-out, which has no half-way state. It is
+   dark in every theme, as what it lies over is. */
+.media-dock.is-overlay {
+  --color-base-100: oklch(11% 0.012 290);
+  --color-base-200: oklch(17% 0.014 290);
+  --color-base-300: oklch(23% 0.016 290);
+  --color-base-content: oklch(96% 0.008 50);
+  --app-border: color-mix(in oklch, var(--color-base-content) 15%, transparent);
+  --app-muted: color-mix(in oklch, var(--color-base-content) 62%, transparent);
+  --app-subtle: color-mix(in oklch, var(--color-base-content) 40%, transparent);
+
   position: fixed;
   z-index: 40;
   right: auto;
   bottom: 22px;
   left: 50%;
-  width: min(820px, 94vw);
+  width: min(960px, 94vw);
   padding: 7px 16px 9px;
   border: 1px solid rgb(255 255 255 / 10%);
   border-radius: 18px;
   background: rgb(14 13 18 / 97%);
   box-shadow: 0 18px 50px rgb(0 0 0 / 55%);
+  color-scheme: dark;
   transform: translateX(-50%);
   transition: transform 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.media-dock.is-video.is-overlay.is-hidden {
+.media-dock.is-overlay.is-hidden {
   pointer-events: none;
   transform: translate(-50%, calc(100% + 30px));
   transition-duration: 0.18s;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .media-dock.is-overlay {
+    transition: none;
+  }
+}
+
+/* The audio page's arrow, in its place and leaving as it does there. */
 .video-player-fullscreen-exit {
   position: fixed;
   z-index: 12;
   top: 16px;
-  right: 16px;
-  display: grid;
-  width: 36px;
-  height: 36px;
-  place-items: center;
-  border: 0;
-  border-radius: 999px;
-  background: rgb(0 0 0 / 58%);
-  color: rgb(255 255 255 / 86%);
-  cursor: pointer;
-  transition: transform 0.26s cubic-bezier(0.2, 0.8, 0.2, 1), background 0.15s ease-out;
-}
-
-.video-player-fullscreen-exit:hover {
-  background: rgb(0 0 0 / 78%);
-  color: #fff;
-}
-
-.video-player-fullscreen-exit svg {
-  width: 16px;
-  height: 16px;
+  left: 16px;
+  transition: opacity 260ms ease;
 }
 
 .video-player-page.is-controls-hidden .video-player-fullscreen-exit {
+  opacity: 0;
   pointer-events: none;
-  transform: translateY(-160%);
-  transition-duration: 0.18s;
 }
 
 .video-player-page.is-fullscreen .video-player-workspace {
@@ -127,20 +85,6 @@
 
 .video-player-page.is-fullscreen .video-player-viewport {
   border-radius: 0;
-}
-
-@media (max-width: 940px) {
-  .media-dock.is-video {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .media-dock.is-video .media-dock-now {
-    display: none;
-  }
-
-  .media-dock.is-video .media-dock-transport {
-    grid-column: 1;
-  }
 }
 
 .video-player-viewport {
@@ -549,12 +493,6 @@
   flex: none;
 }
 
-.video-player-page.is-controls-hidden .video-player-topbar {
-  pointer-events: none;
-  opacity: 0;
-  transform: translateY(-14px);
-}
-
 .video-player-page.is-controls-hidden .video-player-viewport {
   cursor: none;
 }
@@ -716,24 +654,24 @@
   height: 11px;
 }
 
-.app-frame:fullscreen,
+.app-frame:is(:fullscreen, [data-fullscreen]),
 .app-frame:has(.video-player-page) {
   width: 100vw;
   height: 100vh;
   background: #000;
 }
 
-.app-frame:fullscreen > .app-topbar,
+.app-frame:is(:fullscreen, [data-fullscreen]) > .app-topbar,
 .app-frame:has(.video-player-page) > .app-topbar {
   display: none;
 }
 
-.app-frame:fullscreen .app-sidebar,
+.app-frame:is(:fullscreen, [data-fullscreen]) .app-sidebar,
 .app-frame:has(.video-player-page) .app-sidebar {
   display: none;
 }
 
-.app-frame:fullscreen .video-player-page,
+.app-frame:is(:fullscreen, [data-fullscreen]) .video-player-page,
 .app-frame:has(.video-player-page) .video-player-page {
   width: 100%;
   height: 100%;
@@ -783,10 +721,6 @@
     min-height: 40px;
   }
 
-  .video-player-drawer {
-    width: min(92vw, 430px);
-  }
-
   .video-player-save-error {
     top: 72px;
   }
@@ -811,17 +745,6 @@
 
   .video-player-save-error {
     top: 68px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .video-player-topbar,
-  .video-player-drawer {
-    transition: none;
-  }
-
-  .video-player-badge {
-    animation-name: video-player-badge-fade;
   }
 }
 
@@ -937,7 +860,7 @@
   transform: none;
 }
 
-.app-frame:fullscreen .video-player-page,
+.app-frame:is(:fullscreen, [data-fullscreen]) .video-player-page,
 .app-frame:has(.video-player-page.is-fullscreen) .video-player-page {
   padding: 0;
 }
@@ -978,4 +901,15 @@
   opacity: 1;
   pointer-events: auto;
   transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .video-player-topbar,
+  .video-player-drawer {
+    transition: none;
+  }
+
+  .video-player-badge {
+    animation-name: video-player-badge-fade;
+  }
 }

@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { DeliverySignIn } from "./DeliverySignIn";
 import type { DeliveryGateway, DeliveryView } from "./types";
@@ -83,7 +83,7 @@ export function useDeliverySignIn(): RequestSignIn | null {
 export function useOwnSignInButton(shown: boolean): void {
   const places = useContext(SignPlacesContext);
   const place = places?.place;
-  useEffect(() => (shown && place ? place() : undefined), [shown, place]);
+  useLayoutEffect(() => (shown && place ? place() : undefined), [shown, place]);
 }
 
 /** Whether a page shows its own Sign in now. */

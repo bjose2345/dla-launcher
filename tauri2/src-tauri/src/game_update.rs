@@ -1,7 +1,7 @@
 //! Brings an installed work to a newer release whose archives lie in a
 //! folder: a download from the Archive, or an archive the player has.
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc};
 
 use dla_application::{
     fixes::GameFixService,
@@ -18,14 +18,15 @@ use dla_domain::{
 };
 
 use crate::{
+    addon_games::AddonGameController,
     file_jobs::{FileHold, FileJob, FileJobs},
     package_preparation::PrepareNow,
 };
 
 /// What bringing an installed work to its newer release needs beside an
 /// install: the carry-over of saves and of the launcher's own changes, the
-/// record of the folder in use, the list of versions kept, and the fix
-/// applied to the version before.
+/// record of the folder in use, the list of versions kept, and the fix and
+/// the add-ons of the version before.
 pub struct GameUpdates {
     pub carry: Arc<GameUpdateCarryOver>,
     pub old_versions: Arc<OldVersions>,
@@ -33,6 +34,7 @@ pub struct GameUpdates {
     pub records: Arc<dyn InstallationStore>,
     pub maintenance: Arc<LibraryMaintenanceService>,
     pub fixes: Arc<GameFixService>,
+    pub addons: Arc<AddonGameController>,
     pub jobs: Arc<FileJobs>,
 }
 
@@ -92,6 +94,7 @@ impl GameUpdates {
             .read_prepared_package(id)
             .map_err(|error| error.to_string())?
             .ok_or("the work to update is not installed")?;
+        let addons = self.addons.remember(id);
         let parent = Path::new(&old.destination_root)
             .parent()
             .ok_or("the installed work has no folder beside it")?
@@ -167,10 +170,17 @@ impl GameUpdates {
         if let Err(error) = self.fixes.replaced(id, &old.destination_root) {
             log::warn!(target: "dla::update", "event=update_fix_not_dropped installation_id={} error={error}", id.0);
         }
+        // Add-ons stay there too. Those that provably fit go into the new
+        // folder before the launcher's translation and cheats go over them;
+        // the game's card offers the others.
+        self.addons.replaced(id, &old.destination_root);
+        self.addons.put_back(id, addons);
         let problems = self.carry.put_in(id, &carried, true, &now);
         for problem in &problems {
             log::warn!(target: "dla::update", "event=update_carry_over installation_id={} problem={problem}", id.0);
         }
+        // The work may be an add-on itself, with its old files in a game.
+        self.addons.addon_unpacked_again(id);
         let (keep, review) = ending(
             release.keep_old,
             &carried,
@@ -211,15 +221,7 @@ impl GameUpdates {
     /// holds it alone for the update; `None` when the update was stopped
     /// meanwhile.
     fn hold(&self, id: &InstallationId, cancelled: &(dyn Fn() -> bool + Sync)) -> Option<FileHold> {
-        loop {
-            if cancelled() {
-                return None;
-            }
-            if let Some(hold) = self.jobs.hold(id, FileJob::Update) {
-                return Some(hold);
-            }
-            std::thread::sleep(Duration::from_millis(500));
-        }
+        self.jobs.hold_when_free(id, FileJob::Update, cancelled)
     }
 }
 

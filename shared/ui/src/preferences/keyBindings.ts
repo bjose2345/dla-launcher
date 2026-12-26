@@ -1,7 +1,7 @@
 import type { MessageKey } from "../i18n/catalogs";
 import { readStoredJson, writeStoredJson } from "./browserStorage";
 
-export const bindingScopes = ["global", "playback", "video", "reader"] as const;
+export const bindingScopes = ["global", "playback", "audio", "video", "reader"] as const;
 
 export type BindingScope = (typeof bindingScopes)[number];
 
@@ -15,6 +15,33 @@ export interface BindingAction {
   fixed?: boolean;
 }
 
+/** The one key map of the audio and the video player (ADR 0128); a listener changes each player's keys on their own. */
+const playerKeyMap = {
+  PlayPause: { labelKey: "settings.action.playPause", defaults: ["space", "k"] },
+  SkipBack: { labelKey: "settings.action.skipBack", defaults: ["arrowleft", "j"] },
+  SkipForward: { labelKey: "settings.action.skipForward", defaults: ["arrowright", "l"] },
+  VolumeUp: { labelKey: "settings.action.volumeUp", defaults: ["arrowup", "ctrl+arrowup"] },
+  VolumeDown: { labelKey: "settings.action.volumeDown", defaults: ["arrowdown", "ctrl+arrowdown"] },
+  Mute: { labelKey: "settings.action.toggleMute", defaults: ["m"] },
+  Next: { labelKey: "settings.action.nextTrack", defaults: ["n"] },
+  Previous: { labelKey: "settings.action.previousTrack", defaults: ["p"] },
+  Shuffle: { labelKey: "settings.action.shuffle", defaults: ["r"] },
+  Repeat: { labelKey: "settings.action.repeat", defaults: ["shift+l"] },
+  Faster: { labelKey: "settings.action.faster", defaults: ["plus", "]"] },
+  Slower: { labelKey: "settings.action.slower", defaults: ["-", "["] },
+  NormalSpeed: { labelKey: "settings.action.normalSpeed", defaults: ["=", "backspace"] },
+  Subtitles: { labelKey: "settings.action.subtitles", defaults: ["c", "v"] },
+  Fullscreen: { labelKey: "settings.action.fullscreen", defaults: ["f"] },
+} as const satisfies Record<string, { labelKey: MessageKey; defaults: readonly string[] }>;
+
+export type PlayerScope = "audio" | "video";
+export type PlayerKeyAction = keyof typeof playerKeyMap;
+export const playerKeyActions = Object.keys(playerKeyMap) as readonly PlayerKeyAction[];
+
+function playerActions(scope: PlayerScope): BindingAction[] {
+  return playerKeyActions.map((name) => ({ id: `${scope}${name}`, scope, slots: 2, ...playerKeyMap[name] }));
+}
+
 export const bindingActions: readonly BindingAction[] = [
   { id: "search", scope: "global", labelKey: "settings.action.search", defaults: ["ctrl+k"], slots: 2 },
   { id: "toggleSidebar", scope: "global", labelKey: "settings.action.toggleSidebar", defaults: ["ctrl+b"], slots: 2 },
@@ -25,16 +52,12 @@ export const bindingActions: readonly BindingAction[] = [
   { id: "previousTrack", scope: "playback", labelKey: "settings.action.previousTrack", defaults: ["ctrl+arrowleft"], slots: 2 },
   { id: "toggleMute", scope: "playback", labelKey: "settings.action.toggleMute", defaults: ["ctrl+m"], slots: 2 },
 
-  { id: "videoPlayPause", scope: "video", labelKey: "settings.action.playPause", defaults: ["space", "k"], slots: 2 },
-  { id: "videoSkipBack", scope: "video", labelKey: "settings.action.skipBack", defaults: ["arrowleft", "j"], slots: 2 },
-  { id: "videoSkipForward", scope: "video", labelKey: "settings.action.skipForward", defaults: ["arrowright", "l"], slots: 2 },
-  { id: "videoVolumeUp", scope: "video", labelKey: "settings.action.volumeUp", defaults: ["arrowup"], slots: 2 },
-  { id: "videoVolumeDown", scope: "video", labelKey: "settings.action.volumeDown", defaults: ["arrowdown"], slots: 2 },
-  { id: "videoMute", scope: "video", labelKey: "settings.action.toggleMute", defaults: ["m"], slots: 2 },
-  { id: "videoSubtitles", scope: "video", labelKey: "settings.action.subtitles", defaults: ["c"], slots: 2 },
-  { id: "videoFullscreen", scope: "video", labelKey: "settings.action.fullscreen", defaults: ["f"], slots: 2 },
-  { id: "videoNext", scope: "video", labelKey: "settings.action.nextTrack", defaults: ["n"], slots: 2 },
-  { id: "videoPrevious", scope: "video", labelKey: "settings.action.previousTrack", defaults: ["p"], slots: 2 },
+  { id: "audioTogglePanel", scope: "audio", labelKey: "settings.action.togglePanel", defaults: ["t"], slots: 2 },
+  { id: "audioPreviousPicture", scope: "audio", labelKey: "settings.action.previousPicture", defaults: ["pageup"], slots: 2 },
+  { id: "audioNextPicture", scope: "audio", labelKey: "settings.action.nextPicture", defaults: ["pagedown"], slots: 2 },
+  ...playerActions("audio"),
+
+  ...playerActions("video"),
 
   { id: "readerNextPage", scope: "reader", labelKey: "settings.action.nextPage", defaults: ["arrowright"], slots: 2 },
   { id: "readerPreviousPage", scope: "reader", labelKey: "settings.action.previousPage", defaults: ["arrowleft"], slots: 2 },
@@ -238,19 +261,6 @@ export function assignBinding(
   return next;
 }
 
-export function clearBinding(
-  overrides: KeyBindingOverrides,
-  resolved: ResolvedBindings,
-  actionId: string,
-  slot: number,
-): KeyBindingOverrides {
-  const action = actionsById.get(actionId);
-  if (!action || action.fixed) return overrides;
-  const current = [...bindingsForAction(resolved, actionId)];
-  current.splice(slot, 1);
-  return { ...overrides, [actionId]: current };
-}
-
 export function resetBinding(overrides: KeyBindingOverrides, actionId: string): KeyBindingOverrides {
   const next = { ...overrides };
   delete next[actionId];
@@ -277,6 +287,10 @@ export function isInteractiveTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(
     "button, a[href], input, select, textarea, [contenteditable]:not([contenteditable='false']), [role='button'], [role='combobox'], [role='link'], [role='slider'], [role='textbox']",
   ));
+}
+
+export function insideModalDialog(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest("[aria-modal='true']"));
 }
 
 function normalizeCombo(combo: string): string | null {

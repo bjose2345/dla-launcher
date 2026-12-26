@@ -2,9 +2,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ImagePlus, Images, LoaderCircle, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 
-import { basename } from "../../basename";
 import type { MessageKey } from "../../i18n/catalogs";
 import { usePresentation } from "../../preferences/PresentationProvider";
+import { IMAGES_SHOWN, ImageChoiceGrid } from "./ImageChoiceGrid";
 import { OWN_WORK_DETAILS_KEY } from "./ownWorkDetails";
 import type { LibraryGateway, OwnWorkDetails, OwnWorkKind, SaveOwnWorkDetailsRequest } from "./types";
 
@@ -22,7 +22,6 @@ export type OwnWorkEditorGateway = Pick<
 export type OwnWorkSaveState = "saving" | "saved" | "failed";
 
 export const MAX_SAMPLE_IMAGES = 12;
-const IMAGES_SHOWN = 24;
 const KINDS: ReadonlyArray<readonly [OwnWorkKind, MessageKey]> = [
   ["images", "library.own.kind.images"],
   ["manga", "library.own.kind.manga"],
@@ -348,32 +347,17 @@ function ImageChoices({
   }
   if (!total) return <p className="library-manage-help">{t("library.own.noImages")}</p>;
   return (
-    <div className="library-own-choices">
-      <div className="library-own-grid">
-        {images.map((image) => {
-          const name = basename(image.relativePath);
-          return (
-            <button
-              className="library-own-tile"
-              type="button"
-              key={image.relativePath}
-              aria-label={label(name)}
-              title={name}
-              disabled={importing !== null}
-              onClick={() => onPick(image.relativePath)}
-            >
-              <img src={imageUrl(image.relativePath)} alt="" loading="lazy" decoding="async" />
-              {importing === image.relativePath ? <LoaderCircle className="app-spin" aria-hidden="true" /> : null}
-            </button>
-          );
-        })}
-      </div>
-      {onShowAll && total > images.length ? (
-        <button className="library-manage-link" type="button" onClick={onShowAll}>
-          {t("library.own.showAll", { count: total })}
-        </button>
-      ) : null}
-    </div>
+    <ImageChoiceGrid
+      className="library-own-choices"
+      images={images}
+      total={total}
+      imageUrl={imageUrl}
+      label={label}
+      busy={importing}
+      disabled={importing !== null}
+      onPick={onPick}
+      onShowAll={onShowAll}
+    />
   );
 }
 

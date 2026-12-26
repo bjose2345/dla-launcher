@@ -1,0 +1,16 @@
+{
+  "addon": "RJ01083821",
+  "base": "RJ01053661",
+  "revision": 1,
+  "days": [
+    "2024-04-29"
+  ],
+  "put": [
+    {
+      "files": "16c85030ac7b42e287756404abb65f11886929bd9f518a59fb2ccb981ddf8d10",
+      "count": 2,
+      "bytes": 110047676,
+      "into": "{data}/StreamingAssets"
+    }
+  ]
+}

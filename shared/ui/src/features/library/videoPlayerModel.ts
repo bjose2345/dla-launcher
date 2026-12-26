@@ -1,7 +1,5 @@
 import { browserStorage, readStoredJson, readStoredRecord, writeStoredJson, type PreferenceStorage } from "../../preferences/browserStorage";
 import type {
-  MediaRepeatMode,
-  MediaSessionItem,
   NativeVideoSubtitleColor,
   NativeVideoSubtitleStyle,
 } from "./types";
@@ -110,20 +108,6 @@ export function clampVideoVolume(value: number): number {
   return Math.round(Math.max(0, Math.min(1, value)) * 100) / 100;
 }
 
-export function videoStepTarget(
-  items: MediaSessionItem[],
-  currentOrdinal: number,
-  direction: -1 | 1,
-  repeatMode: MediaRepeatMode,
-): MediaSessionItem | undefined {
-  const index = items.findIndex((item) => item.ordinal === currentOrdinal);
-  if (index < 0 || items.length <= 1) return undefined;
-  const adjacent = items[index + direction];
-  if (adjacent) return adjacent;
-  if (repeatMode !== "all") return undefined;
-  return direction === 1 ? items[0] : items.at(-1);
-}
-
 export function videoPlaybackFailure(code: number | null | undefined): VideoPlaybackFailure | null {
   if (code === 2) return "network";
   if (code === 3) return "decode";
@@ -137,11 +121,6 @@ function storageKey(prefix: string, installationId: string): string {
 
 function isVideoFit(value: unknown): value is VideoFit {
   return value === "contain" || value === "cover" || value === "original";
-}
-
-export function seekFractionForKey(key: string): number | null {
-  if (key.length !== 1 || key < "0" || key > "9") return null;
-  return Number(key) / 10;
 }
 
 export function bufferedAhead(

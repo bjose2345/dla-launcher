@@ -1,7 +1,6 @@
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
-    path::Path,
 };
 
 use dla_domain::{
@@ -17,7 +16,7 @@ use dla_domain::{
 };
 
 use crate::{
-    detect_game_engine,
+    automatic_audio, detect_game_engine,
     media::{classify_media_type, images_outweigh_pdfs},
 };
 
@@ -262,7 +261,10 @@ pub fn classify_package_media_files(
         Some(MediaType::Audio) => Some(media_collection_classification(
             PackageContentKind::AudioCollection,
             LaunchActionKind::PlayAudio,
-            preferred_audio_entry(&audio),
+            automatic_audio(&audio)
+                .into_iter()
+                .next()
+                .map(|track| track.relative_path),
             InferenceConfidence::High,
             "dominant_audio_set",
         )),
@@ -389,43 +391,6 @@ fn mixed_media_classification() -> PackageClassification {
         reason_codes: vec!["no_safe_launch_candidate".to_owned()],
         content_root: None,
         launch_candidates: Vec::new(),
-    }
-}
-
-fn preferred_audio_entry(paths: &[RelativePath]) -> Option<RelativePath> {
-    let mut groups = BTreeMap::<String, Vec<&RelativePath>>::new();
-    for path in paths {
-        groups
-            .entry(parent_path(path.as_str()).unwrap_or_default())
-            .or_default()
-            .push(path);
-    }
-    groups
-        .into_iter()
-        .min_by_key(|(parent, entries)| {
-            let format_rank = entries
-                .iter()
-                .map(|path| audio_format_rank(path))
-                .min()
-                .unwrap_or(0);
-            (Reverse(entries.len()), format_rank, parent.clone())
-        })
-        .and_then(|(_, entries)| entries.first().map(|path| (*path).clone()))
-}
-
-fn audio_format_rank(path: &RelativePath) -> u8 {
-    match Path::new(path.as_str())
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("mp3") => 0,
-        Some("m4a" | "aac") => 1,
-        Some("ogg" | "opus") => 2,
-        Some("flac") => 3,
-        Some("wav" | "wave") => 4,
-        _ => 5,
     }
 }
 

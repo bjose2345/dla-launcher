@@ -23,14 +23,6 @@
 [data-library-kind="documents"] { --library-kind: var(--color-success); }
 [data-library-kind="other"] { --library-kind: var(--color-neutral-content); }
 
-.library-home-heading {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 32px;
-  padding: 4px 4px 24px;
-}
-
 .library-home-body {
   display: grid;
   grid-template-columns: 96px minmax(0, 1fr);
@@ -160,55 +152,9 @@
   color: var(--color-base-content);
 }
 
-.library-view-switch button[aria-pressed="true"] {
+.library-view-switch button:is([aria-pressed="true"], [aria-checked="true"]) {
   background: color-mix(in oklch, var(--color-base-100) 88%, transparent);
   color: var(--color-base-content);
-}
-
-.library-home-heading h1 {
-  margin: 9px 0 9px;
-  color: var(--color-base-content);
-  font-size: clamp(2.5rem, 5vw, 4.4rem);
-  letter-spacing: -0.065em;
-  line-height: 0.9;
-}
-
-.library-home-heading > div:first-child > p {
-  max-width: 660px;
-  color: var(--app-muted);
-  font-size: 0.76rem;
-  line-height: 1.6;
-}
-
-.library-home-summary {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px;
-  border: 1px solid color-mix(in oklch, var(--color-base-content) 12%, transparent);
-  background: color-mix(in oklch, var(--color-base-200) 72%, transparent);
-  box-shadow: 0 18px 50px -36px rgb(0 0 0 / 90%);
-  backdrop-filter: blur(18px);
-  clip-path: var(--app-chip);
-}
-
-.library-home-summary > span {
-  display: grid;
-  min-width: 74px;
-  gap: 1px;
-  padding: 6px 11px;
-  border-right: 1px solid color-mix(in oklch, var(--color-base-content) 10%, transparent);
-  color: var(--app-muted);
-  font-size: 0.52rem;
-  font-weight: 760;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.library-home-summary > span strong {
-  color: var(--color-base-content);
-  font-size: 0.85rem;
-  letter-spacing: -0.02em;
 }
 
 .library-home-refresh {
@@ -241,8 +187,7 @@
 .library-feature {
   position: relative;
   display: grid;
-  min-height: clamp(360px, 43vw, 520px);
-  grid-template-columns: minmax(0, 1.15fr) minmax(360px, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   overflow: hidden;
   border: 1px solid color-mix(in oklch, var(--color-base-content) 14%, transparent);
   background: color-mix(in oklch, var(--color-base-200) 90%, var(--color-base-100));
@@ -303,14 +248,24 @@
   pointer-events: none;
 }
 
-.library-feature-art {
+/* The whole cover and the title beside it, over the dock with everything
+   that acts on the work. */
+.library-feature-stage {
   position: relative;
   z-index: 1;
+  display: grid;
   min-width: 0;
-  min-height: 360px;
+  grid-template-columns: min(52%, 620px) minmax(0, 1fr);
+}
+
+.library-feature-art {
+  position: relative;
+  min-width: 0;
+  align-self: stretch;
   overflow: hidden;
+  aspect-ratio: 4 / 3;
   /* The cover's edge toward the text melts into the backdrop. */
-  mask-image: linear-gradient(90deg, #000 72%, transparent);
+  mask-image: linear-gradient(90deg, #000 82%, transparent);
 }
 
 .library-artwork,
@@ -339,7 +294,7 @@
 .library-feature-art-shade {
   position: absolute;
   inset: 0;
-  background: linear-gradient(0deg, rgb(0 0 0 / 36%), transparent 52%);
+  background: linear-gradient(0deg, rgb(0 0 0 / 18%), transparent 30%);
   pointer-events: none;
 }
 
@@ -363,26 +318,23 @@
 }
 
 .library-feature-copy {
-  position: relative;
-  z-index: 3;
   display: flex;
   min-width: 0;
   flex-direction: column;
   justify-content: center;
-  padding: clamp(28px, 3.6vw, 56px);
+  padding: 26px clamp(20px, 2.6vw, 40px) 26px clamp(14px, 1.6vw, 26px);
   background: radial-gradient(circle at 100% 0, color-mix(in oklch, var(--color-primary) 14%, transparent), transparent 45%);
 }
 
 .library-feature-kicker {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   align-self: flex-start;
+  margin-bottom: 12px;
   color: var(--color-primary);
-  font-size: 0.59rem;
-  font-weight: 900;
-  letter-spacing: 0.17em;
-  text-transform: uppercase;
+  font-size: 0.78rem;
+  font-weight: 700;
 }
 
 .library-feature-kicker svg {
@@ -390,38 +342,48 @@
   height: 15px;
 }
 
+/* The clamp cuts at the box's edge, which the padding keeps below the letters. */
 .library-feature-copy h2 {
   display: -webkit-box;
   overflow: hidden;
-  margin: 16px 0 8px;
+  margin: 0 0 -0.16em;
+  padding-bottom: 0.16em;
   color: var(--color-base-content);
-  font-size: clamp(1.4rem, 2.3vw, 2.15rem);
-  letter-spacing: -0.035em;
-  line-height: 1.18;
+  font-size: clamp(1.5rem, 3.2vw, 2.9rem);
+  font-weight: 780;
+  letter-spacing: -0.024em;
+  line-height: 1.16;
   overflow-wrap: anywhere;
+  text-wrap: balance;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 4;
 }
 
 /* The longer the title, the smaller, so it shows whole. */
+.library-feature-copy h2[data-size="shortest"] {
+  font-size: clamp(1.7rem, 4vw, 3.7rem);
+}
+
 .library-feature-copy h2[data-size="medium"] {
-  font-size: clamp(1.25rem, 1.9vw, 1.75rem);
+  font-size: clamp(1.3rem, 2.5vw, 2.25rem);
 }
 
 .library-feature-copy h2[data-size="long"] {
-  font-size: clamp(1.08rem, 1.5vw, 1.36rem);
+  font-size: clamp(1.1rem, 1.8vw, 1.62rem);
   -webkit-line-clamp: 5;
 }
 
 .library-feature-copy h2[data-size="longest"] {
-  font-size: clamp(1rem, 1.3vw, 1.18rem);
-  -webkit-line-clamp: 5;
+  font-size: clamp(1rem, 1.5vw, 1.35rem);
+  -webkit-line-clamp: 6;
 }
 
 .library-feature-copy > p {
   overflow: hidden;
-  color: var(--app-muted);
-  font-size: 0.76rem;
+  margin: 12px 0 0;
+  color: color-mix(in oklch, var(--color-base-content) 80%, transparent);
+  font-size: 0.92rem;
+  font-weight: 550;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -429,37 +391,93 @@
 .library-feature-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 7px;
-  margin-top: 18px;
+  gap: 4px 0;
+  margin-top: 10px;
+  color: var(--app-muted);
+  font-size: 0.8rem;
 }
 
-.library-feature-meta span {
-  padding: 5px 9px;
-  border: 1px solid color-mix(in oklch, var(--color-base-content) 14%, transparent);
+.library-feature-meta > span {
+  display: inline-flex;
+  align-items: center;
+}
+
+.library-feature-meta > span:not(:last-child)::after {
+  margin: 0 8px;
   color: var(--app-muted);
-  font-size: 0.55rem;
-  font-weight: 750;
-  clip-path: var(--app-chip-sm);
+  content: "·";
+  font-weight: 400;
+}
+
+.library-feature-meta svg {
+  width: 13px;
+  height: 13px;
+  margin-right: 5px;
 }
 
 .library-feature-meta .library-feature-code code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-weight: 600;
+  font: inherit;
+}
+
+.library-feature-meta .library-feature-windows-only {
+  color: var(--color-warning);
+  font-weight: 650;
+}
+
+.library-feature-meta .library-feature-fix {
+  color: var(--color-success);
+  font-weight: 650;
+}
+
+.library-feature-dock {
+  position: relative;
+  z-index: 3;
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding: 16px 20px 18px;
+  border-top: 1px solid color-mix(in oklch, var(--color-base-content) 11%, transparent);
+  background: color-mix(in oklch, var(--color-base-100) 74%, transparent);
+}
+
+/* The buttons, and the add-on or base beside them, or below where the two
+   do not fit. */
+.library-feature-bar {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 18px;
+}
+
+/* What needs a word or an answer, under the buttons. */
+.library-feature-notes {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  align-items: start;
+  gap: 8px 12px;
+}
+
+.library-feature-notes:empty {
+  display: none;
 }
 
 .library-feature-resume {
   display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
-  margin-top: 25px;
 }
 
 .library-feature-resume > span:first-child {
   display: grid;
   overflow: hidden;
   gap: 4px;
-  color: var(--app-muted);
-  font-family: var(--font-mono);
-  font-size: 0.58rem;
+  color: var(--color-base-content);
+  font-size: 0.8rem;
+  font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -496,7 +514,7 @@
 }
 
 .library-feature-progress::-webkit-slider-runnable-track {
-  height: 3px;
+  height: 4px;
   border-radius: 999px;
   background: linear-gradient(
     to right,
@@ -508,7 +526,7 @@
 .library-feature-progress::-webkit-slider-thumb {
   width: 13px;
   height: 13px;
-  margin-top: -5px;
+  margin-top: -4.5px;
   appearance: none;
   border: 2px solid var(--color-base-content);
   border-radius: 50%;
@@ -526,61 +544,32 @@
 
 .library-feature-actions {
   display: flex;
+  min-width: 0;
+  flex: 1 1 440px;
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  margin-top: 28px;
 }
 
 .library-feature-played {
   display: grid;
   min-width: 0;
-  gap: 3px;
+  gap: 2px;
+  padding-left: 6px;
 }
 
 .library-feature-played strong {
   color: var(--color-base-content);
-  font-size: 0.72rem;
+  font-size: 0.88rem;
   font-weight: 750;
 }
 
 .library-feature-played span {
   color: var(--app-muted);
-  font-size: 0.6rem;
+  font-size: 0.74rem;
 }
 
-.library-feature-meta .library-feature-english {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border-color: color-mix(in oklch, var(--color-primary) 45%, transparent);
-  color: var(--color-base-content);
-}
-
-.library-feature-english svg {
-  width: 11px;
-  height: 11px;
-}
-
-.library-feature-meta .library-feature-windows-only {
-  border-color: color-mix(in oklch, var(--color-warning) 55%, transparent);
-  color: var(--color-base-content);
-}
-
-.library-feature-meta .library-feature-fix {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border-color: color-mix(in oklch, var(--color-success) 50%, transparent);
-  color: var(--color-base-content);
-}
-
-.library-feature-fix svg {
-  width: 11px;
-  height: 11px;
-}
-
-.library-feature-copy[data-settling] {
+.library-feature [data-settling] {
   visibility: hidden;
 }
 
@@ -589,22 +578,19 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
-  margin-top: 14px;
+  grid-column: 1 / -1;
   padding: 10px 12px;
   box-shadow: inset 0 0 0 1px var(--app-border);
   background: var(--app-backdrop);
   font-size: 0.82rem;
 }
 
-/* The card lays its parts out in a column, where the notice's own basis
-   (a full row beside a download box) would be the card's whole height. */
-.library-feature-copy .game-update {
-  flex: none;
-  margin-top: 14px;
+.library-feature-notes > :is(.game-update, .runtime-notice) {
+  margin: 0;
   font-size: 0.82rem;
 }
 
-.library-feature-copy .game-update-notice > div {
+.library-feature-notes .game-update-notice > div {
   flex-basis: 160px;
 }
 
@@ -614,29 +600,46 @@
 
 .library-feature-primary {
   display: inline-flex;
-  min-height: 46px;
+  min-height: 50px;
   align-items: center;
   justify-content: center;
   gap: 9px;
-  padding: 11px 20px;
+  padding: 11px 28px;
   border: 1px solid transparent;
   cursor: pointer;
-  font-size: 0.68rem;
-  font-weight: 850;
+  font-size: 0.92rem;
+  font-weight: 800;
   clip-path: var(--app-chip);
 }
 
 .library-feature-primary.is-running {
+  position: relative;
+  background: color-mix(in oklch, var(--color-success) 55%, var(--color-base-300));
+  color: var(--color-base-content);
+}
+
+/* The light repeats every two button widths; the layer reaches that far to the
+   left and under the 1px border, and moves by one repeat. */
+.library-feature-primary.is-running::after {
+  position: absolute;
+  z-index: -1;
+  top: -1px;
+  bottom: -1px;
+  left: calc(-200% - 1px);
+  width: calc(300% + 2px);
   background:
     linear-gradient(110deg, transparent 35%, rgb(255 255 255 / 22%) 50%, transparent 65%)
-    0 0 / 200% 100%,
-    color-mix(in oklch, var(--color-success) 55%, var(--color-base-300));
-  color: var(--color-base-content);
-  animation: app-shimmer 2.8s linear infinite;
+    1px 1px / calc((100% - 2px) * 2 / 3) calc(100% - 2px);
+  content: "";
+  animation: library-running-light 1.4s linear infinite;
+}
+
+@keyframes library-running-light {
+  to { transform: translateX(calc((100% - 2px) * 2 / 3)); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .library-feature-primary.is-running {
+  .library-feature-primary.is-running::after {
     animation: none;
   }
 }
@@ -702,16 +705,14 @@
 }
 
 .library-feature-upnext {
-  margin: 14px 0 4px;
+  margin: 18px -8px 0;
 }
 
 .library-feature-upnext h3 {
-  margin: 0 0 7px;
-  color: var(--app-subtle);
-  font-size: 0.52rem;
-  font-weight: 800;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
+  margin: 0 8px 4px;
+  color: var(--app-muted);
+  font-size: 0.74rem;
+  font-weight: 650;
 }
 
 .library-feature-upnext ol {
@@ -735,7 +736,7 @@
   cursor: pointer;
   text-align: left;
   transition: background 150ms cubic-bezier(0, 0, 0.2, 1);
-  clip-path: var(--app-chip);
+  clip-path: var(--app-chip-sm);
 }
 
 .library-feature-upnext button:hover {
@@ -743,14 +744,14 @@
 }
 
 .library-feature-upnext span {
-  color: var(--app-subtle);
-  font-size: 0.55rem;
+  color: var(--app-muted);
+  font-size: 0.74rem;
   font-variant-numeric: tabular-nums;
 }
 
 .library-feature-upnext strong {
   overflow: hidden;
-  font-size: 0.66rem;
+  font-size: 0.82rem;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -791,7 +792,6 @@
 .now-playing-eq.is-paused {
   opacity: 0.72;
 }
-
 
 .track-waveform {
   position: absolute;
@@ -883,6 +883,10 @@
   backdrop-filter: blur(20px);
 }
 
+.media-dock-menu-list {
+  display: contents;
+}
+
 .media-dock-menu-group,
 .media-dock-menu-group > div {
   display: flex;
@@ -932,7 +936,6 @@
 .media-dock-menu-row.is-action {
   grid-template-columns: minmax(0, 1fr);
 }
-
 .media-dock-menu-row:hover {
   background: color-mix(in oklch, var(--color-base-content) 8%, transparent);
 }
@@ -956,6 +959,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  overflow-wrap: anywhere;
 }
 
 .media-dock-menu-row i {
@@ -1010,6 +1014,163 @@
   transform: translateX(12px);
 }
 
+/* The equalizer (EqualizerMenu.tsx), in the dock's menu panel. */
+.media-dock-menu > button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+/* The accent alone is too pale for the light themes. */
+.media-dock-equalizer,
+.equalizer-panel {
+  --equalizer-on: color-mix(in oklch, var(--color-accent) 50%, var(--color-base-content));
+}
+
+.media-dock-equalizer > button.is-active {
+  background: color-mix(in oklch, var(--color-accent) 20%, transparent);
+  color: var(--equalizer-on);
+}
+
+.equalizer-panel {
+  width: 296px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.equalizer-title,
+.equalizer-head {
+  margin: 0 0 4px;
+  border-bottom: 1px solid var(--app-border);
+  color: var(--color-base-content);
+  font-size: 0.7rem;
+  font-weight: 800;
+}
+
+.equalizer-title {
+  padding: 8px 10px 9px;
+}
+
+.equalizer-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 4px;
+}
+
+.equalizer-head > span {
+  flex: 1;
+}
+
+.equalizer-head button {
+  display: grid;
+  min-width: 28px;
+  height: 28px;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--app-muted);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 700;
+}
+
+.equalizer-head button:hover {
+  background: color-mix(in oklch, var(--color-base-content) 8%, transparent);
+  color: var(--color-base-content);
+}
+
+.equalizer-head svg {
+  width: 15px;
+  height: 15px;
+}
+
+.equalizer :is(button, input):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.equalizer-choices h4 {
+  margin: 6px 10px 2px;
+  color: var(--app-muted);
+  font-size: 0.62rem;
+  font-weight: 700;
+}
+
+.equalizer-own {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--app-border);
+}
+
+.media-dock-menu-row.equalizer-choice {
+  grid-template-columns: 46px minmax(0, 1fr) 14px;
+  padding-block: 5px;
+}
+
+.media-dock-menu-row.equalizer-choice.is-active {
+  color: var(--equalizer-on);
+}
+
+.media-dock-menu-row svg.is-kept {
+  opacity: 0.45;
+}
+
+.equalizer .equalizer-curve {
+  display: block;
+  width: 100%;
+  height: auto;
+  color: var(--app-muted);
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.6;
+}
+
+.equalizer .equalizer-curve > .is-middle {
+  stroke: var(--app-border);
+  stroke-width: 1;
+}
+
+.equalizer .is-active > .equalizer-curve {
+  color: inherit;
+}
+
+.equalizer > .equalizer-curve {
+  padding: 4px 2px;
+  color: var(--equalizer-on);
+}
+
+.equalizer-bands {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+}
+
+.equalizer-bands > div {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  color: var(--app-muted);
+  font-size: 0.56rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.equalizer-bands span:first-child {
+  color: var(--color-base-content);
+}
+
+.equalizer-bands input {
+  width: 22px;
+  height: 104px;
+  margin: 0;
+  accent-color: var(--color-accent);
+  cursor: pointer;
+  direction: rtl;
+  writing-mode: vertical-lr;
+}
+
 @keyframes media-dock-menu-section {
   from {
     opacity: 0;
@@ -1040,6 +1201,7 @@
   }
 }
 
+.middle-cut-name-whole,
 .media-dock-menu-live {
   position: absolute;
   width: 1px;

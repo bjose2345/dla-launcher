@@ -20,6 +20,7 @@ export const gameSavesQuery = (gateway: LibraryGateway, installationId: string) 
 });
 
 const reasons: Record<Exclude<SaveBackupReason, "manual">, MessageKey> = {
+  before_addon: "library.saves.reason.beforeAddon",
   after_playing: "library.saves.reason.afterPlaying",
   before_cheats: "library.saves.reason.beforeCheats",
   before_restore: "library.saves.reason.beforeRestore",

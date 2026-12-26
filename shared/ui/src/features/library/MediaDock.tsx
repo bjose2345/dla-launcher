@@ -1,20 +1,22 @@
 import {
   Captions,
-  ChevronUp,
   LoaderCircle,
   Maximize2,
   Minimize2,
-  Move,
+  Music2,
+  PanelRightClose,
+  PanelRightOpen,
   Pause,
+  PictureInPicture2,
   Play,
   Repeat,
   Repeat1,
   RotateCcw,
   RotateCw,
-  Scan,
   Shuffle,
   SkipBack,
   SkipForward,
+  SlidersVertical,
   Video,
   Volume2,
   VolumeX,
@@ -25,9 +27,12 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from "re
 import { useKeyBindings } from "../../preferences/KeyBindingsProvider";
 import { ariaKeyShortcuts, bindingsForAction, formatCombo } from "../../preferences/keyBindings";
 import { usePresentation } from "../../preferences/PresentationProvider";
-import { VOLUME_WHEEL_STEP, clampPlaybackPosition, formatPlaybackTime } from "./audioPlayer";
+import { PLAYER_SKIP_SECONDS, VOLUME_STEP, clampPlaybackPosition, formatPlaybackTime } from "./audioPlayer";
+import { EqualizerMenu, equalizerName } from "./EqualizerMenu";
 import { useMediaPlayback } from "./MediaPlaybackProvider";
-import { mediaItemName } from "./mediaSession";
+import { mediaItemName, nextRepeat, stepTarget } from "./mediaSession";
+import { useMiniPlayer } from "./MiniPlayerProvider";
+import { giveBackKeys } from "./playerKeys";
 import { assetFailureMessageKey } from "./mediaAsset";
 import type { MessageKey } from "../../preferences/preferences";
 import {
@@ -48,10 +53,19 @@ import {
 } from "./MediaDockMenu";
 import type { MediaRepeatMode } from "./types";
 
-export function MediaDock({ onExpand }: { onExpand: (installationId: string) => void }) {
+export function MediaDock({
+  shownPlayer,
+  onOpenPlayer,
+}: {
+  /** The work whose player page is the page shown, if one is. */
+  shownPlayer: string | null;
+  onOpenPlayer: (installationId: string) => void;
+}) {
   const { t } = usePresentation();
   const playback = useMediaPlayback();
   const { session, item } = playback;
+  const { equalizer } = playback.soundRoom.settings;
+  const miniPlayer = useMiniPlayer();
   const [openMenu, setOpenMenu] = useState<"subtitles" | "more" | null>(null);
   // The bar keeps the value under the pointer itself while pressed: the
   // player's position only follows the seek, and the press can blur the bar
@@ -60,6 +74,11 @@ export function MediaDock({ onExpand }: { onExpand: (installationId: string) => 
   const pressRef = useRef({ pressed: false, moved: false, changed: false });
   const { bindings } = useKeyBindings();
   const muteBindings = bindingsForAction(bindings, "toggleMute");
+  const fullscreenBindings = bindingsForAction(
+    bindings,
+    session?.action === "play_video" ? "videoFullscreen" : "audioFullscreen",
+  );
+  const panelBindings = bindingsForAction(bindings, "audioTogglePanel");
   const volumeRef = useRef(playback.volume);
   volumeRef.current = playback.volume;
   const setVolume = playback.setVolume;
@@ -72,7 +91,7 @@ export function MediaDock({ onExpand }: { onExpand: (installationId: string) => 
     const onWheel = (event: WheelEvent) => {
       if (event.deltaY === 0) return;
       event.preventDefault();
-      setVolume(volumeRef.current + (event.deltaY < 0 ? VOLUME_WHEEL_STEP : -VOLUME_WHEEL_STEP));
+      setVolume(volumeRef.current + (event.deltaY < 0 ? VOLUME_STEP : -VOLUME_STEP));
     };
     control.addEventListener("wheel", onWheel, { passive: false });
     return () => control.removeEventListener("wheel", onWheel);
@@ -104,9 +123,10 @@ export function MediaDock({ onExpand }: { onExpand: (installationId: string) => 
     : 0;
   const index = playback.items.findIndex((candidate) => candidate.ordinal === item.ordinal);
   const isVideo = session.action === "play_video";
-  const wrapsVideoPlaylist = session.action === "play_video"
-    && session.repeatMode === "all"
-    && playback.items.length > 1;
+  const mini = miniPlayer?.available && !isVideo ? miniPlayer : null;
+  const canStep = (direction: -1 | 1) => (
+    stepTarget(playback.items, item.ordinal, direction, session.repeatMode) !== undefined
+  );
   const commitScrub = (value: number) => {
     if (!pressRef.current.changed) return;
     pressRef.current.changed = false;
@@ -115,152 +135,171 @@ export function MediaDock({ onExpand }: { onExpand: (installationId: string) => 
   };
   // In fullscreen the dock lies over the picture and leaves with the player's
   // controls.
-  const overlay = isVideo && playback.videoDisplay?.fullscreen === true;
-  const hidden = overlay && !playback.videoDisplay?.controlsVisible;
+  const audioDisplay = playback.audioDisplay;
+  const display = playback.videoDisplay ?? audioDisplay;
+  const overlay = display?.fullscreen === true;
+  const hidden = overlay && !display.controlsVisible;
+  // Off the audio page the bar has no display to show, but the control still
+  // applies: it keeps its place, disabled. On its own page none means the
+  // webview has no full screen.
+  const mayShowFullscreen = display !== null || shownPlayer !== session.installationId;
+  const fullscreenLabel = t(overlay ? "media.fullscreen.exit" : "media.fullscreen.enter");
+  const audioPanel = overlay ? audioDisplay?.panel ?? null : null;
+  const panelLabel = t(audioPanel?.shown ? "media.panel.hide" : "media.panel.show");
+  const nowPlaying = (
+    <>
+      <span className="media-dock-art" aria-hidden="true">
+        {isVideo
+          ? <Video fill="currentColor" />
+          : playback.loading
+            ? <LoaderCircle className="app-spin" />
+            : <Music2 />}
+      </span>
+      <span className="media-dock-copy">
+        <strong title={mediaItemName(item)}>{mediaItemName(item)}</strong>
+        <small>{t(isVideo ? "media.videoPosition" : "media.trackPosition", {
+          position: index + 1,
+          total: playback.items.length,
+        })}</small>
+      </span>
+    </>
+  );
   return (
     <section
-      className={`media-dock${isVideo ? " is-video" : ""}${overlay ? " is-overlay" : ""}${hidden ? " is-hidden" : ""}`}
+      className={`media-dock${overlay ? " is-overlay" : ""}${hidden ? " is-hidden" : ""}`}
       aria-label={t("media.dock")}
+      onPointerDownCapture={giveBackKeys}
     >
-      <div className="media-dock-now">
-        <span className="media-dock-art" aria-hidden="true">
-          {session.action === "play_video"
-            ? <Video fill="currentColor" />
-            : playback.loading
-              ? <LoaderCircle className="app-spin" />
-              : <Play fill="currentColor" />}
-        </span>
-        <span className="media-dock-copy">
-          <strong title={mediaItemName(item)}>{mediaItemName(item)}</strong>
-          <small>{t(session.action === "play_video" ? "media.videoPosition" : "media.trackPosition", {
-            position: index + 1,
-            total: playback.items.length,
-          })}</small>
-        </span>
+      {shownPlayer === session.installationId ? (
+        <div className="media-dock-now">{nowPlaying}</div>
+      ) : (
+        <button
+          type="button"
+          className="media-dock-now"
+          title={t("media.openPlayer")}
+          onClick={() => onOpenPlayer(session.installationId)}
+        >
+          {nowPlaying}
+        </button>
+      )}
+
+      <div className="media-dock-transport">
+        <button
+          type="button"
+          aria-pressed={session.shuffle}
+          title={t("media.shuffle")}
+          aria-label={t("media.shuffle")}
+          disabled={playback.items.length <= 1}
+          onClick={() => playback.setShuffle(!session.shuffle)}
+        >
+          <Shuffle aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          title={t("media.previous")}
+          aria-label={t("media.previous")}
+          disabled={!canStep(-1)}
+          onClick={() => playback.step(-1)}
+        >
+          <SkipBack fill="currentColor" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          title={t("media.skipBackward")}
+          aria-label={t("media.skipBackward")}
+          onClick={() => playback.skip(-PLAYER_SKIP_SECONDS)}
+        >
+          <RotateCcw aria-hidden="true" />
+        </button>
+        <button
+          className="media-dock-play"
+          type="button"
+          aria-label={t(playback.loading && isVideo
+            ? "media.video.loading"
+            : playback.playing
+              ? "media.pause"
+              : "media.play")}
+          disabled={playback.loading}
+          onClick={playback.toggle}
+        >
+          {playback.loading
+            ? <LoaderCircle className="app-spin" aria-hidden="true" />
+            : playback.playing
+              ? <Pause fill="currentColor" aria-hidden="true" />
+              : <Play fill="currentColor" aria-hidden="true" />}
+        </button>
+        <button
+          type="button"
+          title={t("media.skipForward")}
+          aria-label={t("media.skipForward")}
+          onClick={() => playback.skip(PLAYER_SKIP_SECONDS)}
+        >
+          <RotateCw aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          title={t("media.next")}
+          aria-label={t("media.next")}
+          disabled={!canStep(1)}
+          onClick={() => playback.step(1)}
+        >
+          <SkipForward fill="currentColor" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          aria-pressed={session.repeatMode !== "off"}
+          title={t(repeatLabelKey(session.repeatMode))}
+          aria-label={t(repeatLabelKey(session.repeatMode))}
+          onClick={() => playback.setRepeatMode(nextRepeat(session.repeatMode))}
+        >
+          {session.repeatMode === "one"
+            ? <Repeat1 aria-hidden="true" />
+            : <Repeat aria-hidden="true" />}
+        </button>
       </div>
 
-      <div className="media-dock-center">
-        <div className="media-dock-transport">
-          {isVideo ? null : (
-            <button
-              type="button"
-              aria-pressed={session.shuffle}
-              title={t("media.shuffle")}
-              aria-label={t("media.shuffle")}
-              onClick={() => playback.setShuffle(!session.shuffle)}
-            >
-              <Shuffle aria-hidden="true" />
-            </button>
-          )}
-          <button
-            type="button"
-            title={t("media.previous")}
-            aria-label={t("media.previous")}
-            disabled={playback.items.length <= 1 || (index <= 0 && !wrapsVideoPlaylist)}
-            onClick={() => playback.step(-1)}
-          >
-            <SkipBack fill="currentColor" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            title={t("media.skipBackward")}
-            aria-label={t("media.skipBackward")}
-            onClick={() => playback.skip(-15)}
-          >
-            <RotateCcw aria-hidden="true" />
-          </button>
-          <button
-            className="media-dock-play"
-            type="button"
-            aria-label={t(playback.loading && isVideo
-              ? "media.video.loading"
-              : playback.playing
-                ? "media.pause"
-                : "media.play")}
-            disabled={playback.loading}
-            onClick={playback.toggle}
-          >
-            {playback.loading
-              ? <LoaderCircle className="app-spin" aria-hidden="true" />
-              : playback.playing
-                ? <Pause fill="currentColor" aria-hidden="true" />
-                : <Play fill="currentColor" aria-hidden="true" />}
-          </button>
-          <button
-            type="button"
-            title={t("media.skipForward")}
-            aria-label={t("media.skipForward")}
-            onClick={() => playback.skip(15)}
-          >
-            <RotateCw aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            title={t("media.next")}
-            aria-label={t("media.next")}
-            disabled={playback.items.length <= 1
-              || (index >= playback.items.length - 1 && !wrapsVideoPlaylist)}
-            onClick={() => playback.step(1)}
-          >
-            <SkipForward fill="currentColor" aria-hidden="true" />
-          </button>
-          {isVideo ? null : (
-            <button
-              type="button"
-              aria-pressed={session.repeatMode !== "off"}
-              title={t(repeatLabelKey(session.repeatMode))}
-              aria-label={t(repeatLabelKey(session.repeatMode))}
-              onClick={() => playback.setRepeatMode(nextRepeat(session.repeatMode))}
-            >
-              {session.repeatMode === "one"
-                ? <Repeat1 aria-hidden="true" />
-                : <Repeat aria-hidden="true" />}
-            </button>
-          )}
-        </div>
-        <div className="media-dock-scrub">
-          <span>{formatPlaybackTime(position)}</span>
-          <input
-            className="media-dock-rail"
-            type="range"
-            min={0}
-            max={duration ?? 0}
-            step={0.1}
-            value={position}
-            disabled={!duration || duration <= 0}
-            aria-label={t("media.seek")}
-            aria-valuetext={formatPlaybackTime(position)}
-            style={{
-              "--media-dock-progress": `${percent}%`,
-              "--media-dock-buffered": `${bufferedPercent}%`,
-            } as CSSProperties}
-            onPointerDown={() => {
-              pressRef.current = { pressed: true, moved: false, changed: false };
-            }}
-            onPointerMove={() => {
-              if (pressRef.current.pressed) pressRef.current.moved = true;
-            }}
-            onPointerCancel={() => {
-              pressRef.current.pressed = false;
-              setScrub(null);
-            }}
-            onInput={(event) => {
-              const value = Number(event.currentTarget.value);
-              pressRef.current.changed = true;
-              setScrub(value);
-              if (pressRef.current.pressed && pressRef.current.moved) playback.seek(value, false);
-            }}
-            onPointerUp={(event) => {
-              pressRef.current.pressed = false;
-              commitScrub(Number(event.currentTarget.value));
-            }}
-            onKeyUp={(event) => commitScrub(Number(event.currentTarget.value))}
-            onBlur={(event) => {
-              if (!pressRef.current.pressed) commitScrub(Number(event.currentTarget.value));
-            }}
-          />
-          <span>{formatPlaybackTime(duration)}</span>
-        </div>
+      <div className="media-dock-scrub">
+        <span>{formatPlaybackTime(position)}</span>
+        <input
+          className="media-dock-rail"
+          type="range"
+          min={0}
+          max={duration ?? 0}
+          step={0.1}
+          value={position}
+          disabled={!duration || duration <= 0}
+          aria-label={t("media.seek")}
+          aria-valuetext={formatPlaybackTime(position)}
+          style={{
+            "--media-dock-progress": `${percent}%`,
+            "--media-dock-buffered": `${bufferedPercent}%`,
+          } as CSSProperties}
+          onPointerDown={() => {
+            pressRef.current = { pressed: true, moved: false, changed: false };
+          }}
+          onPointerMove={() => {
+            if (pressRef.current.pressed) pressRef.current.moved = true;
+          }}
+          onPointerCancel={() => {
+            pressRef.current.pressed = false;
+            setScrub(null);
+          }}
+          onInput={(event) => {
+            const value = Number(event.currentTarget.value);
+            pressRef.current.changed = true;
+            setScrub(value);
+            if (pressRef.current.pressed && pressRef.current.moved) playback.seek(value, false);
+          }}
+          onPointerUp={(event) => {
+            pressRef.current.pressed = false;
+            commitScrub(Number(event.currentTarget.value));
+          }}
+          onKeyUp={(event) => commitScrub(Number(event.currentTarget.value))}
+          onBlur={(event) => {
+            if (!pressRef.current.pressed) commitScrub(Number(event.currentTarget.value));
+          }}
+        />
+        <span>{formatPlaybackTime(duration)}</span>
       </div>
 
       <div className="media-dock-actions">
@@ -270,7 +309,7 @@ export function MediaDock({ onExpand }: { onExpand: (installationId: string) => 
             icon={<Captions aria-hidden="true" />}
             label={t("media.video.subtitles")}
             open={openMenu === "subtitles"}
-            gap={isVideo ? -16 : 8}
+            gap={MENU_GAP}
             onOpenChange={(open) => setOpenMenu(open ? "subtitles" : null)}
           >
             <MediaDockMenuGroup labelKey="media.video.subtitles">
@@ -335,10 +374,36 @@ export function MediaDock({ onExpand }: { onExpand: (installationId: string) => 
             </MediaDockMenuGroup>
           </MediaDockMenu>
         ) : null}
+        {audioPanel ? (
+          <button
+            type="button"
+            title={titleWithKey(panelLabel, panelBindings[0])}
+            aria-label={panelLabel}
+            aria-keyshortcuts={ariaKeyShortcuts(panelBindings)}
+            aria-expanded={audioPanel.shown}
+            aria-controls={audioPanel.id}
+            onClick={() => audioPanel.toggle()}
+          >
+            {audioPanel.shown
+              ? <PanelRightClose aria-hidden="true" />
+              : <PanelRightOpen aria-hidden="true" />}
+          </button>
+        ) : null}
+        {isVideo && !playback.videoDisplay?.canEqualize ? null : (
+          <div className="media-dock-menu media-dock-equalizer">
+            <EqualizerMenu
+              gap={MENU_GAP}
+              label={t("media.equalizer.now", { name: equalizerName(equalizer, t) })}
+            >
+              <SlidersVertical aria-hidden="true" />
+            </EqualizerMenu>
+          </div>
+        )}
         <MediaDockMenu
+          className="media-dock-more"
           label={t("media.menu.more")}
           open={openMenu === "more"}
-          gap={isVideo ? -16 : 8}
+          gap={MENU_GAP}
           onOpenChange={(open) => setOpenMenu(open ? "more" : null)}
         >
           <MediaDockMenuGroup labelKey="media.menu.speed">
@@ -351,6 +416,13 @@ export function MediaDock({ onExpand }: { onExpand: (installationId: string) => 
               />
             ))}
           </MediaDockMenuGroup>
+          {mini ? (
+            <MediaDockMenuToggle
+              label={t("media.miniPlayer.whenMinimized")}
+              checked={mini.whenMinimized}
+              onToggle={mini.setWhenMinimized}
+            />
+          ) : null}
           {playback.videoDisplay ? (
             <MediaDockMenuGroup labelKey="media.video.fit">
               <MediaDockMenuItem
@@ -372,29 +444,8 @@ export function MediaDock({ onExpand }: { onExpand: (installationId: string) => 
               onToggle={(enabled) => playback.videoDisplay?.setAmbient(enabled)}
             />
           ) : null}
-          {isVideo ? (
-            <MediaDockMenuGroup labelKey="media.menu.repeat">
-              {(["off", "all", "one"] as const).map((mode) => (
-                <MediaDockMenuItem
-                  active={session.repeatMode === mode}
-                  key={mode}
-                  label={t(repeatLabelKey(mode))}
-                  onSelect={() => playback.setRepeatMode(mode)}
-                />
-              ))}
-            </MediaDockMenuGroup>
-          ) : null}
-          {playback.videoDisplay ? (
-            <MediaDockMenuAction
-              label={t(playback.videoDisplay.fullscreen ? "media.video.exitFullscreen" : "media.video.fullscreen")}
-              onSelect={() => playback.videoDisplay?.toggleFullscreen()}
-            />
-          ) : null}
-          {playback.videoDisplay?.canPictureInPicture ? (
-            <MediaDockMenuAction
-              label={t("media.video.pictureInPicture")}
-              onSelect={() => playback.videoDisplay?.togglePictureInPicture()}
-            />
+          {display ? (
+            <MediaDockMenuAction label={fullscreenLabel} onSelect={() => display.toggleFullscreen()} />
           ) : null}
         </MediaDockMenu>
         <div className="media-dock-volume" ref={volumeControl}>
@@ -425,27 +476,45 @@ export function MediaDock({ onExpand }: { onExpand: (installationId: string) => 
             onChange={(event) => playback.setVolume(Number(event.target.value))}
           />
         </div>
-        {playback.videoDisplay ? (
+        {mayShowFullscreen ? (
           <button
             type="button"
-            title={t(playback.videoDisplay.fullscreen ? "media.video.exitFullscreen" : "media.video.fullscreen")}
-            aria-label={t(playback.videoDisplay.fullscreen ? "media.video.exitFullscreen" : "media.video.fullscreen")}
-            onClick={playback.videoDisplay.toggleFullscreen}
+            title={display ? titleWithKey(fullscreenLabel, fullscreenBindings[0]) : fullscreenLabel}
+            aria-label={fullscreenLabel}
+            aria-keyshortcuts={display ? ariaKeyShortcuts(fullscreenBindings) : undefined}
+            disabled={!display}
+            onClick={() => display?.toggleFullscreen()}
           >
-            {playback.videoDisplay.fullscreen
+            {overlay
               ? <Minimize2 aria-hidden="true" />
               : <Maximize2 aria-hidden="true" />}
           </button>
         ) : null}
+        {mini ? (
+          <button
+            type="button"
+            title={t("media.miniPlayer.open")}
+            aria-label={t("media.miniPlayer.open")}
+            onClick={() => {
+              if (overlay && audioDisplay) void audioDisplay.leaveFullscreen().then(mini.open);
+              else mini.open();
+            }}
+          >
+            <PictureInPicture2 aria-hidden="true" />
+          </button>
+        ) : null}
+        {playback.videoDisplay?.canPictureInPicture ? (
+          <button
+            type="button"
+            title={t("media.video.pictureInPicture")}
+            aria-label={t("media.video.pictureInPicture")}
+            onClick={() => playback.videoDisplay?.togglePictureInPicture()}
+          >
+            <PictureInPicture2 aria-hidden="true" />
+          </button>
+        ) : null}
         <button
-          type="button"
-          title={t("media.openFullPlayer")}
-          aria-label={t("media.openFullPlayer")}
-          onClick={() => onExpand(session.installationId)}
-        >
-          <ChevronUp aria-hidden="true" />
-        </button>
-        <button
+          className="media-dock-close"
           type="button"
           title={t("media.closePlayer")}
           aria-label={t("media.closePlayer")}
@@ -464,6 +533,13 @@ export function MediaDock({ onExpand }: { onExpand: (installationId: string) => 
   );
 }
 
+function titleWithKey(label: string, combo: string | undefined): string {
+  return combo ? `${label} (${formatCombo(combo)})` : label;
+}
+
+/** Clear of the seek line above the buttons, so it stays in reach while a menu is open. */
+const MENU_GAP = 26;
+
 const SUBTITLE_SWATCHES: Record<SubtitleStyle["color"], string> = {
   white: "#ffffff",
   yellow: "#ffe44d",
@@ -474,12 +550,6 @@ function subtitleColorKey(color: SubtitleStyle["color"]): MessageKey {
   if (color === "yellow") return "media.video.subtitleColorYellow";
   if (color === "cyan") return "media.video.subtitleColorCyan";
   return "media.video.subtitleColorWhite";
-}
-
-export function nextRepeat(mode: MediaRepeatMode): MediaRepeatMode {
-  if (mode === "off") return "all";
-  if (mode === "all") return "one";
-  return "off";
 }
 
 function repeatLabelKey(mode: MediaRepeatMode) {

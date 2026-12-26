@@ -61,11 +61,12 @@
   transition: transform 180ms cubic-bezier(0.4, 0, 0.2, 1), background-color 180ms ease;
 }
 
-.app-switch[aria-checked="true"] .app-switch-track {
+/* Any role="switch" control may carry the track, not only Switch.tsx. */
+[role="switch"][aria-checked="true"] .app-switch-track {
   background: color-mix(in oklch, var(--color-primary) 40%, transparent);
 }
 
-.app-switch[aria-checked="true"] .app-switch-track::after {
+[role="switch"][aria-checked="true"] .app-switch-track::after {
   background: var(--color-primary);
   transform: translateX(20px);
 }

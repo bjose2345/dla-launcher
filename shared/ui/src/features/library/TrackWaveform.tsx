@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 
 import { useResizeObserver } from "../../app/useResizeObserver";
 import { usePresentation } from "../../preferences/PresentationProvider";
@@ -7,7 +7,7 @@ import { formatPlaybackTime } from "./audioPlayer";
 import { TrackPicture } from "./AudioVisualCanvas";
 import type { VisualColor, VisualStyle } from "./audioVisual";
 import { useMediaPlayback } from "./MediaPlaybackProvider";
-import type { LibraryGateway, MediaResume } from "./types";
+import type { LibraryGateway, MediaResume, MediaSessionItem } from "./types";
 
 const BAR_PITCH_PX = 7;
 const MIN_BUCKETS = 32;
@@ -42,10 +42,17 @@ export function resampleWaveformPeaks(peaks: number[], targetCount: number): num
 
 type WaveformGateway = Pick<LibraryGateway, "readAudioWaveform">;
 
-function waveformQuery(gateway: WaveformGateway, installationId: string, ordinal: number) {
+type WaveformTrack = Pick<MediaSessionItem, "ordinal" | "installationId" | "relativePath">;
+
+/**
+ * A session's track's waveform as the player page reads and keeps it; the
+ * mini player reads the same. Kept by the file, which other sessions may
+ * play under another number.
+ */
+export function trackWaveformQuery(gateway: WaveformGateway, sessionId: string, track: WaveformTrack) {
   return {
-    queryKey: ["library", "waveform", installationId, ordinal, SOURCE_BUCKETS],
-    queryFn: () => gateway.readAudioWaveform(installationId, ordinal, SOURCE_BUCKETS),
+    queryKey: ["library", "waveform", track.installationId, track.relativePath, SOURCE_BUCKETS],
+    queryFn: () => gateway.readAudioWaveform(sessionId, track.ordinal, SOURCE_BUCKETS),
     staleTime: Infinity,
     gcTime: 30 * 60_000,
   };
@@ -56,52 +63,51 @@ function waveformQuery(gateway: WaveformGateway, installationId: string, ordinal
  * given, so each is there when its track starts: a first reading decodes the
  * whole file, seconds for a long track.
  */
-export function useWarmWaveforms(gateway: WaveformGateway, installationId: string, ordinals: number[]) {
+export function useWarmWaveforms(gateway: WaveformGateway, sessionId: string, tracks: WaveformTrack[]) {
   const queryClient = useQueryClient();
-  const order = ordinals.join(",");
+  const tracksRef = useRef(tracks);
+  tracksRef.current = tracks;
+  // Each saved position brings new items; the same tracks in the same order are not read anew.
+  const order = JSON.stringify(tracks.map((track) => [track.ordinal, track.installationId, track.relativePath]));
   useEffect(() => {
     let stopped = false;
     void (async () => {
-      for (const ordinal of order.split(",").filter(Boolean).map(Number)) {
+      for (const track of tracksRef.current) {
         if (stopped) return;
-        await queryClient.prefetchQuery(waveformQuery(gateway, installationId, ordinal));
+        await queryClient.prefetchQuery(trackWaveformQuery(gateway, sessionId, track));
       }
     })();
     return () => { stopped = true; };
-  }, [gateway, installationId, order, queryClient]);
+  }, [gateway, order, queryClient, sessionId]);
 }
 
 export function TrackWaveform({
   gateway,
-  installationId,
-  ordinal,
+  sessionId,
+  track,
   resume,
   visualStyle,
   visualColor,
   coverColor,
   onStart,
-  onSeekPreview,
-  onDuration,
 }: {
   gateway: WaveformGateway;
-  installationId: string;
-  ordinal: number;
+  sessionId: string;
+  track: WaveformTrack;
   resume: MediaResume | null;
   visualStyle: VisualStyle;
   visualColor: VisualColor;
   coverColor: string | null;
   onStart: (ordinal: number, positionSeconds: number) => Promise<void>;
-  onSeekPreview?: (positionSeconds: number | null) => void;
-  onDuration?: (durationSeconds: number | null) => void;
 }) {
   const { t } = usePresentation();
   const playback = useMediaPlayback();
   const rootRef = useRef<HTMLDivElement>(null);
   const [bucketCount, setBucketCount] = useState(MIN_BUCKETS);
   const [dragPosition, setDragPosition] = useState<number | null>(null);
-  const current = playback.session?.installationId === installationId
-    && playback.item?.ordinal === ordinal;
-  const waveform = useQuery(waveformQuery(gateway, installationId, ordinal));
+  const current = playback.session?.id === sessionId
+    && playback.item?.ordinal === track.ordinal;
+  const waveform = useQuery(trackWaveformQuery(gateway, sessionId, track));
   const duration = current
     ? playback.durationSeconds ?? (waveform.data?.durationMs ?? 0) / 1_000
     : (waveform.data?.durationMs ?? resume?.durationMs ?? 0) / 1_000;
@@ -109,28 +115,21 @@ export function TrackWaveform({
     ? playback.positionSeconds
     : resume?.positionMs ? resume.positionMs / 1_000 : 0);
   const progress = duration > 0 ? Math.max(0, Math.min(1, position / duration)) : 0;
-  const peaks = waveform.data ? resampleWaveformPeaks(waveform.data.peaks, bucketCount) : null;
+  const measured = waveform.data?.peaks;
+  const peaks = useMemo(() => measured ? resampleWaveformPeaks(measured, bucketCount) : null, [bucketCount, measured]);
 
   useResizeObserver(rootRef, (root, entry) => {
     setBucketCount(waveformBucketCount(entry?.contentRect.width ?? root.clientWidth));
   });
 
-  useEffect(() => {
-    onDuration?.(waveform.data ? waveform.data.durationMs / 1_000 : null);
-  }, [onDuration, waveform.data]);
-
   const pointerPosition = (event: PointerEvent<HTMLDivElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect();
     return seekPositionFromPointer(event.clientX, bounds.left, bounds.width, duration);
   };
-  const preview = (next: number | null) => {
-    setDragPosition(next);
-    onSeekPreview?.(next);
-  };
   const commit = (next: number) => {
-    preview(null);
+    setDragPosition(null);
     if (current) playback.seek(next);
-    else void onStart(ordinal, next);
+    else void onStart(track.ordinal, next);
   };
 
   return (
@@ -148,12 +147,12 @@ export function TrackWaveform({
         if (duration <= 0) return;
         event.currentTarget.setPointerCapture(event.pointerId);
         const next = pointerPosition(event);
-        preview(next);
+        setDragPosition(next);
       }}
       onPointerMove={(event) => {
         if (event.currentTarget.hasPointerCapture(event.pointerId)) {
           const next = pointerPosition(event);
-          preview(next);
+          setDragPosition(next);
         }
       }}
       onPointerUp={(event) => {
@@ -161,7 +160,7 @@ export function TrackWaveform({
         event.currentTarget.releasePointerCapture(event.pointerId);
         commit(pointerPosition(event));
       }}
-      onPointerCancel={() => preview(null)}
+      onPointerCancel={() => setDragPosition(null)}
       onKeyDown={(event) => {
         if (duration <= 0) return;
         const step = event.shiftKey ? 30 : 5;
@@ -190,10 +189,12 @@ export function TrackWaveform({
           cover={coverColor}
         />
       </span>
-      <span className="track-waveform-times" aria-hidden="true">
-        <span>{formatPlaybackTime(position)}</span>
-        <span>{formatPlaybackTime(duration > 0 ? duration : null)}</span>
-      </span>
+      {current ? null : (
+        <span className="track-waveform-times" aria-hidden="true">
+          <span>{formatPlaybackTime(position)}</span>
+          <span>{formatPlaybackTime(duration > 0 ? duration : null)}</span>
+        </span>
+      )}
     </div>
   );
 }

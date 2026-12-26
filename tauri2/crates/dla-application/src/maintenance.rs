@@ -126,7 +126,8 @@ pub trait LibraryMaintenanceStore: Send + Sync {
     ) -> Result<bool, LibraryMaintenanceError>;
 }
 
-/// The fixes applied to installations (ADR 0094), as maintenance meets them.
+/// What the launcher put into installations, a fix (ADR 0094) or add-ons
+/// (ADR 0120), as maintenance meets it.
 pub trait InstallationFixes: Send + Sync {
     /// Takes the folder aside of a fix applied to the installation along,
     /// when its folder was moved from `from_root` to `to_root`. An error
@@ -233,7 +234,8 @@ pub struct LibraryMaintenanceService {
     installer: Arc<dyn PackageInstaller>,
     launcher_changes: Option<Arc<dyn LauncherFileChanges>>,
     file_names: Option<(Arc<dyn InstalledFileNames>, Arc<dyn InstalledPathStore>)>,
-    fixes: Option<Arc<dyn InstallationFixes>>,
+    /// In the order they went into a game.
+    fixes: Vec<Arc<dyn InstallationFixes>>,
     start_files: Option<Arc<dyn StartFiles>>,
     addons: Option<Arc<dyn AddonWorks>>,
 }
@@ -258,7 +260,7 @@ impl LibraryMaintenanceService {
             installer,
             launcher_changes: None,
             file_names: None,
-            fixes: None,
+            fixes: Vec::new(),
             start_files: None,
             addons: None,
         }
@@ -275,7 +277,7 @@ impl LibraryMaintenanceService {
     }
 
     pub fn with_fixes(mut self, fixes: Arc<dyn InstallationFixes>) -> Self {
-        self.fixes = Some(fixes);
+        self.fixes.push(fixes);
         self
     }
 
@@ -299,10 +301,9 @@ impl LibraryMaintenanceService {
     fn fix_at_start(&self, prepared: &PreparedPackageInstallation) -> FixAtStart {
         let written =
             self.fixes
-                .as_ref()
-                .and_then(|fixes| fixes.written(prepared).ok())
-                .unwrap_or_default()
-                .into_iter()
+                .iter()
+                .filter_map(|fixes| fixes.written(prepared).ok())
+                .flatten()
                 .filter_map(|file| match file.change {
                     FixFileChange::Added { written, .. }
                     | FixFileChange::Replaced { written, .. } => Some((file.path, written.sha256)),
@@ -487,7 +488,7 @@ impl LibraryMaintenanceService {
         if let Some(prepared) = prepared.as_mut() {
             let from_root = std::mem::replace(&mut prepared.destination_root, selected_root);
             self.preparations.save_prepared_package(prepared)?;
-            if let Some(fixes) = &self.fixes {
+            for fixes in &self.fixes {
                 // The fix stays applied either way; only Undo needs the
                 // folder aside.
                 let _ = fixes.relocated(installation_id, &from_root, &prepared.destination_root);
@@ -636,7 +637,7 @@ impl LibraryMaintenanceService {
             .unwrap_or_default();
         self.unpacked_files
             .save_installed_package(&prepared, &unpacked_files)?;
-        if let Some(fixes) = &self.fixes {
+        for fixes in &self.fixes {
             fixes
                 .repaired(installation_id, &prepared.destination_root)
                 .map_err(LibraryMaintenanceError::adapter)?;
@@ -679,7 +680,7 @@ impl LibraryMaintenanceService {
             .ok_or(LibraryMaintenanceError::NotManaged)?;
         self.filesystem
             .uninstall_managed(&prepared.destination_root, installation_id)?;
-        if let Some(fixes) = &self.fixes {
+        for fixes in &self.fixes {
             fixes.uninstalled(installation_id, &prepared.destination_root);
         }
         self.maintenance.remove_installation(installation_id)
@@ -720,12 +721,16 @@ impl LibraryMaintenanceService {
             Some(reader) => reader.launcher_file_changes(&installation.id)?,
             None => Vec::new(),
         };
-        let fixed = match (&self.fixes, prepared) {
-            (Some(fixes), Some(prepared)) => fixes
-                .written(prepared)
-                .map_err(LibraryMaintenanceError::adapter)?,
-            _ => Vec::new(),
-        };
+        let mut fixed = Vec::new();
+        if let Some(prepared) = prepared {
+            for fixes in &self.fixes {
+                fixed.extend(
+                    fixes
+                        .written(prepared)
+                        .map_err(LibraryMaintenanceError::adapter)?,
+                );
+            }
+        }
         // A fix's files are expected as it wrote them. A translation or
         // cheats row for the same path was made after the fix and wins: it
         // follows here, or the file is not checked at all.

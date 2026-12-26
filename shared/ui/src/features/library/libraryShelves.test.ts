@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { shelfResumePercent } from "./LibraryShelves";
+import { resumePercent } from "./libraryHome";
 import type { MediaResume } from "./types";
 
 describe("library shelf presentation", () => {
   it("bounds determinate media progress and leaves readers indeterminate", () => {
-    expect(shelfResumePercent(resume(25_000, 100_000))).toBe(25);
-    expect(shelfResumePercent(resume(120_000, 100_000))).toBe(100);
-    expect(shelfResumePercent(resume(-1, 100_000))).toBe(0);
-    expect(shelfResumePercent(resume(1, null))).toBeNull();
+    expect(resumePercent(resume(25_000, 100_000))).toBe(25);
+    expect(resumePercent(resume(120_000, 100_000))).toBe(100);
+    expect(resumePercent(resume(-1, 100_000))).toBe(0);
+    expect(resumePercent(resume(1, null))).toBeNull();
   });
 });
 

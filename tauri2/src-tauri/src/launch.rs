@@ -18,11 +18,6 @@ use tauri::{AppHandle, Emitter, Manager};
 
 pub const LAUNCH_ACTIVITY_EVENT: &str = "launch-activity";
 
-#[cfg(desktop)]
-const START_CORRECTIONS_AFTER_START: Duration = Duration::from_secs(10);
-#[cfg(desktop)]
-const START_CORRECTIONS_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
-
 /// Looks for newer start program corrections where they are published, as
 /// for cheat sheets: shortly after the start and then a few times a day.
 /// Without a network the launcher keeps the corrections it has.
@@ -30,29 +25,20 @@ const START_CORRECTIONS_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 pub fn watch_published_start_corrections(
     corrections: Arc<dla_application::start_corrections::StartCorrectionShelf>,
 ) {
-    let watch = std::thread::Builder::new()
-        .name("dla-start-corrections".to_owned())
-        .spawn(move || {
-            std::thread::sleep(START_CORRECTIONS_AFTER_START);
-            loop {
-                match corrections.update() {
-                    Ok(update) => log::info!(
-                        target: "dla::launch",
-                        "event=start_corrections_fetched starts={} changed={}",
-                        update.starts,
-                        update.changed.join(",")
-                    ),
-                    Err(error) => log::info!(
-                        target: "dla::launch",
-                        "event=start_corrections_not_fetched error={error}"
-                    ),
-                }
-                std::thread::sleep(START_CORRECTIONS_EVERY);
-            }
-        });
-    if let Err(error) = watch {
-        log::warn!(target: "dla::launch", "event=start_corrections_watch_failed error={error}");
-    }
+    crate::published::watch("dla-start-corrections", move || {
+        match corrections.update() {
+            Ok(update) => log::info!(
+                target: "dla::launch",
+                "event=start_corrections_fetched starts={} changed={}",
+                update.starts,
+                update.changed.join(",")
+            ),
+            Err(error) => log::info!(
+                target: "dla::launch",
+                "event=start_corrections_not_fetched error={error}"
+            ),
+        }
+    });
 }
 pub const LAUNCHER_CLOSE_EVENT: &str = "launcher-close-requested";
 
@@ -203,6 +189,7 @@ impl TauriLaunchActivityEvents {
     fn back_up_saves(&self, activity: &LaunchActivity) {
         let saves = Arc::clone(&self.saves);
         let installation_id = activity.installation_id.clone();
+        let app = self.app.clone();
         let backing_up = std::thread::Builder::new()
             .name("dla-save-backup".to_owned())
             .spawn(move || {
@@ -219,6 +206,10 @@ impl TauriLaunchActivityEvents {
                         "event=saves_not_backed_up installation_id={} error={error}",
                         installation_id.0
                     ),
+                }
+                // Only now: a change of the game's files backs them up too.
+                if let Some(state) = app.try_state::<crate::commands::AppState>() {
+                    state.addon_games.renew_later(Some(&installation_id));
                 }
             });
         match backing_up {

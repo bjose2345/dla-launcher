@@ -1,8 +1,11 @@
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 use dla_domain::{
-    installation::LaunchActionKind,
-    library::{LibraryLaunchTotals, LibraryRecentActivity, LibraryShelves},
+    installation::{InstallationId, LaunchActionKind},
+    library::{LibraryLastOpened, LibraryLaunchTotals, LibraryRecentActivity, LibraryShelves},
     media::MediaResume,
 };
 use thiserror::Error;
@@ -82,6 +85,7 @@ impl LibraryShelvesService {
                 .cmp(&left.occurred_at)
                 .then_with(|| left.installation_id.cmp(&right.installation_id))
         });
+        let last_opened = last_opened(&snapshot, &known);
         let engaged = snapshot
             .recent
             .iter()
@@ -114,6 +118,7 @@ impl LibraryShelvesService {
             .launch_totals
             .sort_by(|left, right| left.installation_id.cmp(&right.installation_id));
         Ok(LibraryShelves {
+            last_opened,
             launch_totals: snapshot.launch_totals,
             installations,
             recent: snapshot.recent.into_iter().take(RECENT_LIMIT).collect(),
@@ -131,6 +136,35 @@ impl LibraryShelvesService {
                 .collect(),
         })
     }
+}
+
+/// A player saves its place after its session began, so the place counts too.
+fn last_opened(
+    snapshot: &LibraryActivitySnapshot,
+    known: &HashSet<InstallationId>,
+) -> Vec<LibraryLastOpened> {
+    let mut latest = BTreeMap::<&InstallationId, &str>::new();
+    let opened = snapshot
+        .recent
+        .iter()
+        .map(|activity| (&activity.installation_id, activity.occurred_at.as_str()))
+        .chain(
+            snapshot
+                .resumes
+                .iter()
+                .map(|resume| (&resume.installation_id, resume.updated_at.as_str())),
+        );
+    for (id, at) in opened.filter(|(id, _)| known.contains(*id)) {
+        let last = latest.entry(id).or_insert(at);
+        *last = at.max(*last);
+    }
+    latest
+        .into_iter()
+        .map(|(id, at)| LibraryLastOpened {
+            installation_id: id.clone(),
+            opened_at: at.to_owned(),
+        })
+        .collect()
 }
 
 fn action_rank(action: LaunchActionKind) -> u8 {
@@ -317,6 +351,62 @@ mod tests {
             vec![InstallationId("never".to_owned())]
         );
         assert_eq!(shelves.launch_totals, vec![totals("recent", 4, 900_000)]);
+    }
+
+    #[test]
+    fn every_opened_work_says_when_however_many_the_shelves_have_room_for() {
+        let works = (10..40)
+            .map(|at| {
+                installation(
+                    &format!("work-{at}"),
+                    InstallationStatus::Ready,
+                    true,
+                    "2026-08-01T00:00:00Z",
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut recent = (10..39)
+            .map(|at| {
+                activity(
+                    &format!("work-{at}"),
+                    &format!("2026-08-11T10:{at}:00Z"),
+                    LibraryActivityKind::ExecutableLaunch,
+                )
+            })
+            .collect::<Vec<_>>();
+        recent.push(activity(
+            "removed",
+            "2026-08-30T10:00:00Z",
+            LibraryActivityKind::ExecutableLaunch,
+        ));
+        let service = LibraryShelvesService::new(
+            Arc::new(MemoryInstallationStore {
+                installations: works,
+            }),
+            Arc::new(MemoryActivityReader {
+                snapshot: Mutex::new(Some(LibraryActivitySnapshot {
+                    launch_totals: Vec::new(),
+                    recent,
+                    resumes: vec![resume("work-10", true, "2026-08-11T12:30:00Z")],
+                })),
+            }),
+        );
+
+        let shelves = service.read().expect("library shelves");
+
+        assert_eq!(shelves.recent.len(), RECENT_LIMIT);
+        assert_eq!(shelves.last_opened.len(), 29);
+        let opened = |id: &str| {
+            shelves
+                .last_opened
+                .iter()
+                .find(|last| last.installation_id.0 == id)
+                .map(|last| last.opened_at.as_str())
+        };
+        assert_eq!(opened("work-10"), Some("2026-08-11T12:30:00Z"));
+        assert_eq!(opened("work-11"), Some("2026-08-11T10:11:00Z"));
+        assert_eq!(opened("work-39"), None);
+        assert_eq!(opened("removed"), None);
     }
 
     fn totals(

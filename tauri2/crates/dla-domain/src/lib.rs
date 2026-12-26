@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 pub mod addon;
+pub mod addon_layer;
+pub mod addon_place;
 pub mod android_app;
 pub mod android_package;
 pub mod cheat;
@@ -8,6 +10,7 @@ pub mod delivery;
 pub mod fix;
 pub mod game_engine;
 pub mod installation;
+pub mod installed_tree;
 pub mod kana;
 pub mod launch;
 pub mod launcher_update;
@@ -16,6 +19,7 @@ pub mod maintenance;
 pub mod media;
 pub mod own_work;
 pub mod package;
+pub mod published_place;
 pub mod save_backup;
 pub mod scanner;
 pub mod start_correction;

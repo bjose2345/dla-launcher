@@ -5,7 +5,7 @@
 
 use std::{
     fmt::Display,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Condvar, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -52,7 +52,15 @@ impl<P: OperationProgress> ProgressPublisher<P> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .should_emit(progress, Instant::now());
-        if emit && let Err(error) = self.app.emit(self.event, progress) {
+        if emit {
+            self.send(progress);
+        }
+    }
+
+    /// Tells the pages without making it the latest progress: a change that
+    /// is no operation of its own.
+    pub fn send(&self, progress: &P) {
+        if let Err(error) = self.app.emit(self.event, progress) {
             log::warn!(
                 target: self.target,
                 "event=progress_emit_failed name={} error={error}",
@@ -102,10 +110,15 @@ impl<S: Copy + PartialEq> EventGate<S> {
     }
 }
 
+/// How often a wait for something another operation holds asks whether it was
+/// cancelled; what it waits for wakes it at once.
+pub const CANCELLATION_CHECK: Duration = Duration::from_millis(500);
+
 /// The one operation of a kind that may run at a time, with what the
 /// controller needs to know about it meanwhile.
 pub struct OperationSlot<A, E> {
     active: Mutex<Option<Active<A, E>>>,
+    freed: Condvar,
 }
 
 struct Active<A, E> {
@@ -118,6 +131,7 @@ impl<A, E> OperationSlot<A, E> {
     fn new() -> Self {
         Self {
             active: Mutex::new(None),
+            freed: Condvar::new(),
         }
     }
 
@@ -142,6 +156,30 @@ impl<A, E> OperationSlot<A, E> {
             attachment,
         });
         true
+    }
+
+    /// Takes the slot as soon as it is free; false when `cancelled` says so
+    /// first.
+    pub fn claim_when_free(
+        &self,
+        operation_id: &str,
+        cancellation: &CancellationToken<E>,
+        attachment: A,
+        cancelled: &dyn Fn() -> bool,
+    ) -> bool
+    where
+        A: Clone,
+    {
+        while !cancelled() {
+            if self.claim(operation_id, cancellation, attachment.clone()) {
+                return true;
+            }
+            let active = self.lock();
+            if active.is_some() {
+                drop(self.freed.wait_timeout(active, CANCELLATION_CHECK));
+            }
+        }
+        false
     }
 
     pub fn is_busy(&self) -> bool {
@@ -184,6 +222,7 @@ impl<A, E> OperationSlot<A, E> {
             .is_some_and(|active| active.operation_id == operation_id)
         {
             *active = None;
+            self.freed.notify_all();
         }
     }
 }
@@ -347,5 +386,53 @@ mod tests {
         assert!(slot.is_busy());
         slot.release("first");
         assert!(!slot.is_busy());
+    }
+
+    /// Well below `CANCELLATION_CHECK`, which a wait that is not woken needs.
+    const PROMPTLY: Duration = Duration::from_millis(250);
+
+    #[test]
+    fn a_wait_for_the_slot_ends_as_soon_as_it_is_free() {
+        let slot: OperationSlot<&str, ()> = OperationSlot::new();
+        assert!(slot.claim("first", &CancellationToken::default(), "a"));
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                let claimed =
+                    slot.claim_when_free("second", &CancellationToken::default(), "b", &|| false);
+                (claimed, Instant::now())
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(slot.holds(|attachment| *attachment == "a"));
+            let freed_at = Instant::now();
+            slot.release("first");
+            let (claimed, claimed_at) = waiting.join().expect("the wait");
+            assert!(claimed);
+            assert!(claimed_at.duration_since(freed_at) < PROMPTLY);
+        });
+        assert!(slot.holds(|attachment| *attachment == "b"));
+    }
+
+    #[test]
+    fn a_cancelled_wait_leaves_the_slot_to_who_holds_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let slot: OperationSlot<&str, ()> = OperationSlot::new();
+        assert!(!slot.claim_when_free("none", &CancellationToken::default(), "x", &|| true));
+        assert!(!slot.is_busy());
+        assert!(slot.claim("first", &CancellationToken::default(), "a"));
+        let cancelled = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                slot.claim_when_free("second", &CancellationToken::default(), "b", &|| {
+                    cancelled.load(Ordering::SeqCst)
+                })
+            });
+            std::thread::sleep(Duration::from_millis(20));
+            let asked_at = Instant::now();
+            cancelled.store(true, Ordering::SeqCst);
+            assert!(!waiting.join().expect("the wait"));
+            assert!(asked_at.elapsed() < CANCELLATION_CHECK * 4);
+        });
+        assert!(slot.holds(|attachment| *attachment == "a"));
     }
 }

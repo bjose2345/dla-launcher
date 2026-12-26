@@ -782,15 +782,17 @@
   gap: 6px;
 }
 
+/* The graph has a row of its own and the figures have fixed columns: a
+   figure that changes its length moves and resizes nothing. */
 .downloads-speed {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: end;
-  gap: 20px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
 }
 
 .downloads-stats {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 11rem));
   gap: 22px;
   margin: 0;
 }
@@ -957,11 +959,6 @@
   .downloads-current-cover {
     width: min(100%, 320px);
   }
-
-  .downloads-speed {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
-  }
 }
 
 @media (max-width: 520px) {
@@ -971,6 +968,7 @@
   }
 
   .downloads-stats {
+    display: flex;
     flex-wrap: wrap;
     gap: 10px 18px;
   }

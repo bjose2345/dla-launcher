@@ -128,8 +128,6 @@ impl Cancelled for PackagePreparationError {
 
 #[derive(Debug, Error)]
 pub enum PackagePreparationError {
-    #[error("another package preparation is already running")]
-    AlreadyRunning,
     #[error("package preparation was cancelled")]
     Cancelled,
     #[error("installation has no inspected package")]

@@ -1,5 +1,13 @@
 import { beforeEach } from "vitest";
 
+import { PATIENCE_MS } from "./patience";
+
+// Loaded only with a document, which most of Testing Library needs.
+if (typeof document !== "undefined") {
+  const { configure } = await import("@testing-library/dom");
+  configure({ asyncUtilTimeout: PATIENCE_MS });
+}
+
 class TestResizeObserver implements ResizeObserver {
   observe() {}
   unobserve() {}

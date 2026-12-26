@@ -70,13 +70,6 @@ export interface PackageLaunchCandidate {
 export type ArchiveFormat = "zip" | "rar" | "lzh";
 export type PackageSourceSetKind = "single_archive" | "multipart_rar" | "multipart_rar_sfx";
 export type ArchiveRetentionPolicy = "keep" | "delete_after_verified_install";
-export type PackageDestinationConflictPolicy = "refuse" | "keep_both" | "replace_existing";
-export type PackageDestinationState =
-  | "available"
-  | "occupied_unknown"
-  | "managed_same_installation"
-  | "managed_other_installation"
-  | "managed_orphaned_installation";
 
 export interface PackageSourceArtifact {
   scanEntryId: string;
@@ -188,12 +181,6 @@ export interface InnerUnpack {
 export interface SelectedInstallationDestination {
   accessHandle: string;
   displayPath: string;
-}
-
-export interface PackageDestinationPreview {
-  state: PackageDestinationState;
-  destinationName: string;
-  keepBothDestinationName: string | null;
 }
 
 export type InstallationHealthState =
@@ -318,6 +305,201 @@ export interface AudioWaveform {
   durationMs: number;
 }
 
+/** One line of a subtitle track, in milliseconds of its audio track. */
+export interface SubtitleCue {
+  startMs: number;
+  endMs: number;
+  text: string;
+  /** The text in Latin letters as it is spoken, on a Japanese track, when any of it could be read. */
+  romaji?: string;
+  /** The player corrected the text (ADR 0118). */
+  edited?: boolean;
+  /** The line has no text in the track's language yet and stands in Japanese. */
+  untranslated?: boolean;
+}
+
+/**
+ * A subtitle track of one audio track (ADR 0110). `origin` says where it
+ * comes from: a file beside the track, the work's subtitle pack from the
+ * Archive (ADR 0111), or made on this PC with the player's AI (ADR 0112).
+ */
+export interface SubtitleTrack {
+  id: string;
+  origin: "file" | "pack" | "made";
+  /** A language code such as `ja` or `en`, when known. */
+  language: string | null;
+  label: string;
+  cues: SubtitleCue[];
+}
+
+export interface AudioSubtitles {
+  tracks: SubtitleTrack[];
+  /** The work's subtitle pack is kept but has none of this track: it is for another version. */
+  otherVersion?: boolean;
+  /** Its subtitles were made on this PC, also when nobody speaks in it. */
+  made?: boolean;
+  /** The model that heard it, when it was made here and the model is known. */
+  madeWith?: string;
+  /** The lines the player corrected in the whole work (ADR 0118); absent for none. */
+  correctedLines?: number;
+  /** Corrections kept over new subtitles, which are all in now, are still to be settled on them. */
+  correctionsUnsettled?: boolean;
+}
+
+export type LineLanguage = "ja" | "en";
+
+/** A change of one text of a line, by the line as the player sees it. */
+export interface SubtitleLineChange {
+  language: LineLanguage;
+  startMs: number;
+  /** The text seen; null where the line has no English. */
+  was: string | null;
+  /** Null brings the original back. */
+  text: string | null;
+}
+
+/** What the player wants with his corrections when new subtitles come over them. */
+export type CorrectionsAnswer = "keep" | "replace";
+
+/** One of the versions a folder of a work has its recordings in. */
+export interface AudioVersion {
+  /** The folder they are in or, where it has none of its own, below; null for the work's top folder. */
+  folder: string | null;
+  format: string;
+  /** The version that leaves the sound effects out. */
+  plain: boolean;
+  /** Its quality, where the folder has two of one format. */
+  quality: string;
+  trial: boolean;
+}
+
+/**
+ * What of a work's audio plays (ADR 0116, ADR 0117): the launcher's pick, a
+ * folder or a version in it, the player's own list, or tracks picked to be
+ * heard once.
+ */
+export type AudioSource =
+  | { kind: "automatic" | "topFolder" | "list" }
+  | { kind: "version"; of: AudioVersion }
+  | { kind: "folder"; of: string }
+  | { kind: "picked"; of: string[] };
+
+/** A track of the player's own list of a work. */
+export interface AudioListEntry {
+  path: string;
+  /** The file is not there now: it stays in the list and does not play. */
+  missing: boolean;
+}
+
+export interface SavedAudioList {
+  list: AudioListEntry[];
+  /** The open session with its new tracks, where it plays the list. */
+  session: MediaSession | null;
+}
+
+/** An audio work's folders and files as they are on disk. */
+export interface AudioFiles {
+  /** The folder all of it is in, empty where that is the root of the paths. */
+  root: string;
+  /** The folders with files below them, the root among them. */
+  folders: AudioFolder[];
+  files: AudioFile[];
+  /** What plays together and is no folder's own list. */
+  sets: AudioFileSet[];
+  /** The folder or set that is what the launcher picks; null where that is the root's own list. */
+  automatic: AudioSource | null;
+  /** All audio is always listed; false where other files were left out. */
+  complete: boolean;
+}
+
+/** Two versions side by side in one folder are a set each; so is one spread over folders. */
+export interface AudioFileSet {
+  /** The folder it is in, as `AudioFolder.path`. */
+  folder: string;
+  source: AudioSource;
+  /** Its tracks are the folder's own files. */
+  own: boolean;
+  tracks: string[];
+  sizeBytes: number | null;
+  largestTrackBytes: number | null;
+  lossless: boolean;
+}
+
+export interface AudioFolder {
+  path: string;
+  /** What it plays: the audio directly in it or, of a folder without any, that below; each recording once. */
+  tracks: number;
+  /** Those tracks, in order, where they are not just the audio in it. */
+  plays: string[];
+  sizeBytes: number | null;
+  largestTrackBytes: number | null;
+  lossless: boolean;
+  /** The audio and all files, also in the folders below. */
+  audio: number;
+  files: number;
+  totalBytes: number;
+  /** Its own files that are not listed. */
+  unlisted: number;
+}
+
+export interface AudioFile {
+  path: string;
+  kind: "audio" | "picture" | "text" | "other";
+  sizeBytes: number | null;
+}
+
+/**
+ * What the Text tab offers for the work's subtitle pack (ADR 0111): nothing;
+ * "Subtitles available" with Get; nothing, while a newer one replaces the
+ * one kept; or nothing more to do.
+ */
+export type AudioSubtitlePack = "none" | "offer" | "update" | "ready";
+
+export type AudioSubtitlePackFetch = "fetched" | "signedOut" | "refused" | "unavailable";
+
+export type MakingState = "making" | "waiting" | "paused" | "ready" | "failed";
+export type MakingStep = "listening" | "translating";
+export type MakingProblem =
+  | "no_speech_server"
+  | "speech_unreachable"
+  | "speech_reply"
+  | "translator"
+  | "files"
+  | "other";
+
+/** How the player's AI writes a Japanese word in a work's subtitles (ADR 0119). */
+export interface SubtitleWord {
+  japanese: string;
+  english: string;
+}
+
+/** Where a work's subtitles made with the player's AI stand (ADR 0112). */
+export interface MadeSubtitlesView {
+  installationId: string;
+  speechReady: boolean;
+  /** The model the speech server is asked for, when the setting names one. */
+  speechModel?: string;
+  translatorReady: boolean;
+  /** Null until the player asks for subtitles of the work. */
+  state: MakingState | null;
+  /** Paused while a track is still with the speech server or the translator. */
+  pausing: boolean;
+  /** Waiting for the speech server: busy with another request, or still answering a cancelled one. */
+  speechBusy: boolean;
+  step: MakingStep | null;
+  /** Only the English is made again, from the Japanese made before. */
+  translatingAgain?: boolean;
+  /** The track being made, by its place in the work's list, and the work's tracks. */
+  track: number;
+  tracks: number;
+  /** Tracks with everything made that can be made now. */
+  done: number;
+  /** Some made tracks have no English: no translator was set. */
+  japaneseOnly: boolean;
+  problem: MakingProblem | null;
+  error: string | null;
+}
+
 export interface MediaProgress {
   itemOrdinal: number;
   positionMs: number;
@@ -377,6 +559,21 @@ export interface LibraryShelves {
   neverLaunched: string[];
   unfinished: MediaResume[];
   launchTotals: LibraryLaunchTotals[];
+  /** Every work that was ever opened; absent where the launcher tells only what the shelves show. */
+  lastOpened?: LibraryLastOpened[];
+}
+
+export interface LibraryLastOpened {
+  installationId: string;
+  openedAt: string;
+}
+
+/** What a work's folder takes on the disk, as measured on `measuredAt`. */
+export interface WorkSize {
+  installationId: string;
+  bytes: number;
+  files: number;
+  measuredAt: string;
 }
 
 export type WorkPreferenceKind = "favorite" | "not_interested";
@@ -613,6 +810,127 @@ export interface LibraryAddon {
   base: AddonWork;
 }
 
+/** Why the launcher does not say where an add-on goes in its base (ADR 0120). */
+export type AddonPlaceReason =
+  | "not_available"
+  | "addon_not_installed"
+  | "base_not_installed"
+  | "no_own_folder"
+  | "start_unknown"
+  | "packed_game"
+  | "own_program"
+  | "nothing_to_copy"
+  | "save_file"
+  | "launchers_file"
+  | "spelling"
+  | "unclear"
+  | "taken_back";
+
+export interface PlacedAddon {
+  state: "placed";
+  /** The folders and files to copy, the folders first. */
+  items: string[];
+  /** The folder of the add-on the items are in; null for its top. */
+  copyFrom: string | null;
+  /** The folder of the game they go into; null for its top. */
+  copyInto: string | null;
+  /** The same from the folder Play starts in, where a published place names another one (ADR 0121). */
+  inside: string | null;
+  adds: number;
+  replaces: number;
+  /** Every file is in the game already, with the same content. */
+  alreadyIn: boolean;
+}
+
+/** Where an installed add-on's files go in its base, read from the two folders (ADR 0120). */
+export type AddonPlace = PlacedAddon | { state: "not_placed"; reason: AddonPlaceReason };
+
+/** The add-on's folder at the place to copy from, or the game's at the place to copy into. */
+export type AddonFolder = "addon" | "game";
+
+export type AddonGameAction = "install" | "remove";
+
+/** What an add-on's card shows about its base (ADR 0120). */
+export interface AddonGameView {
+  /**
+   * `by_hand`: the launcher does not put this one in, and `place` says
+   * whether it knows where the files go. `already_in`: the game has every
+   * file, not from the launcher. `unfinished`: cut short; removing it
+   * finishes that.
+   */
+  state: "by_hand" | "ready" | "in_game" | "already_in" | "unfinished";
+  baseInstallationId: string | null;
+  /** The add-on in the game, for taking it out. */
+  operationId: string | null;
+  place: AddonPlace | null;
+  adds: number;
+  replaces: number;
+  /** For `in_game`: the add-on was updated since, and the game still has the files of before. */
+  older: boolean;
+  /** The job on this add-on that runs now. */
+  working: AddonGameAction | null;
+}
+
+/** An add-on of the Library that is in its game from the launcher, as its card says it. */
+export type LibraryAddonGame = Pick<AddonGameView, "state" | "older"> & {
+  installationId: string;
+  baseInstallationId: string;
+};
+
+export interface NamedWork {
+  code: string;
+  title: string;
+  titleEnglish: string;
+}
+
+/** An add-on a game has, or had in the version an update or a repair replaced. */
+export interface GameAddon {
+  operationId: string;
+  work: NamedWork;
+  /** Null once the Library no longer has the add-on. */
+  addonInstallationId: string | null;
+  state: "in_game" | "not_in_this_version" | "unfinished";
+  /** For `not_in_this_version`: the launcher can put it into this one. */
+  ready: boolean;
+  /** The launcher put it back by itself, and the player has not seen that yet. */
+  back: boolean;
+  working: AddonGameAction | null;
+}
+
+/** Why putting an add-on in or taking it out stopped. Every failure leaves the game as it was, except `unfinished`. */
+export type AddonGameFailure =
+  | "busy"
+  | "no_place"
+  | "already_in"
+  | "other_version"
+  | "clash"
+  | "fix_first"
+  | "addon_first"
+  | "in_use"
+  | "no_space"
+  | "originals_missing"
+  | "unfinished"
+  | "failed";
+
+export interface AddonGameProgress {
+  operationId: string;
+  baseInstallationId: string;
+  addonInstallationId: string | null;
+  action: AddonGameAction;
+  stage: "checking" | "copying" | "removing" | "done" | "failed";
+  copiedBytes: number;
+  totalBytes: number;
+  code: AddonGameFailure | null;
+  /** The add-on that `clash` and `addon_first` are about. */
+  other: NamedWork | null;
+  /** Remove only: files changed since that it set back to the originals. */
+  setBack: number;
+  /** Remove only: files the add-on added that changed since, left in the game folder. */
+  left: number;
+  /** What the launcher took out of the game around the change and could not put back; it is off now. */
+  turnedOff: FixTurnedOff[];
+}
+
 /** What the notice of a game that closed right after it started offers. */
 export type QuickExitOffer =
   | { kind: "handed_over" }
@@ -745,6 +1063,10 @@ export type VisualCppRuntime = "x64" | "x86";
 
 export interface LibraryGateway {
   readShelves(): Promise<LibraryShelves>;
+  /** What each measured work takes on the disk; asking has the others measured. */
+  readWorkSizes?(): Promise<WorkSize[]>;
+  /** Told of each work the launcher has just measured. */
+  subscribeWorkSizes?(listener: (size: WorkSize) => void): Promise<() => void>;
   readWorkPreference(workCode: string): Promise<WorkPreference | null>;
   listWorkPreferences(): Promise<WorkPreference[]>;
   replaceWorkPreference(
@@ -752,15 +1074,9 @@ export interface LibraryGateway {
     preference: WorkPreferenceKind | null,
   ): Promise<WorkPreference | null>;
   readLocalPersonalization(): Promise<LocalPersonalization>;
-  listInstallations(): Promise<Installation[]>;
   listInstallationsForWork(workCode: string): Promise<Installation[]>;
   readInstallation(installationId: string): Promise<Installation>;
   saveReview(request: InstallationReviewRequest): Promise<Installation>;
-  selectInstallationDestination(): Promise<SelectedInstallationDestination | null>;
-  inspectPackageDestination(
-    installationId: string,
-    destinationAccessHandle: string,
-  ): Promise<PackageDestinationPreview>;
   selectInstallationLocation(): Promise<SelectedInstallationDestination | null>;
   readPreparedPackage(installationId: string): Promise<PreparedPackageInstallation | null>;
   readPreparedPackages(installationIds: string[]): Promise<PreparedPackageInstallation[]>;
@@ -790,6 +1106,8 @@ export interface LibraryGateway {
   installMissingRuntime?(installationId: string): Promise<MissingRuntime | null>;
   /** Whether the game runs only on Windows, so this system cannot start it; false where the launcher cannot tell. */
   readWindowsOnly?(installationId: string): Promise<boolean>;
+  /** Those of the installations whose game runs only on Windows. */
+  readWindowsOnlyWorks?(installationIds: string[]): Promise<string[]>;
   /** The fix from the DLA archive the installed version is offered or has, where the launcher can apply fixes. */
   readGameFix?(installationId: string): Promise<GameFixView>;
   /** Starts applying the offered letter; a newer letter replaces the fix applied. Answers at once, then progress follows. */
@@ -842,6 +1160,25 @@ export interface LibraryGateway {
   hasInstallationReadme?(installationId: string): Promise<boolean>;
   /** Opens the work's readme in the system's program for it, on desktop. */
   openInstallationReadme?(installationId: string): Promise<void>;
+  /** What an add-on's card shows; it may read both folders and changes nothing. */
+  readAddonGame?(installationId: string): Promise<AddonGameView>;
+  /** The Library's add-ons that the launcher put into their games; it reads no folder. */
+  readLibraryAddonGames?(): Promise<LibraryAddonGame[]>;
+  /** The add-ons a game has, by the order they went in, and those an update or a repair left out. */
+  readGameAddons?(installationId: string): Promise<GameAddon[]>;
+  /** The player saw which add-ons went back into the game by themselves. */
+  forgetAddonsBack?(installationId: string): Promise<void>;
+  /**
+   * Starts putting an add-on into its base. Answers at once, then progress
+   * follows; it stops with `other_version` when the add-on may be for another
+   * version, unless `anyway`.
+   */
+  installAddonIntoGame?(installationId: string, anyway: boolean): Promise<AddonGameProgress>;
+  /** Starts taking an add-on out of its game, or finishes one that was cut short. */
+  removeAddonFromGame?(operationId: string): Promise<AddonGameProgress>;
+  subscribeAddonGameProgress?(listener: (progress: AddonGameProgress) => void): Promise<() => void>;
+  /** Opens one of the two folders of an add-on that has a place, on desktop. */
+  openAddonPlace?(installationId: string, folder: AddonFolder): Promise<void>;
   listRecentLaunches(limit: number): Promise<LaunchActivity[]>;
   /** Reports a launch each time its stored state changes. */
   subscribeLaunchActivity?(listener: (activity: LaunchActivity) => void): Promise<() => void>;
@@ -863,13 +1200,27 @@ export interface LibraryGateway {
   resetPlayTime?(installationId: string): Promise<void>;
   listMediaItems(installationId: string): Promise<MediaSessionItem[]>;
   readAudioWaveform(
-    installationId: string,
+    sessionId: string,
     ordinal: number,
     bucketCount: number,
   ): Promise<AudioWaveform>;
   openMediaSession(installationId: string): Promise<MediaSession>;
+  /** What of a work's audio plays, or would when it is opened; absent where the player cannot choose. */
+  readAudioSource?(installationId: string): Promise<AudioSource>;
+  /** The folders and files of an audio work, to pick what plays from. */
+  readAudioFiles?(installationId: string): Promise<AudioFiles>;
+  /**
+   * Plays a choice of a work's audio and remembers it, unless it is picked
+   * tracks; the work's open session ends unless it plays the same tracks.
+   */
+  openAudioSource?(installationId: string, source: AudioSource): Promise<MediaSession>;
+  /** The player's own list of a work's tracks, in his order. */
+  readAudioList?(installationId: string): Promise<AudioListEntry[]>;
+  /** Replaces that list; `playing` is the track that plays, which a session of the list keeps. */
+  saveAudioList?(installationId: string, paths: string[], playing: string | null): Promise<SavedAudioList>;
+  /** How long tracks are in milliseconds, for at most 100; null where that cannot be read. */
+  readAudioLengths?(installationId: string, paths: string[]): Promise<(number | null)[]>;
   openPersonalizedVoiceQueue(): Promise<MediaSession>;
-  readMediaSession(sessionId: string): Promise<MediaSession>;
   updateMediaProgress(request: UpdateMediaProgressRequest): Promise<MediaSession>;
   updateMediaQueueSettings(request: UpdateMediaQueueSettingsRequest): Promise<MediaSession>;
   closeMediaSession(sessionId: string): Promise<MediaSession>;
@@ -885,13 +1236,65 @@ export interface LibraryGateway {
   ownWorkArtworkUrl(installationId: string, artworkId: string): string;
   /** A small copy of one of the work's images. */
   installationImageUrl(installationId: string, relativePath: string): string;
+  /**
+   * One of the work's images as it is, refused for kinds a page cannot draw
+   * and above 64 MB; without it the page shows the small copy.
+   */
+  installationPictureUrl?(installationId: string, relativePath: string): string;
   /** A small copy of an image item, made once and kept by the app. */
   mediaThumbnailUrl(sessionId: string, ordinal: number): string;
+  /** The subtitles of a track of the open audio session; absent where the app cannot read them. */
+  readAudioSubtitles?(sessionId: string, ordinal: number): Promise<AudioSubtitles>;
+  /** What the Text tab offers for the subtitle pack of the work of a track of the open audio session. */
+  readAudioSubtitlePack?(sessionId: string, ordinal: number): Promise<AudioSubtitlePack>;
+  fetchAudioSubtitlePack?(
+    sessionId: string,
+    ordinal: number,
+    corrections: CorrectionsAnswer | null,
+  ): Promise<AudioSubtitlePackFetch>;
+  /** Corrects texts of one line of a track, or brings their originals back; answers the track's subtitles as they show now. */
+  correctAudioSubtitles?(
+    sessionId: string,
+    ordinal: number,
+    changes: SubtitleLineChange[],
+  ): Promise<AudioSubtitles>;
+  /** Puts the corrections kept on the work's new subtitles; answers how many lines lost theirs. */
+  settleSubtitleCorrections?(sessionId: string, ordinal: number): Promise<number>;
+  readMadeSubtitles?(installationId: string): Promise<MadeSubtitlesView>;
+  /** Makes the work's subtitles with the player's AI, this track of the open audio session first. */
+  makeAudioSubtitles?(
+    sessionId: string,
+    ordinal: number,
+    again: boolean,
+    corrections: CorrectionsAnswer | null,
+  ): Promise<MadeSubtitlesView>;
+  pauseMadeSubtitles?(installationId: string): Promise<MadeSubtitlesView>;
+  /** Goes on after a pause, or tries again after a failure. */
+  resumeMadeSubtitles?(installationId: string): Promise<MadeSubtitlesView>;
+  /** Makes only the English again, with the word list as it is now. */
+  translateMadeSubtitlesAgain?(installationId: string): Promise<MadeSubtitlesView>;
+  readSubtitleWords?(installationId: string): Promise<SubtitleWord[]>;
+  /** Keeps the work's word list and answers it as kept. */
+  saveSubtitleWords?(installationId: string, words: SubtitleWord[]): Promise<SubtitleWord[]>;
+  /** Stops and removes the work's made subtitles; while only English is made again, only stops that. */
+  cancelMadeSubtitles?(installationId: string): Promise<MadeSubtitlesView>;
+  /** Progress while subtitles are made; returns the unsubscribe function. */
+  subscribeMadeSubtitles?(listener: (view: MadeSubtitlesView) => void): () => void;
   /** The sidecar subtitle files beside a video, for the page's own player. */
   readVideoSubtitles?(sessionId: string, ordinal: number): Promise<NativeVideoSubtitle[]>;
   /** A subtitle file as WebVTT, for a `<track>` of the page's own player. */
   videoSubtitleUrl?(sessionId: string, ordinal: number, trackIndex: number): string;
   openNativeVideo?(request: OpenNativeVideoRequest): Promise<OpenNativeVideoResponse>;
+  /**
+   * Takes the app's window full screen for a player page, and answers how to
+   * give it back. `onLeft` tells that it left by other means (F11, the window
+   * manager). Offered where the webview's own full screen draws controls of
+   * its own over the page (the Chromium build); elsewhere the page uses the
+   * Fullscreen API.
+   */
+  enterWindowFullscreen?(onLeft: () => void): Promise<() => Promise<void>>;
+  /** Tells when the app's window is minimized, while a player has it full screen. */
+  subscribeWindowMinimized?(listener: () => void): () => void;
   /**
    * Who draws the player's bar with the native video surface: the surface
    * itself (a webview window), or the page, above a surface that nothing can
@@ -924,13 +1327,6 @@ export interface LibraryGateway {
   subscribeNativeVideoState?(
     listener: (state: NativeVideoState) => void,
   ): Promise<() => void>;
-  startPackagePreparation(
-    installationId: string,
-    destinationAccessHandle: string,
-    destinationConflictPolicy: PackageDestinationConflictPolicy,
-    archiveRetention: ArchiveRetentionPolicy,
-  ): Promise<PackagePreparationProgress>;
-  cancelPackagePreparation(operationId: string): Promise<boolean>;
   readPackagePreparationProgress(): Promise<PackagePreparationProgress | null>;
   subscribePackagePreparationProgress(
     listener: (progress: PackagePreparationProgress) => void,
@@ -941,24 +1337,6 @@ export type MediaDelivery = "stream" | "blob";
 
 export function launchActivityIsActive(status: LaunchActivityStatus): boolean {
   return status === "starting" || status === "running" || status === "stopping";
-}
-
-export function packagePreparationIsIndeterminate(stage: PackagePreparationStage | undefined): boolean {
-  return stage === "queued"
-    || stage === "validating"
-    || stage === "extracting"
-    || stage === "unpacking_setup"
-    || stage === "activating"
-    || stage === "cleaning_sources";
-}
-
-export function packagePreparationCanCancel(stage: PackagePreparationStage | undefined): boolean {
-  return stage === "queued"
-    || stage === "validating"
-    || stage === "extracting"
-    || stage === "verifying"
-    || stage === "unpacking_setup"
-    || stage === "activating";
 }
 
 const packagePreparationStageOrder: Record<PackagePreparationStage, number> = {
@@ -993,14 +1371,6 @@ export function mergePackagePreparationProgress(
     )
   ) return current;
   return incoming;
-}
-
-export function packagePreparationNeedsPreparedRefresh(
-  progress: PackagePreparationProgress | null | undefined,
-  installationId: string,
-): boolean {
-  return progress?.installationId === installationId
-    && operationIsTerminal(progress.stage);
 }
 
 export const manageTabs = ["general", "files", "display", "translation", "cheats", "saves"] as const;
@@ -1126,7 +1496,7 @@ export interface OldVersion {
   keptAt: string;
 }
 
-export type SaveBackupReason = "manual" | "after_playing" | "before_cheats" | "before_restore" | "before_update";
+export type SaveBackupReason = "manual" | "after_playing" | "before_cheats" | "before_restore" | "before_update" | "before_addon";
 
 /** One copy of a game's saves in the launcher's own folder. */
 export interface SaveBackup {

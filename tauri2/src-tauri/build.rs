@@ -1,3 +1,5 @@
+mod cef_runtime;
+
 use std::{
     collections::hash_map::RandomState,
     env, fs,
@@ -69,7 +71,45 @@ fn main() {
     .expect("write overlay CA");
     embed_license_files(&manifest_directory, &out);
     embed_update_key(&manifest_directory);
+    if env::var_os("CARGO_FEATURE_CHROMIUM").is_some() {
+        place_cef_runtime(&manifest_directory, &out);
+    }
     tauri_build::build()
+}
+
+/// Without `CEF_PATH` the `cef` crate keeps its download in its own build
+/// folder, which this script cannot know.
+fn place_cef_runtime(manifest_directory: &std::path::Path, out: &std::path::Path) {
+    println!("cargo:rerun-if-env-changed=CEF_PATH");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
+        return;
+    }
+    let Some(cef_path) = env::var_os("CEF_PATH").map(PathBuf::from) else {
+        println!(
+            "cargo:warning=CEF_PATH is not set; the CEF beside the program was not checked, and one without H.264 and AAC plays no MP4."
+        );
+        return;
+    };
+    let lock_path = manifest_directory.join("../Cargo.lock");
+    println!("cargo:rerun-if-changed={}", lock_path.display());
+    let lock_file = fs::read_to_string(&lock_path).expect("read the workspace's Cargo.lock");
+    let architecture = env::var("CARGO_CFG_TARGET_ARCH").expect("target architecture");
+    let Some(distribution) = cef_runtime::distribution(&cef_path, &lock_file, &architecture) else {
+        println!(
+            "cargo:warning=No CEF distribution under {} yet; build once more to put it beside the program.",
+            cef_path.display()
+        );
+        println!("cargo:rerun-if-changed={}", cef_path.display());
+        return;
+    };
+    let program = cef_runtime::program_folder(out).expect("the target folder of this build");
+    for folder in [distribution.as_path(), program] {
+        for name in ["archive.json", "libcef.so"] {
+            println!("cargo:rerun-if-changed={}", folder.join(name).display());
+        }
+    }
+    cef_runtime::place(&distribution, program)
+        .expect("put the CEF distribution beside the program");
 }
 
 /// Builds in the public key that installers of new launcher versions must

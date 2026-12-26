@@ -142,6 +142,8 @@ pub struct DesktopLaunchExecutor {
     magpie: Option<Magpie>,
     runtime_downloads: Option<PathBuf>,
     picture_effects: Option<PathBuf>,
+    #[cfg(target_os = "linux")]
+    wrapped: activation_layer::KnownPrograms,
 }
 
 impl DesktopLaunchExecutor {
@@ -154,6 +156,8 @@ impl DesktopLaunchExecutor {
             magpie: None,
             runtime_downloads: None,
             picture_effects: None,
+            #[cfg(target_os = "linux")]
+            wrapped: Default::default(),
         }
     }
 
@@ -193,6 +197,8 @@ impl DesktopLaunchExecutor {
             magpie: None,
             runtime_downloads: None,
             picture_effects: None,
+            #[cfg(target_os = "linux")]
+            wrapped: Default::default(),
         }
     }
 }
@@ -703,7 +709,7 @@ impl LaunchExecutor for DesktopLaunchExecutor {
 
     #[cfg(target_os = "linux")]
     fn windows_only(&self, plan: &LaunchExecutionPlan) -> bool {
-        wine_target(plan).is_some_and(|target| activation_layer::wraps(&target))
+        wine_target(plan).is_some_and(|target| self.wrapped.wraps(&target))
     }
 
     fn game_still_running(&self, plan: &LaunchExecutionPlan) -> bool {
@@ -1167,6 +1173,12 @@ mod tests {
         let mut audio = plan(directory.path(), "Game.exe");
         audio.action = LaunchActionKind::PlayAudio;
         assert!(!executor.windows_only(&audio));
+
+        // An update puts another program in the same place.
+        fs::write(directory.path().join("Game.exe"), b"MZ, not wrapped").expect("new program");
+        assert!(!executor.windows_only(&plan(directory.path(), "Game.exe")));
+        fs::remove_file(directory.path().join("Game.exe")).expect("no program");
+        assert!(!executor.windows_only(&plan(directory.path(), "Game.exe")));
     }
 
     fn windows_program(machine: u16) -> tempfile::NamedTempFile {

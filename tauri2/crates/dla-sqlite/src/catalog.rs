@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicUsize, Ordering},
@@ -67,7 +67,6 @@ const CONTEXT_CACHE_CAPACITY: usize = 16;
 /// context can be kept for the next identical request, and the filter lists
 /// are read once.
 pub struct SqliteCatalogStore {
-    path: PathBuf,
     readers: Vec<Mutex<Connection>>,
     next_reader: AtomicUsize,
     contexts: Mutex<HashMap<String, CatalogContext>>,
@@ -110,16 +109,11 @@ impl SqliteCatalogStore {
             readers.push(Mutex::new(reader));
         }
         Ok(Self {
-            path: path.to_path_buf(),
             readers,
             next_reader: AtomicUsize::new(0),
             contexts: Mutex::new(HashMap::new()),
             facets: Mutex::new(None),
         })
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     #[cfg(test)]
@@ -1062,6 +1056,9 @@ const SAME_CIRCLE_RECOMMENDATION_SQL: &str = "WITH anchor_circles AS (
      ORDER BY work.release_date DESC, candidate.work_code ASC
      LIMIT ?2";
 
+// Dates are read only for works that can still take a place. Every work level
+// with the last place stays until then, because the date and the work code
+// decide between them.
 const SIMILAR_RECOMMENDATION_SQL: &str = "WITH candidate_signal(work_code, weight) AS (
          SELECT candidate.work_code, 8
          FROM catalog_work_tag anchor
@@ -1087,19 +1084,31 @@ const SIMILAR_RECOMMENDATION_SQL: &str = "WITH candidate_signal(work_code, weigh
          FROM catalog_work_language anchor
          JOIN catalog_work_language candidate USING (language_code)
          WHERE anchor.work_code = ?1 AND candidate.work_code <> ?1
+     ),
+     total AS MATERIALIZED (
+         SELECT work_code, sum(weight) AS score
+         FROM candidate_signal
+         GROUP BY work_code
+     ),
+     allowed AS MATERIALIZED (
+         SELECT work_code, score
+         FROM total
+         WHERE work_code NOT IN (
+             SELECT candidate_circle.work_code
+             FROM catalog_work_circle anchor_circle
+             JOIN catalog_work_circle candidate_circle USING (circle_id)
+             WHERE anchor_circle.work_code = ?1
+         )
+     ),
+     last_place AS (
+         SELECT min(score) AS score
+         FROM (SELECT score FROM allowed ORDER BY score DESC LIMIT ?2)
      )
-     SELECT signal.work_code
-     FROM candidate_signal signal
-     JOIN catalog_work work ON work.work_code = signal.work_code
-     WHERE NOT EXISTS (
-         SELECT 1
-         FROM catalog_work_circle anchor_circle
-         JOIN catalog_work_circle candidate_circle USING (circle_id)
-         WHERE anchor_circle.work_code = ?1
-           AND candidate_circle.work_code = signal.work_code
-     )
-     GROUP BY signal.work_code
-     ORDER BY sum(signal.weight) DESC, work.release_date DESC, signal.work_code ASC
+     SELECT allowed.work_code
+     FROM allowed
+     JOIN catalog_work work ON work.work_code = allowed.work_code
+     WHERE allowed.score >= (SELECT score FROM last_place)
+     ORDER BY allowed.score DESC, work.release_date DESC, allowed.work_code ASC
      LIMIT ?2";
 
 fn read_recommendation_candidate_pool(
@@ -2941,6 +2950,244 @@ mod tests {
                 "missing {index}: {similar_plan}"
             );
         }
+    }
+
+    /// The similar works ranked row by row, without setting anything aside:
+    /// the reference `SIMILAR_RECOMMENDATION_SQL` must agree with.
+    const SIMILAR_BY_SIGNAL_ROW_SQL: &str = "WITH candidate_signal(work_code, weight) AS (
+             SELECT candidate.work_code, 8
+             FROM catalog_work_tag anchor
+             JOIN catalog_work_tag candidate USING (tag_id)
+             WHERE anchor.work_code = ?1 AND candidate.work_code <> ?1
+             UNION ALL
+             SELECT candidate.work_code, 5
+             FROM catalog_work_category anchor
+             JOIN catalog_work_category candidate USING (category_code)
+             WHERE anchor.work_code = ?1 AND candidate.work_code <> ?1
+             UNION ALL
+             SELECT candidate.work_code, 2
+             FROM catalog_work_miscellany anchor
+             JOIN catalog_work_miscellany candidate USING (miscellany_code)
+             WHERE anchor.work_code = ?1 AND candidate.work_code <> ?1
+             UNION ALL
+             SELECT candidate.work_code, 1
+             FROM catalog_work_file_format anchor
+             JOIN catalog_work_file_format candidate USING (file_format_code)
+             WHERE anchor.work_code = ?1 AND candidate.work_code <> ?1
+             UNION ALL
+             SELECT candidate.work_code, 1
+             FROM catalog_work_language anchor
+             JOIN catalog_work_language candidate USING (language_code)
+             WHERE anchor.work_code = ?1 AND candidate.work_code <> ?1
+         )
+         SELECT signal.work_code
+         FROM candidate_signal signal
+         JOIN catalog_work work ON work.work_code = signal.work_code
+         WHERE NOT EXISTS (
+             SELECT 1
+             FROM catalog_work_circle anchor_circle
+             JOIN catalog_work_circle candidate_circle USING (circle_id)
+             WHERE anchor_circle.work_code = ?1
+               AND candidate_circle.work_code = signal.work_code
+         )
+         GROUP BY signal.work_code
+         ORDER BY sum(signal.weight) DESC, work.release_date DESC, signal.work_code ASC
+         LIMIT ?2";
+
+    #[test]
+    fn similar_works_rank_by_shared_signals_then_date_then_code() {
+        let directory = tempdir().expect("temporary directory");
+        let store = made_up_store(
+            directory.path(),
+            &[
+                made_up_work("MADE-ANCHOR", "2026-05-01", &["Own"], &["a", "b"]),
+                made_up_work("MADE-CIRCLE-MATE", "2026-05-01", &["Own"], &["a", "b"]),
+                made_up_work("MADE-BOTH-TAGS", "2020-01-01", &["Other"], &["a", "b"]),
+                made_up_work("MADE-TIE-OLD", "2021-01-01", &["Other"], &["a"]),
+                made_up_work("MADE-TIE-NEW-B", "2025-01-01", &[], &["b"]),
+                made_up_work("MADE-TIE-NEW-A", "2025-01-01", &["Third"], &["a", "z"]),
+                made_up_work("MADE-NO-DATE", "", &["Other"], &["b"]),
+                made_up_work("MADE-NO-TAGS", "2026-01-01", &["Other"], &[]),
+                CatalogWorkDetail {
+                    file_formats: Vec::new(),
+                    ..made_up_work("MADE-NOTHING-SHARED", "2026-01-01", &["Other"], &["z"])
+                },
+            ],
+        );
+        let connection = reversing_connection(&store);
+        let similar = |code: &str, limit| {
+            read_recommendation_candidate_codes(
+                &connection,
+                SIMILAR_RECOMMENDATION_SQL,
+                code,
+                limit,
+            )
+            .expect("similar works")
+        };
+        let ranked = [
+            "MADE-BOTH-TAGS",
+            "MADE-TIE-NEW-A",
+            "MADE-TIE-NEW-B",
+            "MADE-TIE-OLD",
+            "MADE-NO-DATE",
+            "MADE-NO-TAGS",
+        ];
+
+        for limit in 0..=ranked.len() {
+            assert_eq!(similar("MADE-ANCHOR", limit), ranked[..limit], "{limit}");
+        }
+        assert_eq!(similar("MADE-ANCHOR", 160), ranked);
+        assert_eq!(
+            similar("MADE-NO-TAGS", 2),
+            ["MADE-ANCHOR", "MADE-CIRCLE-MATE"]
+        );
+        assert_eq!(similar("MADE-NOTHING-SHARED", 160), ["MADE-TIE-NEW-A"]);
+        assert!(similar("MADE-UNKNOWN", 160).is_empty());
+    }
+
+    #[test]
+    fn similar_works_agree_with_ranking_every_signal_row() {
+        let directory = tempdir().expect("temporary directory");
+        let works = (0..90_usize)
+            .map(|number| {
+                let tags = ["a", "b", "c", "d", "e"]
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(bit, _)| (number * 7) >> bit & 1 == 1)
+                    .map(|(_, tag)| tag)
+                    .collect::<Vec<_>>();
+                let circles: &[&str] = match number % 6 {
+                    0 => &[],
+                    1 | 2 => &["Own"],
+                    3 => &["Own", "Other"],
+                    _ => &["Other"],
+                };
+                let date = match number % 4 {
+                    0 => "",
+                    1 => "2025-01-01",
+                    _ => "2026-01-01",
+                };
+                let mut work = made_up_work(
+                    &format!("MADE-{:03}", number * 37 % 90),
+                    date,
+                    circles,
+                    &tags,
+                );
+                if number % 3 == 0 {
+                    work.work.categories = vec![category("MADE-KIND", "Kind")];
+                }
+                if number % 5 == 0 {
+                    work.miscellanies = vec![category("MADE-EXTRA", "Extra")];
+                }
+                if number % 7 < 3 {
+                    work.supported_languages = vec![category("MADE-LANGUAGE", "Language")];
+                }
+                if number % 8 == 0 {
+                    work.file_formats = Vec::new();
+                }
+                work
+            })
+            .collect::<Vec<_>>();
+        let store = made_up_store(directory.path(), &works);
+        let connection = reversing_connection(&store);
+
+        for work in &works {
+            for limit in [0, 1, 2, 5, 12, 40, 160] {
+                let [ranked, expected] = [SIMILAR_RECOMMENDATION_SQL, SIMILAR_BY_SIGNAL_ROW_SQL]
+                    .map(|sql| {
+                        read_recommendation_candidate_codes(
+                            &connection,
+                            sql,
+                            &work.work.code,
+                            limit,
+                        )
+                        .expect("similar works")
+                    });
+                assert_eq!(ranked, expected, "{} limit {limit}", work.work.code);
+            }
+        }
+    }
+
+    #[test]
+    fn works_read_together_match_works_read_one_by_one() {
+        let directory = tempdir().expect("temporary directory");
+        let store = SqliteCatalogStore::open(
+            &directory.path().join("catalog.sqlite"),
+            &production_test_fixture(),
+        )
+        .expect("catalog store");
+        let codes = [
+            "DLA-SYNTH-0008",
+            "MADE-UNKNOWN",
+            "dla-synth-0002",
+            "DLA-SYNTH-0011",
+            "DLA-SYNTH-0008",
+            " DLA-SYNTH-0001",
+        ]
+        .map(str::to_owned);
+
+        let mut together = store.read_works(&codes).expect("works");
+        together.sort_by(|left, right| left.code.cmp(&right.code));
+        let mut one_by_one = codes
+            .iter()
+            .filter_map(|code| store.read(code).expect("work"))
+            .map(|detail| detail.work)
+            .collect::<Vec<_>>();
+        one_by_one.sort_by(|left, right| left.code.cmp(&right.code));
+        one_by_one.dedup();
+
+        assert_eq!(together, one_by_one);
+        assert_eq!(together.len(), 3);
+    }
+
+    /// SQLite turns every order a query leaves open round, so an order that
+    /// only happens to come out right fails.
+    fn reversing_connection(store: &SqliteCatalogStore) -> std::sync::MutexGuard<'_, Connection> {
+        let connection = store.connection().lock().expect("catalog connection");
+        connection
+            .pragma_update(None, "reverse_unordered_selects", true)
+            .expect("reversed open orders");
+        connection
+    }
+
+    fn made_up_store(directory: &Path, works: &[CatalogWorkDetail]) -> SqliteCatalogStore {
+        let mut fixture = production_test_fixture();
+        fixture.relations.clear();
+        fixture.rom_contents.clear();
+        fixture.works = works.to_vec();
+        SqliteCatalogStore::open(&directory.join("catalog.sqlite"), &fixture)
+            .expect("catalog store")
+    }
+
+    /// A work whose only signals are its tags and one file format.
+    fn made_up_work(
+        code: &str,
+        release_date: &str,
+        circles: &[&str],
+        tags: &[&str],
+    ) -> CatalogWorkDetail {
+        let named = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| NamedReference {
+                    name: (*name).to_owned(),
+                    name_english: String::new(),
+                })
+                .collect()
+        };
+        let mut detail = production_test_fixture().works.remove(0);
+        detail.work.code = code.to_owned();
+        detail.work.source_code = code.to_owned();
+        detail.work.release_date = release_date.to_owned();
+        detail.work.circles = named(circles);
+        detail.work.tags = named(tags);
+        detail.work.categories = Vec::new();
+        detail.file_formats = vec![category("MADE-FORMAT", "Format")];
+        detail.supported_languages = Vec::new();
+        detail.miscellanies = Vec::new();
+        detail.voice_actors = Vec::new();
+        detail.roms = Vec::new();
+        detail
     }
 
     fn production_test_fixture() -> CatalogFixture {

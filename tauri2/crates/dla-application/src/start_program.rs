@@ -81,6 +81,7 @@ pub fn effective_start(
         let installed = prepared.preferred_action.as_ref();
         let written = match fix {
             FixAtStart::Changing => return Err(LaunchError::FixChanging),
+            FixAtStart::AddonChanging => return Err(LaunchError::AddonChanging),
             FixAtStart::Applied { written } => written.as_slice(),
             FixAtStart::None => &[],
         };

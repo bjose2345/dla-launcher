@@ -204,6 +204,8 @@
   border: 1px solid var(--app-border);
   clip-path: var(--app-notch-sm);
   background: var(--app-panel);
+  contain-intrinsic-size: auto 69px;
+  content-visibility: auto;
 }
 
 .scan-finding.is-unknown,

@@ -6,17 +6,28 @@ use dla_domain::installation::{MediaType, RelativePath};
 use walkdir::WalkDir;
 
 mod artwork;
+mod audio_subtitles;
+mod made_subtitles;
 mod thumbnail;
+mod track_audio;
 mod waveform;
+mod work_folder;
 
 pub mod subtitles;
 
 pub use artwork::{ARTWORK_EDGE, OwnWorkArtworkFiles};
+pub use audio_subtitles::DesktopAudioSubtitleReader;
+pub use made_subtitles::MadeSubtitleFolder;
 pub use subtitles::{
-    SidecarSubtitle, SubtitleFormat, find_sidecar_subtitles, subtitle_to_web_vtt, to_web_vtt,
+    MAX_SUBTITLE_BYTES, SidecarSubtitle, SubtitleFormat, find_sidecar_subtitles, parse_cues,
+    subtitle_to_web_vtt, to_web_vtt,
 };
-pub use thumbnail::{THUMBNAIL_CACHE_LIMIT, THUMBNAIL_EDGE, ThumbnailCache, ThumbnailError};
-pub use waveform::DesktopAudioWaveformReader;
+pub use thumbnail::{
+    THUMBNAIL_CACHE_LIMIT, THUMBNAIL_EDGE, ThumbnailCache, ThumbnailError, small_square_jpeg,
+};
+pub use track_audio::DesktopTrackAudio;
+pub use waveform::{DesktopAudioDurations, DesktopAudioWaveformReader};
+pub use work_folder::DesktopWorkFolder;
 
 pub struct DesktopMediaInventory;
 
@@ -83,7 +94,7 @@ mod tests {
 
     use dla_application::{
         installation::{InstallationLibraryError, InstallationStore},
-        media::{AudioTrackStore, MediaService, MediaSessionStore, OpenMediaSessionRequest},
+        media::{AudioSourceChange, MediaService, MediaSessionStore, OpenMediaSessionRequest},
         package_preparation::{PackagePreparationError, PackagePreparationStore},
     };
     use dla_domain::{
@@ -92,7 +103,7 @@ mod tests {
             InstallationPlatform, InstallationStatus, LaunchActionKind,
         },
         media::{
-            IndexedAudioTrack, MediaQueueState, MediaRepeatMode, MediaResume, MediaSession,
+            AudioPlace, AudioSource, MediaQueueState, MediaRepeatMode, MediaResume, MediaSession,
             MediaSessionId, MediaSessionKind,
         },
         package::{
@@ -207,7 +218,6 @@ mod tests {
     #[derive(Default)]
     struct MemoryMediaStore {
         session: Mutex<Option<MediaSession>>,
-        tracks: Mutex<Vec<IndexedAudioTrack>>,
     }
 
     impl MediaSessionStore for MemoryMediaStore {
@@ -277,36 +287,65 @@ mod tests {
             Ok(None)
         }
 
+        fn read_audio_source(
+            &self,
+            _: &InstallationId,
+        ) -> Result<AudioSource, dla_application::media::MediaError> {
+            Ok(AudioSource::Automatic)
+        }
+
+        fn save_audio_source(
+            &self,
+            _: &InstallationId,
+            _: &AudioSource,
+            _: &str,
+        ) -> Result<(), dla_application::media::MediaError> {
+            unreachable!()
+        }
+
+        fn read_audio_place(
+            &self,
+            _: &InstallationId,
+            _: &AudioSource,
+        ) -> Result<Option<AudioPlace>, dla_application::media::MediaError> {
+            unreachable!()
+        }
+
+        fn read_audio_list(
+            &self,
+            _: &InstallationId,
+        ) -> Result<Vec<RelativePath>, dla_application::media::MediaError> {
+            unreachable!()
+        }
+
+        fn save_audio_list(
+            &self,
+            _: &InstallationId,
+            _: &[RelativePath],
+        ) -> Result<(), dla_application::media::MediaError> {
+            unreachable!()
+        }
+
+        fn replace_media_session_items(
+            &self,
+            _: &MediaSession,
+        ) -> Result<(), dla_application::media::MediaError> {
+            unreachable!()
+        }
+
+        fn switch_audio_source(
+            &self,
+            _: &AudioSourceChange,
+        ) -> Result<(), dla_application::media::MediaError> {
+            unreachable!()
+        }
+
         fn interrupt_open_media_sessions(
             &self,
             _: &str,
             _: &str,
         ) -> Result<u64, dla_application::media::MediaError> {
             Ok(0)
-        }
-    }
-
-    impl AudioTrackStore for MemoryMediaStore {
-        fn replace_audio_tracks(
-            &self,
-            _: &InstallationId,
-            tracks: &[IndexedAudioTrack],
-        ) -> Result<(), dla_application::media::MediaError> {
-            *self.tracks.lock().expect("tracks") = tracks.to_vec();
-            Ok(())
-        }
-
-        fn list_audio_tracks(
-            &self,
-            _: &InstallationId,
-        ) -> Result<Vec<IndexedAudioTrack>, dla_application::media::MediaError> {
-            Ok(self.tracks.lock().expect("tracks").clone())
-        }
-
-        fn list_all_audio_tracks(
-            &self,
-        ) -> Result<Vec<IndexedAudioTrack>, dla_application::media::MediaError> {
-            Ok(self.tracks.lock().expect("tracks").clone())
         }
     }
 
@@ -370,7 +409,6 @@ mod tests {
         let service = MediaService::new(
             Arc::new(FixedInstallationStore(installation)),
             Arc::new(FixedPreparationStore(prepared)),
-            media_store.clone(),
             media_store,
             Arc::new(DesktopMediaInventory::new()),
             Arc::new(DesktopAudioWaveformReader::new(

@@ -1,9 +1,11 @@
 export { ActiveLaunchPill } from "./ActiveLaunchPill";
+export { AudioPanelWindow } from "./AudioPanelWindow";
+export { AudioPlayerStateProvider } from "./AudioPlayerState";
 export { CloseLauncherDialog } from "./CloseLauncherDialog";
 export { MediaDock } from "./MediaDock";
-export { ReaderProvider, useReader } from "./ReaderProvider";
+export { MiniPlayerProvider, type MiniPlayerPlayerPage } from "./MiniPlayerProvider";
+export { ReaderProvider } from "./ReaderProvider";
 export { ReaderOverlay } from "./ReaderOverlay";
-export { MediaPlaybackProvider, useMediaPlayback } from "./MediaPlaybackProvider";
-export { launchActivityIsActive, manageTabs, type ManageTab } from "./types";
-export { isMediaLaunchAction } from "./mediaSession";
+export { MediaPlaybackProvider } from "./MediaPlaybackProvider";
+export { manageTabs, type ManageTab } from "./types";
 export { useLibraryAddRefresh } from "./useLibraryAddRefresh";

@@ -3,9 +3,12 @@
 //! is joined to them by work code each time a screen or Install asks, and
 //! nothing of the catalog is kept in the Library.
 
+mod place;
+mod published;
+
 use std::{
     collections::{BTreeSet, HashMap, HashSet, hash_map::Entry},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use dla_domain::{
@@ -19,6 +22,11 @@ use dla_domain::{
 use serde::Serialize;
 use thiserror::Error;
 
+pub(crate) use self::place::Found;
+pub use self::place::{
+    AddonFolder, AddonFolders, AddonPlace, AddonPlaceReason, AddonPlaceTools, PackedGames,
+};
+pub use self::published::{MarkedFiles, PartMark, PlaceIgnored, PublishedPlaces};
 use crate::{
     catalog::{CatalogError, CatalogReader},
     delivery::{DeliveryStore, newest_release},
@@ -185,6 +193,9 @@ pub struct AddonService {
     jobs: Option<Arc<dyn DeliveryStore>>,
     files: Option<Arc<dyn StartFiles>>,
     under_way: Option<Arc<dyn InstallsUnderWay>>,
+    place_tools: Option<AddonPlaceTools>,
+    published: Option<Arc<dyn PublishedPlaces>>,
+    parts: Mutex<HashMap<InstallationId, place::LookedAt>>,
 }
 
 impl AddonService {
@@ -202,6 +213,9 @@ impl AddonService {
             jobs: None,
             files: None,
             under_way: None,
+            place_tools: None,
+            published: None,
+            parts: Mutex::default(),
         }
     }
 
@@ -217,6 +231,20 @@ impl AddonService {
 
     pub fn with_start_files(mut self, files: Arc<dyn StartFiles>) -> Self {
         self.files = Some(files);
+        self
+    }
+
+    /// What reads the folders of an add-on and its base, for the systems
+    /// that show them.
+    pub fn with_place_tools(mut self, tools: AddonPlaceTools) -> Self {
+        self.place_tools = Some(tools);
+        self
+    }
+
+    /// The places published for add-ons, used where the launcher's own rule
+    /// says less.
+    pub fn with_published_places(mut self, places: Arc<dyn PublishedPlaces>) -> Self {
+        self.published = Some(places);
         self
     }
 
@@ -677,7 +705,10 @@ impl AddonService {
         Ok(installed)
     }
 
-    fn works(&self, codes: &[String]) -> Result<HashMap<String, CatalogWork>, AddonError> {
+    pub(crate) fn works(
+        &self,
+        codes: &[String],
+    ) -> Result<HashMap<String, CatalogWork>, AddonError> {
         if codes.is_empty() {
             return Ok(HashMap::new());
         }
@@ -824,6 +855,8 @@ mod tests {
         },
         package::{CatalogPackageRelease, GameVersion, PreparedPackageInstallation},
     };
+
+    mod place;
 
     use super::*;
     use crate::{

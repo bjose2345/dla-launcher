@@ -77,6 +77,7 @@ const tabLabelKeys = {
 const scopeLabelKeys = {
   global: "settings.scope.global",
   playback: "settings.scope.playback",
+  audio: "settings.scope.audio",
   video: "settings.scope.video",
   reader: "settings.scope.reader",
 } as const;

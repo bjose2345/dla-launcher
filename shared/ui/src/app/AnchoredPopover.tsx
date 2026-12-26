@@ -10,6 +10,8 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { fullscreenElement } from "./fullscreenElement";
+
 export type AnchoredPopoverSide = "top" | "bottom";
 export type AnchoredPopoverAlign = "start" | "center" | "end";
 
@@ -222,7 +224,7 @@ export function AnchoredPopover({
   // While an element is fullscreen the top layer paints it over the rest of
   // the document, so a popover for a control inside it must mount inside it
   // too, or it is neither visible nor clickable.
-  const container = document.fullscreenElement instanceof HTMLElement ? document.fullscreenElement : document.body;
+  const container = fullscreenElement() ?? document.body;
   return createPortal(
     <div
       ref={popoverRef}

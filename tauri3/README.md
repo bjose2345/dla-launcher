@@ -103,9 +103,10 @@ stops at the missing `vendor/tauri-runtime-cef` path. The next ones install
 the project's CEF distribution (`cef-build/`, 170 MB) where the `cef` crate
 looks; without `CEF_PATH` the crate downloads Spotify's build of the same
 version (about 1 GB), which has no H.264 or AAC decoder, so most videos would
-not play. Both go into `tauri3/.cef`, which is gitignored. In an unprivileged
-container Chromium's sandbox cannot start; set `DLA_CHROMIUM_DISABLE_SANDBOX=1`
-there. Packaged builds keep it.
+not play. Both go into `tauri3/.cef`, which is gitignored. Each build puts the
+CEF from `CEF_PATH` beside the program (`tauri2/src-tauri/cef_runtime.rs`).
+In an unprivileged container Chromium's sandbox cannot start; set
+`DLA_CHROMIUM_DISABLE_SANDBOX=1` there. Packaged builds keep it.
 
 ## Packaging
 
@@ -142,14 +143,18 @@ from npm fails the same way.
   `~/.local/share/applications`. `bundle.category` `Game` fills the desktop
   entry's `Categories`. The
   sidecars (`dla-cloudflared`, `dla-7zip`, `dla-gamescope`,
-  `dla-gamescopereaper`, `dla-gamebar`) stay in `/usr/bin`, so the launcher
-  falls back to looking them up on `PATH` when they are not beside it.
+  `dla-gamescopereaper`, `dla-gamebar`, `dla-miniplayer`) stay in
+  `/usr/bin`, so the launcher falls back to looking them up on `PATH` when they
+  are not beside it.
 - The sidecars are not committed. Before a package build, run
   `tauri2/scripts/fetch-cloudflared.sh`, `fetch-7zip.sh` and
   `build-gamescope.sh`; the last builds the launcher's gamescope in a capped
   Ubuntu 24.04 container in a few minutes and needs Docker.
   `build-gamebar.sh` builds the hover bar with the cargo on `PATH`; it links
   only libc, libm and libgcc_s and adds no package dependency.
+  `build-miniplayer.sh` builds the mini player the same way; it also links
+  libxcb, libxkbcommon and libxkbcommon-x11, and draws through Vulkan or EGL
+  (`libegl-mesa0 | mesa-vulkan-drivers` is recommended).
   The effect files of the Picture looks are no sidecar: they are compiled
   into the launcher from `tauri2/crates/dla-launch/effects/`.
 - The bundler computes no library dependencies for a CEF app, so the deb's
@@ -197,7 +202,9 @@ from npm fails the same way.
   the vendored runtime's patch implements. WebKitGTK keeps the blob.
 - The HTML Fullscreen API takes the window fullscreen and gives it back when
   the page leaves, as on WebKitGTK and WebView2: `tauri-runtime-cef`
-  3.0.0-alpha.7 mirrors the page's fullscreen state to the window.
+  3.0.0-alpha.7 mirrors the page's fullscreen state to the window. Chromium
+  draws its own exit button and message over an element's full screen, so the
+  players and the readers take the window full screen instead.
 - CEF's standard builds leave out the H.264 and AAC decoders; the project's
   own build (`cef-build/`) has them, so video plays in the page and the deb
   needs no GStreamer. It also decodes H.265 in software.

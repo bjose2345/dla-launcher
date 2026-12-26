@@ -80,7 +80,6 @@ function renderPage(
     ownWorkArtworkUrl: vi.fn((installationId: string, artworkId: string) => `art:${installationId}:${artworkId}`),
     listInstallationLaunchHistory: vi.fn().mockResolvedValue([]),
     readShelves: vi.fn().mockResolvedValue({ launchTotals: [] }),
-    readMediaSession: vi.fn(),
     readOpenPersonalizedMediaSession: vi.fn().mockResolvedValue(null),
   } as unknown as LibraryGateway;
   const onEditMetadata = vi.fn();

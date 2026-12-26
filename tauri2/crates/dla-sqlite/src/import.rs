@@ -6,7 +6,6 @@ use std::{
 
 use dla_application::catalog_import::{
     CatalogImportCancellationToken, CatalogImportError, CatalogPackageManifest,
-    CatalogPackageProfile,
 };
 use dla_domain::{CatalogRelation, CatalogRom, CatalogRomEntry, CatalogWorkDetail};
 use rusqlite::{Connection, params};
@@ -14,6 +13,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     catalog::{CATALOG_MIGRATIONS, insert_work},
+    catalog_generation::profile_name,
     database,
 };
 
@@ -748,16 +748,6 @@ fn optional_f64(value: &Value) -> rusqlite::Result<Option<f64>> {
         .as_f64()
         .map(Some)
         .ok_or_else(|| rusqlite::Error::ToSqlConversionFailure("expected a number or null".into()))
-}
-
-fn profile_name(profile: CatalogPackageProfile) -> &'static str {
-    match profile {
-        CatalogPackageProfile::Compact => "compact",
-        CatalogPackageProfile::Full
-        | CatalogPackageProfile::LegacyComplete
-        | CatalogPackageProfile::LegacyEnriched => "full",
-        CatalogPackageProfile::Custom => "custom",
-    }
 }
 
 fn to_sql_error(error: serde_json::Error) -> rusqlite::Error {

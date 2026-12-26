@@ -13,7 +13,7 @@ describe("ProgressBar", () => {
     const bar = screen.getByRole("progressbar", { name: "Download of RJ00000109" });
     expect(bar.getAttribute("aria-valuenow")).toBe("42");
     expect(bar.className).toBe("app-progress is-card is-running");
-    expect(bar.querySelector("i")?.style.width).toBe("41.6%");
+    expect(Number(bar.querySelector("i")?.style.getPropertyValue("--app-progress-fill"))).toBeCloseTo(0.416);
   });
 
   it("keeps the fill inside the bar", () => {

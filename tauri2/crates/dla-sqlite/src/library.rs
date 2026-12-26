@@ -1,9 +1,12 @@
-use std::{path::Path, sync::Mutex};
+use std::{panic::Location, path::Path, sync::Mutex};
 
 use rusqlite::Connection;
 use rusqlite_migration::{M, Migrations};
 
-use crate::database;
+use crate::{
+    database,
+    lock_watch::{LockWatch, SlowLibraryLock},
+};
 
 // Public builds ship the schema as of 2026-08-27 as version 1; every later
 // migration follows in order, so alpha.2 libraries upgrade in place.
@@ -84,12 +87,34 @@ pub(crate) const LIBRARY_MIGRATION_LIST: &[M<'static>] = &[
     M::up(include_str!(
         "../migrations/library/0043_forget_cancelled_downloads.sql"
     )),
+    M::up(include_str!(
+        "../migrations/library/0044_add_audio_choice.sql"
+    )),
+    M::up(include_str!(
+        "../migrations/library/0045_add_audio_places.sql"
+    )),
+    M::up(include_str!(
+        "../migrations/library/0046_add_audio_list.sql"
+    )),
+    M::up(include_str!(
+        "../migrations/library/0047_add_subtitle_corrections_and_words.sql"
+    )),
+    M::up(include_str!(
+        "../migrations/library/0048_add_addon_layers.sql"
+    )),
+    M::up(include_str!(
+        "../migrations/library/0049_add_addon_layer_published_revision.sql"
+    )),
+    M::up(include_str!(
+        "../migrations/library/0050_add_installation_sizes.sql"
+    )),
 ];
 const LIBRARY_MIGRATIONS: Migrations<'static> = Migrations::from_slice(LIBRARY_MIGRATION_LIST);
 const STATEMENT_CACHE_CAPACITY: usize = 64;
 
 pub struct SqliteLibraryStore {
     connection: Mutex<Connection>,
+    pub(crate) watch: LockWatch,
 }
 
 impl SqliteLibraryStore {
@@ -98,22 +123,33 @@ impl SqliteLibraryStore {
         connection.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
         Ok(Self {
             connection: Mutex::new(connection),
+            watch: LockWatch::default(),
         })
+    }
+
+    /// Hands `report` every use of the connection that was slow, not more
+    /// often than a log should carry.
+    #[must_use]
+    pub fn reporting_slow_locks(
+        mut self,
+        report: impl Fn(&SlowLibraryLock) + Send + Sync + 'static,
+    ) -> Self {
+        self.watch = LockWatch::reporting(report);
+        self
     }
 
     pub fn health_check(&self) -> rusqlite::Result<()> {
         self.with_connection(|connection| connection.query_row("SELECT 1", [], |_| Ok(())))
     }
 
+    #[track_caller]
     pub(crate) fn with_connection<T>(
         &self,
         operation: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
     ) -> rusqlite::Result<T> {
-        let mut connection = self
-            .connection
-            .lock()
-            .map_err(|error| rusqlite::Error::InvalidParameterName(error.to_string()))?;
-        operation(&mut connection)
+        self.watch
+            .run(&self.connection, Location::caller(), operation)
+            .map_err(rusqlite::Error::InvalidParameterName)?
     }
 }
 
@@ -173,6 +209,141 @@ mod tests {
             .expect("read library state");
         assert_eq!(note, "private note");
         assert_eq!(root, "/synthetic/library/work");
+    }
+
+    #[test]
+    fn an_add_on_put_in_before_published_places_answered_keeps_its_reason() {
+        use dla_application::addon_layers::AddonLayerStore;
+        use dla_domain::{addon_layer::LayerFit, installation::InstallationId};
+
+        let directory = tempdir().expect("temporary directory");
+        let path = directory.path().join("library.sqlite");
+        let before = Migrations::from_slice(&LIBRARY_MIGRATION_LIST[..31]);
+        let row = "INSERT INTO library_addon_layer
+             (operation_id, base_installation_id, addon_work_code, position, state, accepted,
+              started_at, applied_at, package_prepared_at)
+             VALUES (printf('00000000-0000-4000-8000-%012d', ?1), 'game', ?1, ?1, ?2, ?3,
+                     '2026-12-23T00:00:00Z', '2026-12-23T00:00:01Z', '2026-12-22T00:00:00Z')";
+        {
+            let connection = database::open(&path, &before).expect("library before 0049");
+            connection
+                .execute(
+                    "INSERT INTO library_installation
+                     (installation_id, root_path, platform, status, work_code,
+                      identity_confidence, identity_reason_codes, suggested_status,
+                      discovered_at, updated_at)
+                     VALUES ('game', '/synthetic/0048', 'linux', 'ready',
+                             'RJ000001', 'strong', '[\"fixture_identity\"]', 'ready',
+                             '2026-12-22T00:00:00Z', '2026-12-22T00:00:00Z')",
+                    [],
+                )
+                .expect("game");
+            for (at, state, accepted) in [
+                (1, "applied", "same_day"),
+                (2, "applied", "player"),
+                (3, "dropped", "same_in_every_version"),
+            ] {
+                connection
+                    .execute(row, params![at, state, accepted])
+                    .expect("add-on");
+            }
+            connection
+                .execute(
+                    "INSERT INTO library_addon_layer_file
+                     (operation_id, position, relative_path, addon_path, change, slot,
+                      written_sha256, written_bytes)
+                     VALUES ('00000000-0000-4000-8000-000000000001', 0, 'img/b.png',
+                             'Extra/img/b.png', 'added', 0, ?1, 9)",
+                    ["0a".repeat(32)],
+                )
+                .expect("file");
+        }
+
+        let store = SqliteLibraryStore::open(&path).expect("upgraded library");
+        let layers = store.layers_in(&InstallationId("game".to_owned())).unwrap();
+        assert_eq!(
+            layers
+                .iter()
+                .map(|layer| (layer.accepted, layer.files.len()))
+                .collect::<Vec<_>>(),
+            [
+                (LayerFit::SameDay, 1),
+                (LayerFit::Player, 0),
+                (LayerFit::SameInEveryVersion, 0)
+            ]
+        );
+        store
+            .with_connection(|connection| {
+                let told: i64 = connection.query_row(
+                    "SELECT COUNT(published_revision) FROM library_addon_layer",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(told, 0);
+                let mut set = connection.prepare(
+                    "UPDATE library_addon_layer SET published_revision = ?1 WHERE position = 2",
+                )?;
+                assert!(set.execute([0]).is_err());
+                assert!(set.execute([-1]).is_err());
+                assert!(set.execute(["later"]).is_err());
+                assert!(set.execute([1.5]).is_err());
+                assert_eq!(set.execute([3])?, 1);
+                Ok(())
+            })
+            .unwrap();
+        let answered = store.layers_in(&InstallationId("game".to_owned())).unwrap();
+        assert_eq!(answered[1].accepted, LayerFit::Published(3));
+    }
+
+    #[test]
+    fn a_library_from_before_sizes_opens_with_none_and_keeps_only_whole_ones() {
+        use dla_application::work_sizes::WorkSizeStore;
+
+        let directory = tempdir().expect("temporary directory");
+        let path = directory.path().join("library.sqlite");
+        let before = Migrations::from_slice(&LIBRARY_MIGRATION_LIST[..32]);
+        {
+            let connection = database::open(&path, &before).expect("library before 0050");
+            connection
+                .execute(
+                    "INSERT INTO library_installation
+                     (installation_id, root_path, platform, status, work_code,
+                      identity_confidence, identity_reason_codes, suggested_status,
+                      discovered_at, updated_at)
+                     VALUES ('game', '/synthetic/0049', 'linux', 'ready',
+                             'RJ000001', 'strong', '[\"fixture_identity\"]', 'ready',
+                             '2026-12-24T00:00:00Z', '2026-12-24T00:00:00Z')",
+                    [],
+                )
+                .expect("game");
+        }
+
+        let store = SqliteLibraryStore::open(&path).expect("upgraded library");
+        assert_eq!(store.list_sizes().expect("sizes"), []);
+        store
+            .with_connection(|connection| {
+                let mut insert = connection.prepare(
+                    "INSERT INTO library_installation_size
+                     (installation_id, folder, package_prepared_at, bytes, files, measured_at)
+                     VALUES (?1, ?2, NULL, ?3, ?4, '2026-12-24T00:00:01Z')",
+                )?;
+                assert!(insert.execute(params!["game", "", 5, 1]).is_err());
+                assert!(insert.execute(params!["game", "/a", -1, 1]).is_err());
+                assert!(insert.execute(params!["game", "/a", 5, -1]).is_err());
+                assert!(insert.execute(params!["game", "/a", 1.5, 1]).is_err());
+                assert!(insert.execute(params!["nobody", "/a", 5, 1]).is_err());
+                assert_eq!(insert.execute(params!["game", "/a", 5, 1])?, 1);
+                Ok(())
+            })
+            .unwrap();
+        let kept = store.list_sizes().expect("sizes");
+        assert_eq!((kept[0].size.bytes, kept[0].changed), (5, false));
+        store
+            .with_connection(|connection| {
+                connection.execute("DELETE FROM library_installation", [])
+            })
+            .unwrap();
+        assert_eq!(store.list_sizes().expect("sizes"), []);
     }
 
     #[test]

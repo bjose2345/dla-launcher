@@ -1,4 +1,7 @@
+mod addon_games;
+mod addon_renewals;
 mod addons;
+mod audio_panel;
 mod catalog_import;
 mod cheats;
 #[cfg(feature = "chromium")]
@@ -19,25 +22,34 @@ mod launcher_update;
 #[cfg(desktop)]
 mod library_add;
 mod license_texts;
+mod made_subtitles;
 mod media_protocol;
+mod mini_player;
 mod native_video;
 mod operation;
 mod package_preparation;
 mod protocol_workers;
+mod published;
 mod read_only_navigation;
 mod render_recovery;
 mod saves;
 mod scan_installs;
 mod scanner;
 mod search;
+mod subtitle_packs;
 mod support;
 mod system_report;
 mod translation;
+#[cfg(desktop)]
+mod work_sizes;
 
 use std::sync::Arc;
 
+#[cfg(desktop)]
+use dla_application::work_sizes::WorkSizeService;
 use dla_application::{
-    addons::{AddonService, AddonWorks, InstallsUnderWay},
+    addon_layers::{AddonLayerParts, AddonLayerService, LayerAsides},
+    addons::{AddonPlaceTools, AddonService, AddonWorks, InstallsUnderWay},
     android_app::{AndroidAppAssociationStore, AndroidAppService},
     android_package::AndroidPackageService,
     catalog::{CatalogReader, CatalogService},
@@ -58,13 +70,14 @@ use dla_application::{
         ObservedLaunchActivityStore,
     },
     library_shelves::{LibraryActivityReader, LibraryShelvesService},
+    made_subtitles::{MadeSubtitleStore, MadeSubtitlesService, VoiceTracks},
     maintenance::{
         InstalledFileNames, InstalledPathStore, LauncherFileChanges, LibraryMaintenanceFilesystem,
         LibraryMaintenanceService, LibraryMaintenanceStore,
     },
     media::{
-        AudioTrackStore, AudioWaveformReader, MediaInventoryReader, MediaService,
-        MediaSessionStore, PersonalizedVoiceQueueService,
+        AudioWaveformReader, MediaInventoryReader, MediaService, MediaSessionStore,
+        PersonalizedVoiceQueueService,
     },
     own_work::{OwnWorkArtworkStore, OwnWorkDetailsStore, OwnWorkService},
     package_inspection::PackageManifestReader,
@@ -89,8 +102,8 @@ use dla_application::{
     translation::{TranslationService, TranslationStore},
 };
 use dla_archive::{
-    DesktopFixFiles, DesktopInstalledFileNames, DesktopLibraryMaintenance, DesktopPackageInstaller,
-    DesktopPackageManifestReader,
+    DesktopAddonFiles, DesktopAddonFolders, DesktopFixFiles, DesktopInstalledFileNames,
+    DesktopLibraryMaintenance, DesktopPackageInstaller, DesktopPackageManifestReader,
 };
 use dla_catalog_import::{
     CatalogImportAdapter, CatalogPackageAccessRegistry, VOICE_ACTORS_FIELD, all_fields,
@@ -103,9 +116,12 @@ use dla_launch::{
     SystemLaunchClock,
 };
 use dla_media::{
-    DesktopAudioWaveformReader, DesktopMediaInventory, OwnWorkArtworkFiles, THUMBNAIL_CACHE_LIMIT,
-    ThumbnailCache,
+    DesktopAudioDurations, DesktopAudioSubtitleReader, DesktopAudioWaveformReader,
+    DesktopMediaInventory, DesktopTrackAudio, DesktopWorkFolder, MadeSubtitleFolder,
+    OwnWorkArtworkFiles, THUMBNAIL_CACHE_LIMIT, ThumbnailCache,
 };
+#[cfg(desktop)]
+use dla_scanner::DesktopWorkFolders;
 use dla_scanner::{
     DesktopFilesystem, DesktopScanRootLocations, ScanAccessRegistry, SystemScanClock,
     SystemScanIdentifiers,
@@ -115,7 +131,7 @@ use dla_sqlite::{
     ReloadableCatalogStore, SqliteCatalogStore, SqliteLibraryStore, SqliteTranslationStore,
     StoredCatalogGeneration, current_timestamp, database_size,
 };
-use dla_translator::TranslatorSettingsFile;
+use dla_translator::{SubtitlePackFolder, TranslatorSettingsFile};
 use tauri::Manager;
 
 use catalog_import::CatalogImportController;
@@ -126,7 +142,6 @@ use scanner::{ScanController, TauriScanProgressSink};
 use search::SearchIndexController;
 use support::SupportRuntime;
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 // Finished scan and media sessions older than this are history the launcher
 // no longer shows; the prune waits until the first screens have loaded,
 // since it holds the library lock while it runs.
@@ -141,6 +156,7 @@ pub fn install_launcher_update_if_asked() {
     launcher_update::deb_install::install_as_root_if_asked();
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let arguments = std::env::args_os().collect::<Vec<_>>();
     let diagnostic_mode = arguments
@@ -309,9 +325,10 @@ pub fn run() {
                     data_directory.join("preferences/cover-cache.json"),
                 )?,
             );
-            let library = Arc::new(SqliteLibraryStore::open(
-                &data_directory.join("library.sqlite"),
-            )?);
+            let library = Arc::new(
+                SqliteLibraryStore::open(&data_directory.join("library.sqlite"))?
+                    .reporting_slow_locks(|slow| log::warn!(target: "dla::library", "{slow}")),
+            );
             library.health_check()?;
             let fixture = dla_catalog::empty();
             let embedded_path = data_directory.join("catalog.sqlite");
@@ -492,6 +509,7 @@ pub fn run() {
                 Arc::new(DesktopInstalledFileNames::new());
             let installed_paths: Arc<dyn InstalledPathStore> = library.clone();
             let fix_files = Arc::new(DesktopFixFiles::new());
+            let addon_files = Arc::new(DesktopAddonFiles::new());
             // A loopback stand-in for trying a correction before it is
             // published.
             let published_starts = std::env::var("DLA_LAUNCHER_START_CORRECTIONS")
@@ -511,6 +529,21 @@ pub fn run() {
             launch::watch_published_start_corrections(Arc::clone(&start_corrections));
             let start_files: Arc<dyn StartFiles> =
                 Arc::new(DesktopStartFiles::new(start_corrections));
+            let published_places = std::env::var("DLA_LAUNCHER_ADDON_PLACES")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| dla_game_translation::PUBLISHED_ADDON_PLACES.to_owned());
+            let addon_places = Arc::new(dla_application::addon_places::AddonPlaceShelf::new(
+                dla_game_translation::BUILT_IN_ADDON_PLACES,
+                Arc::new(dla_game_translation::AddonPlaceFile::new(
+                    cache_directory.join("addon-places/places.json"),
+                )),
+                Arc::new(dla_game_translation::PublishedAddonPlaces::at(
+                    &published_places,
+                )),
+            )?);
+            #[cfg(desktop)]
+            published::watch_addon_places(Arc::clone(&addon_places));
             let install_queues = Arc::new(install_queues::InstallQueues::default());
             let addons = AddonService::new(
                 catalog_store.clone(),
@@ -519,7 +552,13 @@ pub fn run() {
                 Arc::clone(&package_preparation_store),
             )
             .with_start_files(Arc::clone(&start_files))
-            .with_installs_under_way(Arc::clone(&install_queues) as Arc<dyn InstallsUnderWay>);
+            .with_installs_under_way(Arc::clone(&install_queues) as Arc<dyn InstallsUnderWay>)
+            .with_place_tools(AddonPlaceTools {
+                folders: Arc::new(DesktopAddonFolders::new()),
+                launcher_changes: Arc::clone(&launcher_file_changes),
+                packed_games: Arc::new(DesktopGameFolder::new()),
+            })
+            .with_published_places(Arc::new(published::LoggedAddonPlaces::new(addon_places)));
             #[cfg(desktop)]
             let addons = addons.with_jobs(library.clone());
             let addons = Arc::new(addons);
@@ -535,6 +574,11 @@ pub fn run() {
                 )
                 .with_launcher_changes(launcher_file_changes)
                 .with_file_names(installed_file_names, installed_paths)
+                // A fix goes over an add-on's files, never the other way round.
+                .with_fixes(Arc::new(LayerAsides::new(
+                    library.clone(),
+                    addon_files.clone(),
+                )))
                 .with_fixes(Arc::new(FixAsides::new(library.clone(), fix_files.clone())))
                 .with_start_files(Arc::clone(&start_files))
                 .with_addons(Arc::clone(&addons) as Arc<dyn AddonWorks>),
@@ -643,7 +687,7 @@ pub fn run() {
             );
             let translation_service = Arc::new(
                 TranslationService::new(translation_store)
-                    .with_name_readings(name_list),
+                    .with_name_readings(name_list.clone()),
             );
             let game_translation_store: Arc<dyn GameTranslationStore> = library.clone();
             let game_folder: Arc<dyn GameFolder> = Arc::new(DesktopGameFolder::new());
@@ -704,8 +748,21 @@ pub fn run() {
             .with_catalog(Arc::clone(&catalog_reader))
             .with_start_files(Arc::clone(&start_files))
             .with_launcher_changes(fix_launcher_changes)
+            .with_addons(library.clone())
             .with_changes_around(Arc::clone(&translation_and_cheats)
                 as Arc<dyn dla_application::fixes::LauncherChangesAroundFix>);
+            let subtitle_packs = overlay_packs.as_ref().map(|packs| {
+                Arc::new(
+                    dla_application::subtitle_packs::SubtitlePacks::new(
+                        Arc::new(subtitle_packs::LoggedPublishedSubtitles(packs.clone())),
+                        Arc::new(subtitle_packs::LoggedSubtitleCache(Arc::new(
+                            SubtitlePackFolder::new(cache_directory.join("subtitles/packs")),
+                        ))),
+                        Arc::new(DesktopAudioDurations),
+                    )
+                    .with_catalog(Arc::clone(&catalog_reader)),
+                )
+            });
             if let Some(packs) = overlay_packs {
                 fixes = fixes.with_published(Arc::new(fixes::LoggedPublishedFixes::new(packs)));
             }
@@ -741,15 +798,36 @@ pub fn run() {
                 Arc::clone(&file_jobs),
                 app.handle().clone(),
             ));
-            let translation = Arc::new(translation::TranslationController::new(
-                translation_service,
-                Arc::clone(&game_translations),
-                TranslatorSettingsFile::new(data_directory.join("preferences/translation.json")),
+            let addon_layers = Arc::new(
+                AddonLayerService::new(AddonLayerParts {
+                    addons: Arc::clone(&addons),
+                    installations: Arc::clone(&installation_store),
+                    preparations: Arc::clone(&package_preparation_store),
+                    store: library.clone(),
+                    fixes: library.clone(),
+                    files: addon_files,
+                    marks: Arc::new(DesktopFixMarks::new()),
+                    catalog: Arc::clone(&catalog_reader),
+                })
+                .with_changes_around(Arc::clone(&translation_and_cheats)
+                    as Arc<dyn dla_application::fixes::LauncherChangesAroundFix>)
+                .with_saves(saves.clone()),
+            );
+            addon_games::recover(&addon_layers);
+            let addon_games = Arc::new(addon_games::AddonGameController::new(
+                Arc::clone(&addon_layers),
+                Arc::clone(&file_jobs),
                 Arc::clone(&launch),
                 app.handle().clone(),
             ));
+            let renewed = Arc::downgrade(&addon_games);
+            file_jobs.when_free(move |id| {
+                if let Some(addon_games) = renewed.upgrade() {
+                    addon_games.renew_later(Some(id));
+                }
+            });
+            addon_games.renew_later(None);
             let media_sessions: Arc<dyn MediaSessionStore> = library.clone();
-            let audio_tracks: Arc<dyn AudioTrackStore> = library.clone();
             let media_inventory: Arc<dyn MediaInventoryReader> =
                 Arc::new(DesktopMediaInventory::new());
             let own_work_details: Arc<dyn OwnWorkDetailsStore> = library.clone();
@@ -774,21 +852,52 @@ pub fn run() {
             {
                 log::warn!("own work artwork cleanup could not start: {error}");
             }
+            // Made with the player's own servers and kept as the player's
+            // data, apart from the library and the rebuildable caches.
+            let made_subtitle_store: Arc<dyn MadeSubtitleStore> = Arc::new(
+                MadeSubtitleFolder::new(data_directory.join("subtitles/made")),
+            );
             let audio_waveforms: Arc<dyn AudioWaveformReader> = Arc::new(
                 DesktopAudioWaveformReader::new(cache_directory.join("media/waveforms")),
             );
-            let media = Arc::new(
-                MediaService::new(
-                    Arc::clone(&installation_store),
-                    Arc::clone(&package_preparation_store),
-                    Arc::clone(&media_sessions),
-                    audio_tracks,
-                    media_inventory,
-                    audio_waveforms,
-                )
-                .with_fixes(library.clone()),
-            );
+            let mut media = MediaService::new(
+                Arc::clone(&installation_store),
+                Arc::clone(&package_preparation_store),
+                Arc::clone(&media_sessions),
+                media_inventory,
+                audio_waveforms,
+            )
+            .with_fixes(library.clone())
+            .with_subtitles(Arc::new(DesktopAudioSubtitleReader))
+            .with_work_folders(Arc::new(DesktopWorkFolder))
+            .with_durations(Arc::new(DesktopAudioDurations))
+            .with_romanizer(name_list.clone())
+            .with_subtitle_corrections(library.clone())
+            .with_made_subtitles(Arc::clone(&made_subtitle_store));
+            if let Some(packs) = subtitle_packs {
+                media = media.with_subtitle_packs(packs);
+            }
+            let media = Arc::new(media);
             media.reconcile_after_restart(&current_timestamp())?;
+            let made_subtitles = Arc::new(
+                MadeSubtitlesService::new(
+                    Arc::clone(&media) as Arc<dyn VoiceTracks>,
+                    Arc::clone(&translation_service),
+                    made_subtitle_store,
+                    Arc::new(DesktopTrackAudio),
+                )
+                .with_word_starts(name_list)
+                .with_word_lists(library.clone()),
+            );
+            let translation = Arc::new(translation::TranslationController::new(
+                translation_service,
+                Arc::clone(&game_translations),
+                Arc::clone(&made_subtitles),
+                TranslatorSettingsFile::new(data_directory.join("preferences/translation.json")),
+                Arc::clone(&launch),
+                app.handle().clone(),
+            ));
+            made_subtitles::start_worker(Arc::clone(&made_subtitles), app.handle().clone());
             let personalized_voice = Arc::new(PersonalizedVoiceQueueService::new(
                 Arc::clone(&media),
                 Arc::clone(&installation_store),
@@ -822,6 +931,7 @@ pub fn run() {
                 records: Arc::clone(&installation_store),
                 maintenance: Arc::clone(&maintenance),
                 fixes: fix_service,
+                addons: Arc::clone(&addon_games),
                 jobs: Arc::clone(&file_jobs),
             });
             // Without a route the service still lists and removes jobs;
@@ -948,6 +1058,41 @@ pub fn run() {
                 app.handle().clone(),
             ));
             #[cfg(desktop)]
+            let install_blockers = Arc::new(launcher_update::InstallBlockers {
+                launch: Arc::clone(&launch),
+                delivery: Arc::clone(&delivery),
+                file_jobs: Arc::clone(&file_jobs),
+                preparation: Arc::clone(&package_preparation),
+                scan_installs: Arc::clone(&scan_installs),
+                library_add: Arc::clone(&library_add),
+            });
+            #[cfg(desktop)]
+            let work_sizes = {
+                let sizes = Arc::new(work_sizes::WorkSizeController::new(
+                    WorkSizeService::new(
+                        Arc::clone(&installation_store),
+                        Arc::clone(&package_preparation_store),
+                        library.clone(),
+                        Arc::new(DesktopWorkFolders),
+                    ),
+                    install_blockers.clone(),
+                    {
+                        use tauri::Emitter;
+
+                        let app = app.handle().clone();
+                        move |size| {
+                            if let Err(error) = app.emit(work_sizes::WORK_SIZE_MEASURED_EVENT, size) {
+                                log::warn!(target: "dla::sizes", "event=work_size_not_told error={error}");
+                            }
+                        }
+                    },
+                ));
+                let changing = Arc::clone(&sizes);
+                file_jobs.when_changing(move |id| changing.changing(id));
+                sizes.start();
+                sizes
+            };
+            #[cfg(desktop)]
             let launcher_update = {
                 use dla_application::launcher_update::{LauncherUpdatePorts, LauncherUpdateService};
                 use dla_launcher_update::{InstallerVerifier, UpdateFiles};
@@ -968,14 +1113,7 @@ pub fn run() {
                         verifier,
                         installer: sources.installer,
                         player_installer: sources.player_installer,
-                        blockers: Arc::new(launcher_update::InstallBlockers {
-                            launch: Arc::clone(&launch),
-                            delivery: Arc::clone(&delivery),
-                            file_jobs: Arc::clone(&file_jobs),
-                            preparation: Arc::clone(&package_preparation),
-                            scan_installs: Arc::clone(&scan_installs),
-                            library_add: Arc::clone(&library_add),
-                        }),
+                        blockers: install_blockers,
                         store: Arc::new(
                             UpdateFiles::new(&data_directory)
                                 .with_hand_out(launcher_update::hand_out_folder(app.handle())),
@@ -1058,6 +1196,16 @@ pub fn run() {
             }
             app.manage(thumbnails);
             app.manage(addons::AddonState(addons));
+            app.manage(audio_panel::AudioPanel::new(
+                data_directory.join("preferences/audio-panel.json"),
+            ));
+            #[cfg(desktop)]
+            app.manage(mini_player::MiniPlayer::new(
+                mini_player::find_program(),
+                data_directory.join("preferences/mini-player.json"),
+                cache_directory.join("mini-player"),
+                mini_player::page_sink(app.handle()),
+            ));
             app.manage(AppState {
                 android_app,
                 android_package,
@@ -1084,9 +1232,11 @@ pub fn run() {
                 locale_remulator,
                 magpie,
                 translation,
+                made_subtitles,
                 cheats,
                 cheat_sheets,
                 fixes,
+                addon_games,
                 file_jobs,
                 saves,
                 save_backups_under_way,
@@ -1099,6 +1249,8 @@ pub fn run() {
                 delivery,
                 #[cfg(desktop)]
                 launcher_update,
+                #[cfg(desktop)]
+                work_sizes,
             });
             Ok(())
             })();
@@ -1168,8 +1320,8 @@ pub fn run() {
             commands::confirm_library_add,
             commands::cancel_library_add,
             commands::dismiss_library_add,
-            commands::list_library_installations,
             commands::read_library_shelves,
+            commands::read_work_sizes,
             commands::read_work_preference,
             commands::list_work_preferences,
             commands::replace_work_preference,
@@ -1183,7 +1335,6 @@ pub fn run() {
             commands::list_installation_images,
             commands::import_own_work_artwork,
             commands::import_own_work_artwork_file,
-            commands::select_installation_destination,
             commands::select_installation_location,
             commands::read_delivery,
             commands::delivery_sign_in,
@@ -1221,21 +1372,26 @@ pub fn run() {
             addons::read_addon_install_question,
             addons::has_installation_readme,
             addons::open_installation_readme,
+            addon_games::read_addon_game,
+            addon_games::read_game_addons,
+            addon_games::read_library_addon_games,
+            addon_games::forget_addons_back,
+            addon_games::install_addon_into_game,
+            addon_games::remove_addon_from_game,
+            addons::open_addon_place,
             commands::read_launch_options,
             commands::save_launch_options,
             commands::cleanup_library_maintenance,
             commands::check_library_file_names,
             commands::fix_library_file_names,
             commands::fix_all_library_file_names,
-            commands::inspect_package_destination,
-            commands::start_package_preparation,
-            commands::cancel_package_preparation,
             commands::read_package_preparation_progress,
             commands::list_old_versions,
             commands::delete_old_version,
             commands::read_missing_runtime,
             commands::install_missing_runtime,
             commands::read_windows_only,
+            commands::read_windows_only_works,
             fixes::read_game_fix,
             fixes::apply_game_fix,
             fixes::undo_game_fix,
@@ -1253,6 +1409,8 @@ pub fn run() {
             translation::read_translation_settings,
             translation::save_translation_settings,
             translation::test_translator,
+            translation::save_speech_server,
+            translation::test_speech_server,
             cheats::read_game_cheats,
             cheats::check_cheat_sheets,
             cheats::turn_on_game_cheats,
@@ -1276,10 +1434,40 @@ pub fn run() {
             translation::read_translated_works,
             translation::download_translation_pack,
             commands::open_library_media_session,
+            commands::open_library_audio_source,
+            commands::read_library_audio_source,
+            commands::read_library_audio_list,
+            commands::save_library_audio_list,
+            commands::read_library_audio_lengths,
+            commands::read_library_audio_files,
             commands::list_library_media_items,
             commands::read_library_audio_waveform,
+            commands::read_library_audio_subtitles,
+            commands::read_library_audio_subtitle_pack,
+            commands::fetch_library_audio_subtitle_pack,
+            commands::correct_library_audio_subtitles,
+            commands::settle_library_subtitle_corrections,
+            audio_panel::open_audio_panel,
+            audio_panel::close_audio_panel,
+            audio_panel::set_audio_panel_on_top,
+            audio_panel::begin_audio_panel_drag,
+            audio_panel::follow_audio_panel_drag,
+            audio_panel::end_audio_panel_drag,
+            mini_player::read_mini_player,
+            mini_player::show_mini_player,
+            mini_player::hide_mini_player,
+            mini_player::send_mini_player,
+            mini_player::send_mini_player_track,
+            mini_player::watch_main_window_minimized,
+            made_subtitles::read_made_subtitles,
+            made_subtitles::make_audio_subtitles,
+            made_subtitles::pause_made_subtitles,
+            made_subtitles::resume_made_subtitles,
+            made_subtitles::cancel_made_subtitles,
+            made_subtitles::translate_made_subtitles_again,
+            made_subtitles::read_subtitle_words,
+            made_subtitles::save_subtitle_words,
             commands::open_personalized_voice_queue,
-            commands::read_library_media_session,
             commands::update_library_media_progress,
             commands::update_library_media_queue_settings,
             commands::close_library_media_session,
@@ -1313,6 +1501,11 @@ pub fn run() {
             read_only_navigation::read_current_read_only_deep_links,
         ])
         .on_window_event(|window, event| {
+            #[cfg(desktop)]
+            if window.label() == audio_panel::AUDIO_PANEL_LABEL {
+                audio_panel::on_window_event(window, event);
+                return;
+            }
             if window.label() != "main" {
                 return;
             }
@@ -1354,6 +1547,17 @@ pub fn run() {
         #[cfg(all(feature = "chromium", target_os = "linux"))]
         if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
             chromium::stop_taking_starts(app);
+        }
+        #[cfg(desktop)]
+        if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
+            audio_panel::save_on_exit(app);
+        }
+        #[cfg(desktop)]
+        if matches!(
+            event,
+            tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
+        ) {
+            mini_player::end_on_exit(app);
         }
         if matches!(event, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. })
             && let Some(support) = app.try_state::<SupportRuntime>()

@@ -14,6 +14,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::{
+    addon_layers::SavesBeforeAddon,
     cheats::{CheatError, SavesBeforeCheats},
     installation::{InstallationLibraryError, InstallationStore},
     package_preparation::{PackagePreparationError, PackagePreparationStore},
@@ -205,6 +206,18 @@ impl SaveBackupService {
         now: &str,
     ) -> Result<Option<SaveBackup>, SaveBackupError> {
         match self.back_up(installation_id, SaveBackupReason::BeforeCheats, "", now) {
+            Err(SaveBackupError::Unknown) => Ok(None),
+            made => made,
+        }
+    }
+
+    /// Before an add-on's files go into the game or come out of it.
+    pub fn before_addon(
+        &self,
+        installation_id: &InstallationId,
+        now: &str,
+    ) -> Result<Option<SaveBackup>, SaveBackupError> {
+        match self.back_up(installation_id, SaveBackupReason::BeforeAddon, "", now) {
             Err(SaveBackupError::Unknown) => Ok(None),
             made => made,
         }
@@ -405,6 +418,14 @@ impl SaveBackupService {
             None => installation.root_path,
         };
         Ok((root, version))
+    }
+}
+
+impl SavesBeforeAddon for SaveBackupService {
+    fn back_up(&self, installation_id: &InstallationId, now: &str) -> Result<(), String> {
+        self.before_addon(installation_id, now)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
     }
 }
 

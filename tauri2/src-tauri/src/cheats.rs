@@ -9,40 +9,24 @@ use dla_domain::installation::InstallationId;
 
 use crate::commands::{AppState, blocking};
 
-#[cfg(desktop)]
-const SHEETS_AFTER_START: std::time::Duration = std::time::Duration::from_secs(10);
-#[cfg(desktop)]
-const SHEETS_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
-
 /// Looks for newer cheat sheets where they are published, shortly after the
 /// start and then a few times a day. Without a network the launcher keeps
 /// the sheets it has.
 #[cfg(desktop)]
 pub fn watch_published_sheets(sheets: Arc<dla_application::cheat_sheets::CheatSheetShelf>) {
-    use std::thread;
-
-    let watch = thread::Builder::new()
-        .name("dla-cheat-sheets".to_owned())
-        .spawn(move || {
-            thread::sleep(SHEETS_AFTER_START);
-            loop {
-                match sheets.update(&dla_sqlite::current_timestamp()) {
-                    Ok(update) => log::info!(
-                        target: "dla::cheats",
-                        "event=cheat_sheets_fetched sheets={} changed={}",
-                        update.sheets,
-                        update.changed.join(",")
-                    ),
-                    Err(error) => {
-                        log::info!(target: "dla::cheats", "event=cheat_sheets_not_fetched error={error}");
-                    }
-                }
-                thread::sleep(SHEETS_EVERY);
+    crate::published::watch("dla-cheat-sheets", move || {
+        match sheets.update(&dla_sqlite::current_timestamp()) {
+            Ok(update) => log::info!(
+                target: "dla::cheats",
+                "event=cheat_sheets_fetched sheets={} changed={}",
+                update.sheets,
+                update.changed.join(",")
+            ),
+            Err(error) => {
+                log::info!(target: "dla::cheats", "event=cheat_sheets_not_fetched error={error}");
             }
-        });
-    if let Err(error) = watch {
-        log::warn!(target: "dla::cheats", "event=cheat_sheets_watch_failed error={error}");
-    }
+        }
+    });
 }
 
 fn refresh_translation_files(

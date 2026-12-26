@@ -7,6 +7,7 @@ import {
   libraryDisplayCreator,
   libraryReleaseDate,
   resumePlaceLabel,
+  lastOpenedByInstallation,
   lastPlayedDay,
   launchTotalsByInstallation,
   libraryLensCounts,
@@ -149,12 +150,9 @@ function installation(): Installation {
 }
 
 describe("libraryLensCounts", () => {
-  it("counts every kind under all and excludes other from its own lens", () => {
+  it("counts every kind, so that all is the sum of the others", () => {
     const counts = libraryLensCounts(["audio", "audio", "apps", "other"]);
-    expect(counts.get("all")).toBe(4);
-    expect(counts.get("audio")).toBe(2);
-    expect(counts.get("apps")).toBe(1);
-    expect(counts.get("images")).toBeUndefined();
+    expect(Object.fromEntries(counts)).toEqual({ all: 4, audio: 2, apps: 1, other: 1 });
   });
 
   it("reports an empty library", () => {
@@ -197,6 +195,40 @@ describe("launchTotalsByInstallation", () => {
   });
 });
 
+describe("lastOpenedByInstallation", () => {
+  it("knows the works that the shelves have no room for", () => {
+    const last = lastOpenedByInstallation({
+      recent: [], continueItems: [], unfinished: [], launchTotals: [],
+      lastOpened: [{ installationId: "long-ago", openedAt: "2026-02-01T12:00:00Z" }],
+    });
+    expect([...last]).toEqual([["long-ago", "2026-02-01T12:00:00Z"]]);
+  });
+
+  it("takes the newest of starts, playback and reading, and leaves out a work with none", () => {
+    const resume = {
+      installationId: "both", action: "read_images" as const, relativePath: "1.png",
+      positionMs: 1, durationMs: 2, completed: false, updatedAt: "2026-08-12T12:00:00Z",
+    };
+    const last = lastOpenedByInstallation({
+      recent: [{
+        installationId: "listened", action: "play_audio", kind: "media_session",
+        occurredAt: "2026-08-11T12:00:00Z", active: false,
+      }],
+      continueItems: [],
+      unfinished: [resume, { ...resume, installationId: "damaged", updatedAt: "" }],
+      launchTotals: [
+        { installationId: "both", launchCount: 1, totalDurationMs: 1, lastStartedAt: "2026-08-10T12:00:00Z" },
+        { installationId: "played", launchCount: 1, totalDurationMs: 1, lastStartedAt: "2026-08-09T12:00:00Z" },
+      ],
+    });
+    expect([...last]).toEqual([
+      ["listened", "2026-08-11T12:00:00Z"],
+      ["both", "2026-08-12T12:00:00Z"],
+      ["played", "2026-08-09T12:00:00Z"],
+    ]);
+  });
+});
+
 describe("lastPlayedDay", () => {
   const now = new Date(2026, 10, 15, 0, 30);
 
@@ -209,13 +241,15 @@ describe("lastPlayedDay", () => {
 
 describe("featureTitleSize", () => {
   it("sets a longer title smaller", () => {
-    expect(featureTitleSize("Moonlit garden")).toBe("short");
+    expect(featureTitleSize("Moonlit garden")).toBe("shortest");
+    expect(featureTitleSize("The moonlit garden")).toBe("short");
     expect(featureTitleSize("The lighthouse keeper and the winter sea")).toBe("medium");
     expect(featureTitleSize("A".repeat(110))).toBe("long");
     expect(featureTitleSize("A".repeat(111))).toBe("longest");
   });
 
   it("counts a full-width character as two letters", () => {
+    expect(featureTitleSize("月".repeat(7))).toBe("shortest");
     expect(featureTitleSize("月".repeat(14))).toBe("short");
     expect(featureTitleSize("月".repeat(15))).toBe("medium");
     expect(featureTitleSize("【" + "月".repeat(54) + "】")).toBe("longest");

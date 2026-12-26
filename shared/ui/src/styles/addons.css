@@ -1,6 +1,6 @@
 /* Add-on works (ADR 0106): the "Requires" link of the Work data, the type
-   chip and "Requires" row of the Library card (its colour from the relation
-   families in work-detail.css), the line of a Scanner or "+ Add" row that
+   line under the Library card's title (its colour from the relation families
+   in work-detail.css), the line of a Scanner or "+ Add" row that
    says where the base stands, the notice of an installed add-on, the row of
    a base's installed add-ons, and the installed mark of related works. */
 
@@ -34,10 +34,59 @@
   flex: none;
 }
 
-.library-feature-meta .library-feature-relation {
-  border-color: color-mix(in oklch, var(--relation-color) 55%, transparent);
-  background: color-mix(in oklch, var(--relation-color) 12%, transparent);
-  color: var(--relation-color);
+.addon-for {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  align-items: center;
+  gap: 5px;
+  margin-top: 10px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: color-mix(in oklch, var(--relation-color) 72%, var(--color-base-content));
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 700;
+  text-align: left;
+}
+
+.addon-for + .library-feature-meta {
+  margin-top: 6px;
+}
+
+.addon-for > svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.addon-for > .addon-for-mark {
+  width: 17px;
+  height: 17px;
+  color: var(--color-success);
+}
+
+/* A long title gives way in the middle, never the words around it. */
+.addon-for-words {
+  display: flex;
+  min-width: 0;
+  white-space: pre;
+}
+
+.addon-for-words .middle-cut-name {
+  font-weight: inherit;
+}
+
+.addon-for:hover .addon-for-words {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.addon-for:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 4px;
 }
 
 .addon-base-link {
@@ -58,6 +107,7 @@
 }
 
 .addon-base-status {
+  min-width: 0;
   margin: 0;
   color: var(--app-muted);
   font-size: 0.78rem;
@@ -96,6 +146,13 @@
   line-height: 1.45;
 }
 
+.library-feature-notes > .addon-notice {
+  max-width: none;
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 0.82rem;
+}
+
 .addon-notice svg {
   width: 15px;
   height: 15px;
@@ -104,44 +161,219 @@
   color: #a88bfa;
 }
 
-.addon-readme {
-  min-height: 46px;
+.addon-notice[data-done] > svg {
+  color: var(--color-success);
 }
 
+.addon-place > div {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+
+.addon-place p {
+  margin: 0;
+}
+
+.addon-place small {
+  font-size: 0.7rem;
+}
+
+/* A name longer than the line keeps to it and gives way in the middle. */
+.addon-place .middle-cut-name,
+.addon-place-base .middle-cut-name,
+.addon-place-base {
+  display: inline-flex;
+  max-width: 100%;
+  vertical-align: bottom;
+}
+
+.addon-place .middle-cut-name {
+  color: var(--color-base-content);
+}
+
+.addon-place-base > .addon-base-link {
+  display: flex;
+  min-width: 0;
+}
+
+.addon-place-base .middle-cut-name > span {
+  text-decoration: inherit;
+}
+
+.addon-readme {
+  min-height: 50px;
+}
+
+.library-feature-actions .addon-readme {
+  padding-inline: 18px;
+  border-color: transparent;
+  background: color-mix(in oklch, var(--color-base-content) 10%, transparent);
+  font-size: 0.84rem;
+}
+
+@media (max-width: 920px) {
+  .library-feature-actions .addon-readme {
+    padding-inline: 12px;
+  }
+
+  .library-feature-actions > .addon-actions-rest {
+    gap: 8px;
+  }
+}
+
+/* Beside the main button, or together on the row below it. */
+.addon-actions-rest {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* A long title gives way in the button, never the words around it. */
+.library-feature-actions > .addon-game-button {
+  max-width: max-content;
+  flex: 1 1 230px;
+}
+
+@media (max-width: 680px) {
+  .library-feature-actions > .addon-game-button {
+    max-width: none;
+    flex: 1 1 100%;
+  }
+
+  .addon-actions-rest,
+  .addon-actions-rest > .addon-readme {
+    flex: 1;
+  }
+}
+
+.addon-game-button > svg {
+  flex: none;
+}
+
+.addon-game-button > span {
+  display: flex;
+  min-width: 0;
+  white-space: pre;
+}
+
+.addon-game-button .middle-cut-name {
+  font-weight: inherit;
+}
+
+.addon-game-notes {
+  display: grid;
+  gap: 8px;
+}
+
+.addon-game-notes .game-update-notice > svg[data-done] {
+  color: var(--color-success);
+}
+
+.addon-game-notes p,
+.addon-game-notes strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Beside the buttons: a game's own add-ons. */
 .addon-row {
   display: flex;
-  flex-wrap: wrap;
+  min-width: 0;
+  flex: 0 1 420px;
+}
+
+.addon-strip,
+.addon-row-many {
+  min-width: 0;
+  background: color-mix(in oklch, var(--color-base-content) 7%, transparent);
+  clip-path: var(--app-notch-sm);
+}
+
+.addon-strip {
+  display: grid;
+  flex: 1;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  gap: 6px;
-  margin-top: 12px;
+  gap: 13px;
+  padding: 7px 16px 7px 7px;
+  border: 0;
+  color: var(--color-base-content);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+  transition: background 150ms ease;
+}
+
+.addon-strip:hover {
+  background: color-mix(in oklch, var(--color-base-content) 12%, transparent);
+}
+
+.addon-strip:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+.addon-strip-name {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  font-size: 0.86rem;
+}
+
+.addon-strip-name small {
+  color: var(--app-muted);
+  font-size: 0.72rem;
+}
+
+.addon-row-many {
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 14px;
+  padding: 7px 14px;
 }
 
 .addon-row-label {
-  margin-right: 2px;
   color: var(--app-muted);
-  font-size: 0.68rem;
-  font-weight: 700;
+  font-size: 0.78rem;
+  font-weight: 650;
+}
+
+.addon-row-thumbs {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .addon-row-thumb {
   position: relative;
   display: grid;
-  width: 34px;
-  height: 34px;
+  width: 56px;
+  height: 56px;
   overflow: hidden;
   place-items: center;
   padding: 0;
-  border: 1px solid #2d3039;
-  border-radius: 8px;
+  border: 1px solid color-mix(in oklch, var(--color-base-content) 16%, transparent);
+  border-radius: 10px;
   background: color-mix(in oklch, #a88bfa 15%, #191b21);
   cursor: pointer;
   transition: border-color 200ms ease, transform 220ms cubic-bezier(0.34, 1.3, 0.5, 1);
 }
 
-.addon-row-thumb:hover,
-.addon-row-thumb:focus-visible {
+button.addon-row-thumb:hover,
+button.addon-row-thumb:focus-visible {
   border-color: #a88bfa;
   transform: translateY(-2px);
+}
+
+.addon-row-more {
+  color: var(--color-base-content);
+  background: color-mix(in oklch, var(--color-base-content) 9%, transparent);
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 700;
 }
 
 .addon-row-thumb img,
@@ -154,6 +386,17 @@
 
 .addon-row-thumb img {
   object-fit: cover;
+}
+
+.addon-row-mark {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #101216;
+  color: var(--color-success);
 }
 
 .related-installed {
@@ -175,8 +418,8 @@
     transition: none;
   }
 
-  .addon-row-thumb:hover,
-  .addon-row-thumb:focus-visible {
+  button.addon-row-thumb:hover,
+  button.addon-row-thumb:focus-visible {
     transform: none;
   }
 }

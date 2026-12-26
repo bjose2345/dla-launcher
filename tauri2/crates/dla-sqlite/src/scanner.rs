@@ -7,7 +7,7 @@ use dla_application::{
     identity::{ArchiveHash, ArchiveHashAlgorithm},
     installation_from_scan::{
         InstallationScanResultScope, InstallationScanSelection, InstallationScanSnapshot,
-        InstallationScanSource, InstallationScanSourceError,
+        InstallationScanSource, InstallationScanSourceError, WorkScanSnapshot,
     },
     scan_changes::{CompletedScanListing, ListedEntry},
     scan_findings::IgnoredScanFindingStore,
@@ -247,13 +247,8 @@ impl ScanRepository for SqliteLibraryStore {
         &self,
         session_id: &ScanSessionId,
     ) -> Result<Option<ScanSession>, ScannerError> {
-        self.with_connection(|connection| {
-            connection
-                .prepare_cached(&format!("{} WHERE session_id = ?1", scan_session_select()))?
-                .query_row(params![session_id.0], read_scan_session)
-                .optional()
-        })
-        .map_err(ScannerError::persistence)
+        self.with_connection(|connection| find_scan_session(connection, session_id))
+            .map_err(ScannerError::persistence)
     }
 
     fn read_latest_session(&self) -> Result<Option<ScanSession>, ScannerError> {
@@ -358,6 +353,20 @@ impl InstallationScanSource for SqliteLibraryStore {
         })
         .map_err(InstallationScanSourceError::persistence)
     }
+
+    fn load_work(
+        &self,
+        session_id: &ScanSessionId,
+        work_code: &str,
+    ) -> Result<Option<WorkScanSnapshot>, InstallationScanSourceError> {
+        self.with_connection(|connection| {
+            let transaction = connection.transaction()?;
+            let snapshot = read_work_scan(&transaction, session_id, work_code)?;
+            transaction.commit()?;
+            Ok(snapshot)
+        })
+        .map_err(InstallationScanSourceError::persistence)
+    }
 }
 
 impl IgnoredScanFindingStore for SqliteLibraryStore {
@@ -404,14 +413,105 @@ fn read_installation_scan_snapshot(
     connection: &Connection,
     session_id: &ScanSessionId,
 ) -> rusqlite::Result<Option<InstallationScanSnapshot>> {
-    let Some(session) = connection
-        .prepare_cached(&format!("{} WHERE session_id = ?1", scan_session_select()))?
-        .query_row(params![session_id.0], read_scan_session)
-        .optional()?
-    else {
+    let Some(session) = find_scan_session(connection, session_id)? else {
         return Ok(None);
     };
     let root = read_scan_root(connection, &session.root_id)?;
+    let results = read_snapshot_results(connection, &session.id, None)?;
+    let entries = read_session_entries(connection, &session)?;
+    Ok(Some(InstallationScanSnapshot {
+        root,
+        session,
+        entries,
+        results,
+    }))
+}
+
+fn read_work_scan(
+    connection: &Connection,
+    session_id: &ScanSessionId,
+    work_code: &str,
+) -> rusqlite::Result<Option<WorkScanSnapshot>> {
+    let matches = connection
+        .prepare_cached(
+            "SELECT result.selected_work_code, entry.path_key
+             FROM library_scan_result result
+             JOIN library_scan_entry entry ON entry.entry_id = result.candidate_entry_id
+             WHERE result.session_id = ?1 AND result.outcome = 'matched'",
+        )?
+        .query_map(params![session_id.0], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let of_work = |code: &str| code.trim().eq_ignore_ascii_case(work_code.trim());
+    if !matches.iter().any(|(code, _)| of_work(code)) {
+        return Ok(None);
+    }
+    // Without a second work the whole session decides whether its root is one.
+    if !matches
+        .iter()
+        .any(|(code, _)| !of_work(code) && !code.trim().is_empty())
+    {
+        return Ok(
+            read_installation_scan_snapshot(connection, session_id)?.map(|snapshot| {
+                WorkScanSnapshot {
+                    snapshot,
+                    partial: false,
+                }
+            }),
+        );
+    }
+    let Some(session) = find_scan_session(connection, session_id)? else {
+        return Ok(None);
+    };
+    let root = read_scan_root(connection, &session.root_id)?;
+    let places = matches
+        .iter()
+        .filter(|(code, _)| of_work(code))
+        .map(|(_, path_key)| path_key.split_once('/').map(|(folder, _)| folder))
+        .collect::<BTreeSet<_>>();
+    let mut entries = Vec::new();
+    for place in places {
+        entries.extend(match place {
+            // '0' follows '/', so the range holds every path below the folder.
+            Some(folder) => read_session_entries_where(
+                connection,
+                &session,
+                "AND path_key >= ?3 AND path_key < ?4",
+                &[&format!("{folder}/"), &format!("{folder}0")],
+            )?,
+            None => read_session_entries_where(
+                connection,
+                &session,
+                "AND instr(path_key, '/') = 0",
+                &[],
+            )?,
+        });
+    }
+    entries
+        .sort_by(|left, right| (&left.path_key, &left.id.0).cmp(&(&right.path_key, &right.id.0)));
+    let entry_ids = entries.iter().map(|entry| &entry.id.0).collect::<Vec<_>>();
+    let entry_ids =
+        serde_json::to_string(&entry_ids).map_err(|error| invalid_text(error.to_string()))?;
+    let results = read_snapshot_results(connection, &session.id, Some(&entry_ids))?;
+    Ok(Some(WorkScanSnapshot {
+        snapshot: InstallationScanSnapshot {
+            root,
+            session,
+            entries,
+            results,
+        },
+        partial: true,
+    }))
+}
+
+/// A session's results, or only those of the entries in the JSON array
+/// `entry_ids`.
+fn read_snapshot_results(
+    connection: &Connection,
+    session_id: &ScanSessionId,
+    entry_ids: Option<&str>,
+) -> rusqlite::Result<Vec<ScanResult>> {
     let mut candidates = HashMap::<String, Vec<ScanMatchCandidate>>::new();
     {
         let mut statement = connection.prepare_cached(
@@ -420,9 +520,10 @@ fn read_installation_scan_snapshot(
              FROM library_scan_candidate candidate
              JOIN library_scan_result result ON result.result_id = candidate.result_id
              WHERE result.session_id = ?1
+               AND (?2 IS NULL OR result.candidate_entry_id IN (SELECT value FROM json_each(?2)))
              ORDER BY candidate.result_id, candidate.rank",
         )?;
-        let rows = statement.query_map(params![session.id.0], |row| {
+        let rows = statement.query_map(params![session_id.0, entry_ids], |row| {
             let reason_codes = serde_json::from_str(&row.get::<_, String>(3)?)
                 .map_err(|error| invalid_text(error.to_string()))?;
             Ok((
@@ -449,9 +550,10 @@ fn read_installation_scan_snapshot(
              FROM library_scan_evidence evidence
              JOIN library_scan_result result ON result.result_id = evidence.result_id
              WHERE result.session_id = ?1 AND evidence.kind = 'archive_sha256'
+               AND (?2 IS NULL OR result.candidate_entry_id IN (SELECT value FROM json_each(?2)))
              ORDER BY evidence.evidence_id",
         )?;
-        let rows = statement.query_map(params![session.id.0], |row| {
+        let rows = statement.query_map(params![session_id.0, entry_ids], |row| {
             let result_id: String = row.get(0)?;
             Ok(ScanEvidence {
                 id: row.get(1)?,
@@ -473,8 +575,10 @@ fn read_installation_scan_snapshot(
     }
     let results = read_scan_result_rows(
         connection,
-        "WHERE result.session_id = ?1 ORDER BY result.result_id",
-        params![session.id.0],
+        "WHERE result.session_id = ?1
+           AND (?2 IS NULL OR result.candidate_entry_id IN (SELECT value FROM json_each(?2)))
+         ORDER BY result.result_id",
+        params![session_id.0, entry_ids],
     )?
     .into_iter()
     .map(|item| {
@@ -484,13 +588,7 @@ fn read_installation_scan_snapshot(
         result
     })
     .collect();
-    let entries = read_session_entries(connection, &session)?;
-    Ok(Some(InstallationScanSnapshot {
-        root,
-        session,
-        entries,
-        results,
-    }))
+    Ok(results)
 }
 
 fn read_installation_scan_selection(
@@ -498,11 +596,7 @@ fn read_installation_scan_selection(
     session_id: &ScanSessionId,
     selected_result_id: &ScanResultId,
 ) -> rusqlite::Result<Option<InstallationScanSelection>> {
-    let Some(session) = connection
-        .prepare_cached(&format!("{} WHERE session_id = ?1", scan_session_select()))?
-        .query_row(params![session_id.0], read_scan_session)
-        .optional()?
-    else {
+    let Some(session) = find_scan_session(connection, session_id)? else {
         return Ok(None);
     };
     let root = read_scan_root(connection, &session.root_id)?;
@@ -551,14 +645,26 @@ fn read_session_entries(
     connection: &Connection,
     session: &ScanSession,
 ) -> rusqlite::Result<Vec<ScanEntry>> {
-    let mut statement = connection.prepare_cached(
+    read_session_entries_where(connection, session, "", &[])
+}
+
+fn read_session_entries_where(
+    connection: &Connection,
+    session: &ScanSession,
+    clause: &str,
+    values: &[&str],
+) -> rusqlite::Result<Vec<ScanEntry>> {
+    let mut statement = connection.prepare_cached(&format!(
         "SELECT entry_id, root_id, relative_path, path_key, kind, extension, size, modified_at,
                 presence, first_seen_session_id, last_seen_session_id, created_at, updated_at
          FROM library_scan_entry
-         WHERE root_id = ?1 AND presence = 'present' AND last_seen_session_id = ?2
-         ORDER BY path_key, entry_id",
-    )?;
-    let rows = statement.query_map(params![session.root_id.0, session.id.0], |row| {
+         WHERE root_id = ?1 AND presence = 'present' AND last_seen_session_id = ?2 {clause}
+         ORDER BY path_key, entry_id"
+    ))?;
+    let values = [session.root_id.0.as_str(), session.id.0.as_str()]
+        .into_iter()
+        .chain(values.iter().copied());
+    let rows = statement.query_map(rusqlite::params_from_iter(values), |row| {
         Ok(ScanEntry {
             id: ScanEntryId(row.get(0)?),
             root_id: ScanRootId(row.get(1)?),
@@ -964,6 +1070,16 @@ fn read_scan_evidence(
     rows.collect()
 }
 
+fn find_scan_session(
+    connection: &Connection,
+    session_id: &ScanSessionId,
+) -> rusqlite::Result<Option<ScanSession>> {
+    connection
+        .prepare_cached(&format!("{} WHERE session_id = ?1", scan_session_select()))?
+        .query_row(params![session_id.0], read_scan_session)
+        .optional()
+}
+
 fn scan_session_select() -> &'static str {
     "SELECT session_id, root_id, status, follow_symlinks, hash_policy, worker_limit,
             discovered_files, discovered_directories, inspected_files, matched, ambiguous,
@@ -1104,7 +1220,7 @@ fn parse_scan_evidence_kind(value: &str) -> rusqlite::Result<ScanEvidenceKind> {
     }
 }
 
-fn scan_match_confidence(value: ScanMatchConfidence) -> &'static str {
+pub(crate) fn scan_match_confidence(value: ScanMatchConfidence) -> &'static str {
     match value {
         ScanMatchConfidence::Possible => "possible",
         ScanMatchConfidence::Strong => "strong",
@@ -1112,7 +1228,7 @@ fn scan_match_confidence(value: ScanMatchConfidence) -> &'static str {
     }
 }
 
-fn parse_scan_match_confidence(value: &str) -> rusqlite::Result<ScanMatchConfidence> {
+pub(crate) fn parse_scan_match_confidence(value: &str) -> rusqlite::Result<ScanMatchConfidence> {
     match value {
         "possible" => Ok(ScanMatchConfidence::Possible),
         "strong" => Ok(ScanMatchConfidence::Strong),

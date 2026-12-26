@@ -4,13 +4,25 @@
   right: 18px;
   bottom: 18px;
   display: grid;
-  width: min(380px, calc(100vw - 36px));
+  justify-items: end;
   gap: 10px;
   pointer-events: none;
 }
 
+/* The player bar is 72px high. */
+body:has(.media-dock) .app-notices {
+  bottom: 88px;
+}
+
+/* No notice lies over a full screen page. The native video window marks no
+   element; there a notice would show through the cut-out around the bar. */
+body:has([data-fullscreen], .video-player-page.is-fullscreen) .app-notices {
+  visibility: hidden;
+}
+
 .app-notice {
   display: grid;
+  width: min(380px, calc(100vw - 36px));
   align-items: start;
   gap: 4px 10px;
   grid-template-columns: 20px minmax(0, 1fr) auto;

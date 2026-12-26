@@ -173,6 +173,59 @@ describe("stylesheets", () => {
     expect(mediaDock).not.toContain("has-open-menu");
   });
 
+  it("gives up the player bar's room step by step in a narrow window", () => {
+    const dock = `${sources["./media-library.css"] ?? ""}\n${sources["./video-player.css"] ?? ""}`;
+    const steps = [...withoutComments(dock).matchAll(/@media \(max-width: (\d+)px\) \{([\s\S]*?)\n\}/g)];
+    const gone = (width: number) => steps
+      .filter(([, limit]) => width <= Number(limit))
+      .flatMap(([, , body]) => parse(body ?? ""))
+      .flatMap((node) => node.kind === "rule" && /display:\s*none/.test(node.body) ? [node.selector] : [])
+      .filter((selector) => selector.startsWith(".media-dock"));
+
+    expect(gone(1280)).toEqual([]);
+    expect(gone(1040)).toEqual([".media-dock.is-overlay .media-dock-volume input"]);
+    expect(gone(940).slice(1)).toEqual([".media-dock-volume input"]);
+    expect(gone(860).slice(2)).toEqual([".media-dock.is-overlay .media-dock-copy"]);
+    expect(gone(800).slice(3)).toEqual([".media-dock-copy"]);
+    expect(gone(640).slice(4)).toEqual([".media-dock-now"]);
+    expect(gone(560).slice(5)).toEqual([".media-dock-actions > :not(.media-dock-more, .media-dock-close)"]);
+  });
+
+  it("opens the audio player's tab names without moving where less motion is wanted", () => {
+    const audio = sources["./audio-player.css"] ?? "";
+    const calm = audio.slice(audio.lastIndexOf("@media (prefers-reduced-motion: reduce)"));
+
+    expect(calm).toMatch(/\.audio-player-tab-name,[^{}]*\{\s*transition: none;/);
+  });
+
+  it.each([
+    ["./progress.css", ".app-spin", "animation"],
+    ["./progress.css", ".app-progress > i", "transition"],
+    ["./progress.css", ".app-progress.is-running > i::after", "animation"],
+    ["./library-reader.css", ".library-feature-primary.is-running::after", "animation"],
+    ["./search-scanner.css", ".search-index-state > svg", "animation"],
+    ["./search-scanner.css", ".search-progress svg", "animation"],
+    ["./support.css", ".support-report-loading svg", "animation"],
+    ["./video-player.css", ".video-player-topbar", "transition"],
+    ["./video-player.css", ".video-player-drawer", "transition"],
+  ])("%s stills %s after the rule that moves it", (name, selector, property) => {
+    const declares = (node: Node) => (
+      node.kind === "rule"
+      && node.selector.split(",").some((part) => part.trim() === selector)
+      && new RegExp(`(?:^|[;\\s])${property}:`).test(node.body)
+    );
+    const nodes = parse(withoutComments(sources[name] ?? ""));
+    const moves = nodes.map(declares).lastIndexOf(true);
+    const stills = nodes.map((node) => (
+      node.kind === "at"
+      && node.selector === "@media (prefers-reduced-motion: reduce)"
+      && parse(node.body).some(declares)
+    )).lastIndexOf(true);
+
+    expect(moves).toBeGreaterThan(-1);
+    expect(stills).toBeGreaterThan(moves);
+  });
+
   it("draws the layers over the page from the bands in foundation.css, and nothing else as high", () => {
     const bands = Object.fromEntries(
       [...(sources["./foundation.css"] ?? "").matchAll(/(--layer-[a-z]+):\s*(\d+);/g)]
@@ -189,7 +242,6 @@ describe("stylesheets", () => {
       ".library-manage-layer": "--layer-window",
       ".reader-overlay": "--layer-window",
       ".app-notices": "--layer-notice",
-      ".support-recovery": "--layer-notice",
       ".reader-open-error": "--layer-notice",
     };
     const rules = Object.values(sources).flatMap((source) => parse(withoutComments(source)))
@@ -223,6 +275,15 @@ describe("stylesheets", () => {
 
     expect(spliced.match(/\{/g)?.length).toBe(spliced.match(/\}/g)?.length);
     expect(problems(spliced).length).toBeGreaterThan(0);
+  });
+
+  it("marks the featured work by its frame, never by its button", () => {
+    const selectors = Object.values(sources).flatMap((source) => source.match(/[^{}]+(?=\{)/g) ?? []);
+    const marked = selectors.filter((selector) => (
+      /data-selected|aria-current/.test(selector)
+      && /library-(list-action|collection-action|shelf-card-launch)/.test(selector)
+    ));
+    expect(marked).toEqual([]);
   });
 
   it("accepts a normal multi-line selector list", () => {

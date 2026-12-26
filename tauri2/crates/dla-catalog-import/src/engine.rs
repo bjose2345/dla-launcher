@@ -63,10 +63,6 @@ impl CatalogImportAdapter {
         })
     }
 
-    pub fn access_registry(&self) -> Arc<CatalogPackageAccessRegistry> {
-        Arc::clone(&self.access)
-    }
-
     fn preview(&self, access_handle: &str) -> Result<CatalogImportPreview, CatalogImportError> {
         let path = self.access.resolve(access_handle)?;
         let inspected = inspect_package(&path, &self.data_directory)?;

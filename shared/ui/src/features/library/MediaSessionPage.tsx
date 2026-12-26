@@ -19,7 +19,8 @@ import { usePresentation } from "../../preferences/PresentationProvider";
 import type { CatalogDetailGateway } from "../catalog";
 import { catalogKeys } from "../catalog/catalogQueryKeys";
 import { visualImageUrls } from "../catalog/workImages";
-import { effectiveIdentity, installationTitle } from "./libraryPresentation";
+import { libraryDisplayTitle } from "./libraryHome";
+import { effectiveIdentity } from "./libraryPresentation";
 import { AudioPlayer } from "./AudioPlayerPage";
 import { OwnWorkDetailsProvider } from "./ownWorkDetails";
 import { isReaderAction, useReader } from "./ReaderProvider";
@@ -28,15 +29,16 @@ import {
   mediaProgressPercent,
   mediaSessionTitleMessageKey,
   mediaStatusMessageKey,
+  nextRepeat,
   orderedSessionItems,
 } from "./mediaSession";
+import { createMediaSessionWriter, type MediaPlace } from "./mediaSessionWriter";
 import type {
   LibraryGateway,
   MediaRepeatMode,
   MediaSession,
   MediaSessionItem,
   UpdateMediaQueueSettingsRequest,
-  UpdateMediaProgressRequest,
 } from "./types";
 import { VideoPlayer } from "./VideoPlayer";
 
@@ -47,15 +49,13 @@ interface MediaSessionPageProps {
   onBack: () => void | Promise<void>;
 }
 
-type WritableMediaProgress = Omit<UpdateMediaProgressRequest, "sessionId">;
-
 export function MediaSessionPage({
   installationId,
   gateway,
   catalogGateway,
   onBack,
 }: MediaSessionPageProps) {
-  const { t } = usePresentation();
+  const { t, locale } = usePresentation();
   const reader = useReader();
   const installation = useQuery({
     queryKey: ["library", "installation", installationId],
@@ -139,11 +139,16 @@ export function MediaSessionPage({
       key={session.data.id}
       gateway={gateway}
       initialSession={session.data}
-      installationName={installationTitle(installation.data)}
+      installationName={libraryDisplayTitle(installation.data, catalogWork.data ?? undefined, locale !== "ja-JP")}
       posterUrls={posterUrls}
       onBack={onBack}
     />
   );
+}
+
+interface SaveError {
+  message: string;
+  detail: string;
 }
 
 function MediaSessionView({
@@ -172,13 +177,13 @@ function MediaSessionView({
       ? initialProgress.itemOrdinal
       : null
   ));
-  const [saveError, setSaveError] = useState("");
+  const [saveError, setSaveError] = useState<SaveError | null>(null);
   const [closing, setClosing] = useState(false);
   const latestRef = useRef(initialProgress);
   const latestRevisionRef = useRef(0);
   const queuedRevisionRef = useRef(0);
   const timerRef = useRef<number | null>(null);
-  const queueRef = useRef<Promise<void>>(Promise.resolve());
+  const writer = useMemo(() => createMediaSessionWriter(gateway, initialSession), [gateway, initialSession]);
   const mountedRef = useRef(true);
   const orderedItems = useMemo(
     () => orderedSessionItems(
@@ -190,23 +195,22 @@ function MediaSessionView({
   const currentItem = orderedItems.find((item) => item.ordinal === progress.itemOrdinal)
     ?? orderedItems[0];
 
-  const enqueue = useCallback((value: WritableMediaProgress, revision: number) => {
+  const enqueue = useCallback((value: MediaPlace, revision: number) => {
     queuedRevisionRef.current = Math.max(queuedRevisionRef.current, revision);
-    const operation = queueRef.current
-      .catch(() => undefined)
-      .then(async () => {
-        await gateway.updateMediaProgress({ sessionId: initialSession.id, ...value });
-        if (mountedRef.current) setSaveError("");
-      })
-      .catch((error: unknown) => {
+    return writer.save(value).then(
+      () => {
+        if (mountedRef.current) setSaveError(null);
+      },
+      (error: unknown) => {
         if (mountedRef.current) {
-          setSaveError(errorMessage(error));
+          setSaveError({
+            message: heldText(t, error) ?? t("reader.saveFailed"),
+            detail: errorMessage(error),
+          });
         }
-        throw error;
-      });
-    queueRef.current = operation.catch(() => undefined);
-    return operation;
-  }, [gateway, initialSession.id]);
+      },
+    );
+  }, [t, writer]);
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -215,23 +219,23 @@ function MediaSessionView({
     }
   }, []);
 
-  const persistNow = useCallback(async (value: WritableMediaProgress) => {
+  const persistNow = useCallback((value: MediaPlace) => {
     clearTimer();
     const revision = latestRevisionRef.current + 1;
     latestRevisionRef.current = revision;
     latestRef.current = value;
     setProgress(value);
-    await enqueue(value, revision);
+    void enqueue(value, revision);
   }, [clearTimer, enqueue]);
 
-  const schedulePersist = useCallback((value: WritableMediaProgress) => {
+  const schedulePersist = useCallback((value: MediaPlace) => {
     latestRevisionRef.current += 1;
     latestRef.current = value;
     setProgress(value);
     if (timerRef.current !== null) return;
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
-      void enqueue(latestRef.current, latestRevisionRef.current).catch(() => undefined);
+      void enqueue(latestRef.current, latestRevisionRef.current);
     }, 2_000);
   }, [enqueue]);
 
@@ -241,7 +245,7 @@ function MediaSessionView({
       mountedRef.current = false;
       clearTimer();
       if (latestRevisionRef.current > queuedRevisionRef.current) {
-        void enqueue(latestRef.current, latestRevisionRef.current).catch(() => undefined);
+        void enqueue(latestRef.current, latestRevisionRef.current);
       }
     };
   }, [clearTimer, enqueue]);
@@ -249,13 +253,13 @@ function MediaSessionView({
   const chooseItem = useCallback((ordinal: number, autoPlay = false) => {
     if (ordinal === latestRef.current.itemOrdinal) return;
     setAutoPlayOrdinal(autoPlay ? ordinal : null);
-    void persistNow({
+    persistNow({
       itemOrdinal: ordinal,
       positionMs: 0,
       durationMs: null,
       completed: false,
       status: "active",
-    }).catch(() => undefined);
+    });
   }, [persistNow]);
 
   const updateTimedProgress = useCallback((
@@ -276,16 +280,16 @@ function MediaSessionView({
 
   const updatePlaybackState = useCallback((itemOrdinal: number, status: "active" | "paused") => {
     if (itemOrdinal !== latestRef.current.itemOrdinal) return;
-    void persistNow({ ...latestRef.current, completed: false, status }).catch(() => undefined);
+    persistNow({ ...latestRef.current, completed: false, status });
   }, [persistNow]);
 
   const complete = useCallback(() => {
-    void persistNow({
+    persistNow({
       ...latestRef.current,
       positionMs: latestRef.current.durationMs ?? latestRef.current.positionMs,
       completed: true,
       status: "completed",
-    }).catch(() => undefined);
+    });
   }, [persistNow]);
 
   const finishTimedItem = useCallback((itemOrdinal: number) => {
@@ -300,26 +304,28 @@ function MediaSessionView({
     else complete();
   }, [chooseItem, complete, orderedItems, queueSettings.repeatMode]);
 
-  const updateQueueSettings = async (next: UpdateMediaQueueSettingsRequest) => {
+  const updateQueueSettings = async (next: Omit<UpdateMediaQueueSettingsRequest, "sessionId">) => {
     if (settingsPending) return;
     const previous = queueSettings;
     setQueueSettings({ repeatMode: next.repeatMode, shuffle: next.shuffle });
     setSettingsPending(true);
-    setSaveError("");
+    setSaveError(null);
     try {
-      await gateway.updateMediaQueueSettings(next);
+      await writer.saveSettings(next.repeatMode, next.shuffle);
     } catch (error) {
       setQueueSettings(previous);
-      setSaveError(errorMessage(error));
+      setSaveError({
+        message: heldText(t, error) ?? t("library.manage.saveFailed"),
+        detail: errorMessage(error),
+      });
     } finally {
       setSettingsPending(false);
     }
   };
 
   const changeRepeatMode = () => {
-    const repeatMode = nextRepeatMode(queueSettings.repeatMode);
+    const repeatMode = nextRepeat(queueSettings.repeatMode);
     void updateQueueSettings({
-      sessionId: initialSession.id,
       repeatMode,
       shuffle: queueSettings.shuffle,
     });
@@ -327,7 +333,6 @@ function MediaSessionView({
 
   const changeShuffle = () => {
     void updateQueueSettings({
-      sessionId: initialSession.id,
       repeatMode: queueSettings.repeatMode,
       shuffle: !queueSettings.shuffle,
     });
@@ -336,16 +341,15 @@ function MediaSessionView({
   const closeAndBack = async () => {
     if (closing) return;
     setClosing(true);
-    setSaveError("");
+    setSaveError(null);
+    clearTimer();
+    const { current: last } = latestRef;
+    queuedRevisionRef.current = latestRevisionRef.current;
+    await writer.close(last.status === "completed" ? undefined : { ...last, completed: false, status: "paused" });
     try {
-      if (latestRef.current.status !== "completed") {
-        await persistNow({ ...latestRef.current, completed: false, status: "paused" });
-      }
-      await gateway.closeMediaSession(initialSession.id);
       await onBack();
-    } catch (error) {
-      setSaveError(errorMessage(error));
-      setClosing(false);
+    } finally {
+      if (mountedRef.current) setClosing(false);
     }
   };
 
@@ -363,7 +367,8 @@ function MediaSessionView({
         autoPlay={autoPlayOrdinal === progress.itemOrdinal}
         repeatMode={queueSettings.repeatMode}
         shuffle={queueSettings.shuffle}
-        saveError={saveError}
+        saveError={saveError?.message ?? ""}
+        saveErrorDetail={saveError?.detail}
         closing={closing}
         posterUrls={posterUrls}
         onChoose={chooseItem}
@@ -375,14 +380,12 @@ function MediaSessionView({
         onEnded={finishTimedItem}
         onRepeatMode={(repeatMode) => {
           void updateQueueSettings({
-            sessionId: initialSession.id,
             repeatMode,
             shuffle: queueSettings.shuffle,
           });
         }}
         onShuffle={(shuffle) => {
           void updateQueueSettings({
-            sessionId: initialSession.id,
             repeatMode: queueSettings.repeatMode,
             shuffle,
           });
@@ -421,7 +424,11 @@ function MediaSessionView({
         </span>
       </header>
 
-      {saveError && <div className="app-callout" role="alert">{t("common.requestFailed", { error: saveError })}</div>}
+      {saveError ? (
+        <div className="app-callout" role="alert" title={t("common.technicalDetail", { detail: saveError.detail })}>
+          {saveError.message}
+        </div>
+      ) : null}
 
       <section className="media-session-workspace">
         <div className="media-session-stage">
@@ -506,7 +513,7 @@ function MediaSurface({
   return <iframe className="media-document-surface" src={source} title={mediaItemName(item)} />;
 }
 
-function writableProgress(session: MediaSession): WritableMediaProgress {
+function writableProgress(session: MediaSession): MediaPlace {
   return {
     itemOrdinal: session.progress.itemOrdinal,
     positionMs: session.progress.positionMs,
@@ -532,12 +539,6 @@ function mediaItemIcon(item: MediaSessionItem) {
     case "pdf": return <FileText aria-hidden="true" />;
     default: return <ImageIcon aria-hidden="true" />;
   }
-}
-
-function nextRepeatMode(current: MediaRepeatMode): MediaRepeatMode {
-  if (current === "off") return "all";
-  if (current === "all") return "one";
-  return "off";
 }
 
 function repeatModeMessageKey(mode: MediaRepeatMode) {

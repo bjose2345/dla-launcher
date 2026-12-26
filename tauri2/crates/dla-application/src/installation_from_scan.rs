@@ -1,4 +1,7 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashSet},
+    sync::Arc,
+};
 
 use dla_detection::{
     MediaClassificationError, MediaClassificationRequest, PackageSourceSetError, classify_media,
@@ -67,6 +70,16 @@ pub struct InstallationScanSnapshot {
     pub results: Vec<ScanResult>,
 }
 
+/// What of a session decides which of its findings hold one work.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkScanSnapshot {
+    pub snapshot: InstallationScanSnapshot,
+    /// The session matched other works too, so its root is not one work, and
+    /// the snapshot holds only the top-level folders with a match of the
+    /// work, and every top-level file when one of those matched it.
+    pub partial: bool,
+}
+
 pub trait InstallationScanSource: Send + Sync {
     fn load(
         &self,
@@ -78,6 +91,21 @@ pub trait InstallationScanSource: Send + Sync {
         &self,
         session_id: &ScanSessionId,
     ) -> Result<Option<InstallationScanSnapshot>, InstallationScanSourceError>;
+
+    /// `None` when there is no such session or it matched no file to
+    /// `work_code`.
+    fn load_work(
+        &self,
+        session_id: &ScanSessionId,
+        _work_code: &str,
+    ) -> Result<Option<WorkScanSnapshot>, InstallationScanSourceError> {
+        Ok(self
+            .load_session(session_id)?
+            .map(|snapshot| WorkScanSnapshot {
+                snapshot,
+                partial: false,
+            }))
+    }
 }
 
 #[derive(Debug, Error)]
@@ -113,6 +141,47 @@ pub struct InstallationFromScanService {
 struct PackageInspectionDependencies {
     manifest_reader: Arc<dyn PackageManifestReader>,
     catalog_reader: Arc<dyn CatalogReader>,
+}
+
+/// A scan read once, from which any of its results can join the Library.
+pub(crate) struct ScanContents {
+    root: ScanRoot,
+    session: ScanSession,
+    entries: Vec<ScanEntry>,
+    result_scopes: Vec<InstallationScanResultScope>,
+    one_work: bool,
+    entries_outside: bool,
+    scopes_outside: bool,
+}
+
+impl ScanContents {
+    pub(crate) fn new(
+        root: ScanRoot,
+        session: ScanSession,
+        entries: Vec<ScanEntry>,
+        result_scopes: Vec<InstallationScanResultScope>,
+    ) -> Self {
+        let ids = entries
+            .iter()
+            .map(|entry| &entry.id)
+            .collect::<HashSet<_>>();
+        let scopes_outside = result_scopes
+            .iter()
+            .any(|scope| !ids.contains(&scope.candidate_entry_id));
+        Self {
+            one_work: session_is_one_work(&entries, &result_scopes),
+            entries_outside: entries.iter().any(|entry| {
+                entry.root_id != root.id
+                    || entry.presence != ScanEntryPresence::Present
+                    || entry.last_seen_session_id.as_ref() != Some(&session.id)
+            }),
+            scopes_outside,
+            root,
+            session,
+            entries,
+            result_scopes,
+        }
+    }
 }
 
 struct InstallationScope {
@@ -153,27 +222,46 @@ impl InstallationFromScanService {
             .source
             .load(&request.session_id, &request.selected_result_id)?
             .ok_or(InstallationFromScanError::SourceNotFound)?;
-        validate_selection(&request, &selection)?;
+        self.create_or_refresh_from(
+            &ScanContents::new(
+                selection.root,
+                selection.session,
+                selection.entries,
+                selection.result_scopes,
+            ),
+            &selection.selected_result,
+            &request,
+        )
+    }
 
-        let catalog_identity = selected_catalog_identity(&selection.selected_result)?;
-        let scope = installation_scope(&selection, catalog_identity.as_ref())?;
+    /// The same from a scan already read.
+    pub(crate) fn create_or_refresh_from(
+        &self,
+        scan: &ScanContents,
+        selected_result: &ScanResult,
+        request: &CreateInstallationFromScanRequest,
+    ) -> Result<Installation, InstallationFromScanError> {
+        validate_selection(request, scan, selected_result)?;
+
+        let catalog_identity = selected_catalog_identity(selected_result)?;
+        let scope = installation_scope(scan, selected_result, catalog_identity.as_ref())?;
         let installation_id =
-            self.installation_id(&selection, &scope, catalog_identity.as_ref())?;
-        let updated_at = selection
+            self.installation_id(scan, selected_result, &scope, catalog_identity.as_ref())?;
+        let updated_at = scan
             .session
             .finished_at
             .clone()
             .ok_or_else(|| invalid_selection("completed scan has no finish timestamp"))?;
         let mut detection = classify_media(MediaClassificationRequest {
-            source_scan_session_id: Some(selection.session.id.clone()),
+            source_scan_session_id: Some(scan.session.id.clone()),
             catalog_identity: catalog_identity.clone(),
             entries: &scope.entries,
         })?;
         if let Some(dependencies) = &self.package_inspection {
             detection.package_inspection = inspect_selected_package(
                 dependencies,
-                &selection.root,
-                &selection.selected_result,
+                &scan.root,
+                selected_result,
                 &scope.entries,
                 catalog_identity.as_ref(),
                 &updated_at,
@@ -192,17 +280,17 @@ impl InstallationFromScanService {
             detection.suggested_status = InstallationStatus::Ready;
         }
 
-        let platform = installation_platform(&selection.root.platform);
+        let platform = installation_platform(&scan.root.platform);
         let overrides = InstallationOverrides::default();
         let installation = Installation {
             id: installation_id,
-            scan_root_id: Some(selection.root.id.clone()),
-            root_path: selection.root.display_path,
+            scan_root_id: Some(scan.root.id.clone()),
+            root_path: scan.root.display_path.clone(),
             platform,
             status: review_status(&detection, &overrides, platform),
             detection,
             overrides,
-            discovered_at: selection.session.started_at,
+            discovered_at: scan.session.started_at.clone(),
             updated_at,
         };
         Ok(self.library.create_or_refresh(&installation)?)
@@ -210,19 +298,19 @@ impl InstallationFromScanService {
 
     fn installation_id(
         &self,
-        selection: &InstallationScanSelection,
+        scan: &ScanContents,
+        selected_result: &ScanResult,
         scope: &InstallationScope,
         catalog_identity: Option<&CatalogIdentity>,
     ) -> Result<InstallationId, InstallationFromScanError> {
-        let legacy_id = installation_id_for_scan_root(&selection.root);
+        let legacy_id = installation_id_for_scan_root(&scan.root);
         let Some(scope_key) = scope.key.as_deref() else {
             return Ok(legacy_id);
         };
-        let selected_path_key = selection
-            .selected_result
+        let selected_path_key = selected_result
             .candidate_entry_id
             .as_ref()
-            .and_then(|entry_id| selection.entries.iter().find(|entry| &entry.id == entry_id))
+            .and_then(|entry_id| scan.entries.iter().find(|entry| &entry.id == entry_id))
             .map(|entry| entry.path_key.as_str());
         if let Some(existing) = self.library.read(&legacy_id)?
             && legacy_installation_matches(
@@ -233,7 +321,7 @@ impl InstallationFromScanService {
         {
             return Ok(legacy_id);
         }
-        Ok(installation_id_for_scan_scope(&selection.root, scope_key))
+        Ok(installation_id_for_scan_scope(&scan.root, scope_key))
     }
 }
 
@@ -360,28 +448,28 @@ pub(crate) fn installation_id_for_scan_scope(root: &ScanRoot, scope_key: &str) -
 }
 
 fn installation_scope(
-    selection: &InstallationScanSelection,
+    scan: &ScanContents,
+    selected_result: &ScanResult,
     catalog_identity: Option<&CatalogIdentity>,
 ) -> Result<InstallationScope, InstallationFromScanError> {
-    let selected_entry_id = selection
-        .selected_result
+    let selected_entry_id = selected_result
         .candidate_entry_id
         .as_ref()
         .ok_or_else(|| invalid_selection("selected result has no candidate entry"))?;
-    let selected_entry = selection
+    let selected_entry = scan
         .entries
         .iter()
         .find(|entry| &entry.id == selected_entry_id)
         .ok_or_else(|| invalid_selection("selected candidate entry is absent"))?;
-    if session_is_one_work(&selection.entries, &selection.result_scopes) {
+    if scan.one_work {
         return Ok(InstallationScope {
-            entries: selection.entries.clone(),
+            entries: scan.entries.clone(),
             key: None,
         });
     }
 
-    let (entry_ids, scope_key) = natural_scope(selected_entry, &selection.entries)?;
-    let scoped_work_codes = result_scope_work_codes(&selection.result_scopes, Some(&entry_ids));
+    let (entry_ids, scope_key) = natural_scope(selected_entry, &scan.entries)?;
+    let scoped_work_codes = result_scope_work_codes(&scan.result_scopes, Some(&entry_ids));
     if scoped_work_codes.len() > 1 {
         return Err(InstallationFromScanError::MultipleMatchedWorks(
             scoped_work_codes.into_iter().collect::<Vec<_>>().join(", "),
@@ -394,7 +482,7 @@ fn installation_scope(
             "selected matched work is absent from its installation scope",
         ));
     }
-    let entries = selection
+    let entries = scan
         .entries
         .iter()
         .filter(|entry| entry_ids.contains(&entry.id))
@@ -407,6 +495,23 @@ fn installation_scope(
         entries,
         key: Some(scope_key),
     })
+}
+
+pub(crate) fn result_scopes(results: &[ScanResult]) -> Vec<InstallationScanResultScope> {
+    results
+        .iter()
+        .filter_map(|result| {
+            result.candidate_entry_id.clone().map(|candidate_entry_id| {
+                InstallationScanResultScope {
+                    candidate_entry_id,
+                    matched_work_code: (result.outcome == ScanMatchOutcome::Matched)
+                        .then(|| result.selected_work_code.clone())
+                        .flatten()
+                        .map(|code| code.trim().to_ascii_uppercase()),
+                }
+            })
+        })
+        .collect()
 }
 
 /// Whether a session's whole root is one work. A root that holds several
@@ -582,71 +687,61 @@ pub(crate) fn legacy_installation_matches(
 
 fn validate_selection(
     request: &CreateInstallationFromScanRequest,
-    selection: &InstallationScanSelection,
+    scan: &ScanContents,
+    selected_result: &ScanResult,
 ) -> Result<(), InstallationFromScanError> {
-    if selection.session.id != request.session_id
-        || selection.selected_result.id != request.selected_result_id
-        || selection.selected_result.session_id != selection.session.id
-        || selection.root.id != selection.session.root_id
+    if scan.session.id != request.session_id
+        || selected_result.id != request.selected_result_id
+        || selected_result.session_id != scan.session.id
+        || scan.root.id != scan.session.root_id
     {
         return Err(invalid_selection(
             "root, session, result, and request identities do not share one scope",
         ));
     }
-    if selection.session.status != ScanStatus::Completed {
+    if scan.session.status != ScanStatus::Completed {
         return Err(InstallationFromScanError::ScanNotCompleted(format!(
             "{:?}",
-            selection.session.status
+            scan.session.status
         )));
     }
-    if selection.root.display_path.trim().is_empty() {
+    if scan.root.display_path.trim().is_empty() {
         return Err(invalid_selection("scan root display path is empty"));
     }
 
-    let candidate_entry_id = selection
-        .selected_result
+    let candidate_entry_id = selected_result
         .candidate_entry_id
         .as_ref()
         .ok_or_else(|| invalid_selection("selected result has no candidate entry"))?;
-    if !selection.entries.iter().any(|entry| {
+    if !scan.entries.iter().any(|entry| {
         entry.id == *candidate_entry_id
-            && entry.root_id == selection.root.id
+            && entry.root_id == scan.root.id
             && entry.presence == ScanEntryPresence::Present
-            && entry.last_seen_session_id.as_ref() == Some(&selection.session.id)
+            && entry.last_seen_session_id.as_ref() == Some(&scan.session.id)
     }) {
         return Err(invalid_selection(
             "selected candidate is not a present entry from the completed session",
         ));
     }
-    if selection.entries.iter().any(|entry| {
-        entry.root_id != selection.root.id
-            || entry.presence != ScanEntryPresence::Present
-            || entry.last_seen_session_id.as_ref() != Some(&selection.session.id)
-    }) {
+    if scan.entries_outside {
         return Err(invalid_selection(
             "classification entries are outside the completed scan snapshot",
         ));
     }
 
-    if selection.result_scopes.iter().any(|scope| {
-        !selection
-            .entries
-            .iter()
-            .any(|entry| entry.id == scope.candidate_entry_id)
-    }) {
+    if scan.scopes_outside {
         return Err(invalid_selection(
             "scan result scope references an entry outside the completed snapshot",
         ));
     }
-    if selection.selected_result.outcome == ScanMatchOutcome::Matched {
-        let selected_work_code = selection
-            .selected_result
+    if selected_result.outcome == ScanMatchOutcome::Matched {
+        let selected_work_code = selected_result
             .selected_work_code
             .as_deref()
             .ok_or_else(|| invalid_selection("matched result has no selected work code"))?
             .trim()
             .to_ascii_uppercase();
-        if !selection.result_scopes.iter().any(|scope| {
+        if !scan.result_scopes.iter().any(|scope| {
             scope.candidate_entry_id == *candidate_entry_id
                 && scope
                     .matched_work_code
@@ -710,6 +805,7 @@ fn invalid_selection(message: impl Into<String>) -> InstallationFromScanError {
 
 #[cfg(test)]
 mod tests {
+    use crate::work_sizes::WorkFolder;
     use std::sync::Mutex;
 
     use dla_domain::{
@@ -1102,6 +1198,62 @@ mod tests {
             // install confirms.
             assert_eq!(installation.status, status, "{outcome:?}");
         }
+    }
+
+    /// The first volume of a self-extracting set is a program and the others
+    /// are archives. That program is no game on the disk: until the set is
+    /// unpacked there is no folder of the work to start in or to measure,
+    /// only the root it shares with its neighbours.
+    #[test]
+    fn a_self_extracting_set_among_other_works_is_only_its_archive() {
+        let mut selection = volume_set(ScanMatchOutcome::Matched);
+        let first = &mut selection.entries[0];
+        first.relative_path = "sample-work.part1.exe".to_owned();
+        first.path_key = "sample-work.part1.exe".to_owned();
+        first.extension = "exe".to_owned();
+        for (id, path) in [
+            ("entry-3", "sample-work.part3.rar"),
+            ("entry-4", "Neighbour/Game.exe"),
+        ] {
+            let mut entry = selection.entries[1].clone();
+            entry.id = ScanEntryId(id.to_owned());
+            entry.relative_path = path.to_owned();
+            entry.path_key = path.to_ascii_lowercase();
+            selection.entries.push(entry);
+            let mut scope = selection.result_scopes[0].clone();
+            scope.candidate_entry_id = ScanEntryId(id.to_owned());
+            if id == "entry-4" {
+                scope.matched_work_code = Some("RJ00000108".to_owned());
+            }
+            selection.result_scopes.push(scope);
+        }
+        let root = selection.root.display_path.clone();
+        let source: Arc<dyn InstallationScanSource> = Arc::new(MemorySource {
+            selection: Some(selection),
+        });
+        let installation = InstallationFromScanService::with_package_inspection(
+            source,
+            Arc::new(MemoryStore::default()),
+            Arc::new(OneProgram),
+            Arc::new(NoReleases),
+        )
+        .create_or_refresh(request())
+        .expect("installation");
+
+        let detection = &installation.detection;
+        assert_eq!(installation.status, InstallationStatus::Ready);
+        assert_eq!(installation.root_path, root);
+        assert_eq!(detection.content_items.len(), 3);
+        assert_eq!(
+            detection
+                .launch_candidates
+                .iter()
+                .map(|candidate| candidate.action)
+                .collect::<Vec<_>>(),
+            [LaunchActionKind::LaunchExecutable]
+        );
+        assert!(detection.package_inspection.is_some());
+        assert_eq!(WorkFolder::of(&installation, None), None);
     }
 
     fn service(

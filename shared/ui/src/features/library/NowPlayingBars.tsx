@@ -2,18 +2,11 @@ import { useRef, useState } from "react";
 
 import { useResizeObserver } from "../../app/useResizeObserver";
 import { usePresentation } from "../../preferences/PresentationProvider";
-import { useMediaPlayback } from "./MediaPlaybackProvider";
+import { usePlaybackPart } from "./MediaPlaybackProvider";
 
 const BAR_PITCH_PX = 7;
 const MIN_BARS = 12;
 const MAX_BARS = 128;
-
-export function useIsPlaying(installationId: string): boolean {
-  const playback = useMediaPlayback();
-  return playback.playing
-    && playback.session?.action === "play_audio"
-    && playback.session.installationId === installationId;
-}
 
 export function spectrumBarCount(width: number): number {
   if (!Number.isFinite(width) || width <= 0) return MIN_BARS;
@@ -48,12 +41,12 @@ export function NowPlayingBars({
   alwaysVisible?: boolean;
 }) {
   const { t } = usePresentation();
-  const playback = useMediaPlayback();
   const containerRef = useRef<HTMLSpanElement>(null);
   const [barCount, setBarCount] = useState(MIN_BARS);
-  const current = playback.session?.action === "play_audio"
-    && playback.session.installationId === installationId;
-  const playing = current && playback.playing;
+  const current = usePlaybackPart(({ session }) => (
+    session?.action === "play_audio" && session.installationId === installationId
+  ));
+  const playing = usePlaybackPart((playback) => current && playback.playing);
 
   useResizeObserver(containerRef, (container, entry) => {
     setBarCount(spectrumBarCount(entry?.contentRect.width ?? container.clientWidth));

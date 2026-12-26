@@ -3,9 +3,8 @@
 //! later state can be told from what is where: a start-up rolls an apply
 //! back and completes an undo.
 
-use std::collections::HashSet;
-
 use super::*;
+use crate::file_switch::{FileSwitch, NewFolders};
 
 /// What a start-up found cut short and finished.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -19,15 +18,6 @@ pub struct FixRecovery {
     pub unfinished: Vec<(InstallationId, String)>,
     /// Folders aside that no record names, deleted.
     pub orphan_asides: u64,
-}
-
-/// What an undo met.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Undone {
-    /// Originals put back over files that had changed since the fix.
-    pub set_back: u32,
-    /// Files the fix added that changed since, left in the game.
-    pub left: u32,
 }
 
 impl GameFixService {
@@ -83,6 +73,7 @@ impl GameFixService {
             Some(applied) => Some(applied),
         };
         self.refuse_in_play(installation_id)?;
+        self.addon_folders(installation_id)?;
         stage(FixStage::Downloading);
         let downloaded = self.download(installation_id, &target, letter, before.as_ref())?;
         stage(FixStage::Checking);
@@ -274,6 +265,7 @@ impl GameFixService {
         now: &str,
     ) -> Result<(), FixError> {
         let root = target.root.as_str();
+        let made = self.addon_folders(installation_id)?;
         let installed = self.files.installed(root).map_err(FixError::Folder)?;
         let written =
             match self
@@ -290,11 +282,21 @@ impl GameFixService {
                     return Err(FixError::Switch(error));
                 }
             };
-        let files = match self.file_rows(root, operation_id, placement, &installed, written) {
+        let switch = self.switch(root, operation_id);
+        let folders = NewFolders::of(
+            placement.files.iter().map(|file| &file.to),
+            &installed,
+            &made,
+        );
+        let rows = switch.folder_rows(&folders).and_then(|mut rows| {
+            rows.extend(switch.file_rows(&placement.files, written)?);
+            Ok(rows)
+        });
+        let files = match rows {
             Ok(files) => files,
             Err(error) => {
                 self.drop_aside(root, operation_id);
-                return Err(error);
+                return Err(FixError::Changed(error));
             }
         };
         let fix = AppliedFix {
@@ -323,10 +325,8 @@ impl GameFixService {
             Ok(true) => return Err(self.abandon(&fix, root, FixError::InUse)),
             Err(error) => return Err(self.abandon(&fix, root, error)),
         }
-        for file in &fix.files {
-            if let Err(error) = self.switch_file(root, operation_id, file) {
-                return Err(self.roll_back_after(&fix, root, FixError::Switch(error)));
-            }
+        if let Err(error) = switch.switch_in(&fix.files, &folders.shared) {
+            return Err(self.roll_back_after(&fix, root, FixError::Switch(error)));
         }
         // A fix that brings its own program is a later act than the start the
         // player chose before it, so Play goes to the fix's program.
@@ -350,74 +350,11 @@ impl GameFixService {
         Ok(())
     }
 
-    /// The record's files: the folders to make first, parents before their
-    /// children, then every file with the hashes it is written and found
-    /// with. Each file to replace must still be a file, and nothing may be
-    /// where a file or folder is added.
-    fn file_rows(
-        &self,
-        root: &str,
-        operation_id: &str,
-        placement: &FixPlacement,
-        installed: &[InstalledEntry],
-        written: Vec<FileHash>,
-    ) -> Result<Vec<AppliedFixFile>, FixError> {
-        let found = |path: &RelativePath| {
-            self.files
-                .hash(root, operation_id, &FixPlace::Game(path.clone()))
-                .map_err(|error| FixError::Changed(format!("{path}: {error}")))
-        };
-        let mut rows = Vec::new();
-        for path in new_folders(placement, installed) {
-            if found(&path)?.is_some() {
-                return Err(FixError::Changed(format!("{path} appeared")));
-            }
-            rows.push(AppliedFixFile {
-                path,
-                change: FixFileChange::Folder,
-            });
-        }
-        for ((slot, file), written) in placement.files.iter().enumerate().zip(written) {
-            let slot = slot as u32;
-            let change = match (file.replaces, found(&file.to)?) {
-                (true, Some(original)) => FixFileChange::Replaced {
-                    slot,
-                    written,
-                    original,
-                },
-                (false, None) => FixFileChange::Added { slot, written },
-                (true, None) => return Err(FixError::Changed(format!("{} is gone", file.to))),
-                (false, Some(_)) => {
-                    return Err(FixError::Changed(format!("{} appeared", file.to)));
-                }
-            };
-            rows.push(AppliedFixFile {
-                path: file.to.clone(),
-                change,
-            });
-        }
-        Ok(rows)
-    }
-
-    fn switch_file(
-        &self,
-        root: &str,
-        operation_id: &str,
-        file: &AppliedFixFile,
-    ) -> Result<(), String> {
-        let game = FixPlace::Game(file.path.clone());
-        match file.change {
-            FixFileChange::Folder => self.files.make_folder(root, &file.path),
-            FixFileChange::Added { slot, .. } => {
-                self.files
-                    .move_file(root, operation_id, &FixPlace::New(slot), &game)
-            }
-            FixFileChange::Replaced { slot, .. } => {
-                self.files
-                    .move_file(root, operation_id, &game, &FixPlace::Old(slot))?;
-                self.files
-                    .move_file(root, operation_id, &FixPlace::New(slot), &game)
-            }
+    fn switch<'a>(&'a self, root: &'a str, operation_id: &'a str) -> FileSwitch<'a, dyn FixFiles> {
+        FileSwitch {
+            files: self.files.as_ref(),
+            root,
+            operation_id,
         }
     }
 
@@ -450,41 +387,13 @@ impl GameFixService {
         root: &str,
         fix: &AppliedFix,
     ) -> Result<(), FixError> {
-        self.roll_back(root, fix).map_err(FixError::Unfinished)?;
+        self.switch(root, &fix.operation_id)
+            .roll_back(&fix.files)
+            .map_err(FixError::Unfinished)?;
         self.store
             .remove_applied_fix(installation_id, &fix.operation_id)
             .map_err(|error| FixError::Unfinished(error.to_string()))?;
         self.drop_aside(root, &fix.operation_id);
-        Ok(())
-    }
-
-    fn roll_back(&self, root: &str, fix: &AppliedFix) -> Result<(), String> {
-        let operation_id = fix.operation_id.as_str();
-        for file in fix.files.iter().rev() {
-            let game = FixPlace::Game(file.path.clone());
-            match &file.change {
-                FixFileChange::Folder => {
-                    self.files.remove_empty_folder(root, &file.path)?;
-                }
-                FixFileChange::Added { slot, written } => {
-                    if self.files.hash(root, operation_id, &game)?.as_ref() == Some(written) {
-                        self.files
-                            .move_file(root, operation_id, &game, &FixPlace::New(*slot))?;
-                    }
-                }
-                FixFileChange::Replaced { slot, .. } => {
-                    let old = FixPlace::Old(*slot);
-                    if self.files.hash(root, operation_id, &old)?.is_none() {
-                        continue;
-                    }
-                    if self.files.hash(root, operation_id, &game)?.is_some() {
-                        self.files
-                            .move_file(root, operation_id, &game, &FixPlace::New(*slot))?;
-                    }
-                    self.files.move_file(root, operation_id, &old, &game)?;
-                }
-            }
-        }
         Ok(())
     }
 
@@ -498,22 +407,10 @@ impl GameFixService {
         let operation_id = applied.operation_id.clone();
         let operation_id = operation_id.as_str();
         if !self
-            .files
-            .aside_present(root, installation_id, operation_id)
-            .unwrap_or(false)
+            .switch(root, operation_id)
+            .originals_kept(installation_id, &applied.files)
         {
             return Err(FixError::OriginalsMissing);
-        }
-        for file in &applied.files {
-            if let FixFileChange::Replaced { slot, original, .. } = &file.change {
-                let kept = self
-                    .files
-                    .hash(root, operation_id, &FixPlace::Old(*slot))
-                    .unwrap_or(None);
-                if kept.as_ref() != Some(original) {
-                    return Err(FixError::OriginalsMissing);
-                }
-            }
         }
         self.store.set_applied_fix_state(
             installation_id,
@@ -548,7 +445,10 @@ impl GameFixService {
         root: &str,
         fix: &AppliedFix,
     ) -> Result<Undone, FixError> {
-        let undone = self.roll_forward(root, fix).map_err(FixError::Unfinished)?;
+        let undone = self
+            .switch(root, &fix.operation_id)
+            .roll_forward(&fix.files)
+            .map_err(FixError::Unfinished)?;
         self.store
             .remove_applied_fix(installation_id, &fix.operation_id)
             .map_err(|error| FixError::Unfinished(error.to_string()))?;
@@ -556,76 +456,9 @@ impl GameFixService {
         Ok(undone)
     }
 
-    fn roll_forward(&self, root: &str, fix: &AppliedFix) -> Result<Undone, String> {
-        let operation_id = fix.operation_id.as_str();
-        let mut undone = Undone::default();
-        for file in fix.files.iter().rev() {
-            let game = FixPlace::Game(file.path.clone());
-            match &file.change {
-                FixFileChange::Folder => {
-                    self.files.remove_empty_folder(root, &file.path)?;
-                }
-                FixFileChange::Added { slot, written } => {
-                    match self.files.hash(root, operation_id, &game)? {
-                        Some(found) if found == *written => self.files.move_file(
-                            root,
-                            operation_id,
-                            &game,
-                            &FixPlace::New(*slot),
-                        )?,
-                        None => {}
-                        // Not the fix's any more: the player's, and kept.
-                        Some(_) => undone.left += 1,
-                    }
-                }
-                FixFileChange::Replaced { slot, written, .. } => {
-                    let old = FixPlace::Old(*slot);
-                    if self.files.hash(root, operation_id, &old)?.is_none() {
-                        continue;
-                    }
-                    if let Some(found) = self.files.hash(root, operation_id, &game)? {
-                        if found != *written {
-                            undone.set_back += 1;
-                        }
-                        self.files
-                            .move_file(root, operation_id, &game, &FixPlace::New(*slot))?;
-                    }
-                    self.files.move_file(root, operation_id, &old, &game)?;
-                }
-            }
-        }
-        Ok(undone)
-    }
-
     /// A folder aside left behind is deleted at the next start, from the
     /// parents of the Library's game folders.
     fn drop_aside(&self, root: &str, operation_id: &str) {
-        let _ = self.files.delete_aside(root, operation_id);
+        self.switch(root, operation_id).drop_aside();
     }
-}
-
-/// The folders the fix's added files need that the game lacks, each parent
-/// before its children.
-fn new_folders(placement: &FixPlacement, installed: &[InstalledEntry]) -> Vec<RelativePath> {
-    let existing = installed
-        .iter()
-        .filter(|entry| entry.kind == InstalledEntryKind::Folder)
-        .map(|entry| entry.path.as_str())
-        .collect::<HashSet<_>>();
-    let mut folders = Vec::<RelativePath>::new();
-    for file in placement.files.iter().filter(|file| !file.replaces) {
-        let parts = file.to.as_str().split('/').collect::<Vec<_>>();
-        for end in 1..parts.len() {
-            let folder = parts[..end].join("/");
-            if existing.contains(folder.as_str())
-                || folders.iter().any(|known| known.as_str() == folder)
-            {
-                continue;
-            }
-            if let Ok(folder) = RelativePath::parse(folder) {
-                folders.push(folder);
-            }
-        }
-    }
-    folders
 }

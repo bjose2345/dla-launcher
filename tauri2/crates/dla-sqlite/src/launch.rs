@@ -10,7 +10,7 @@ use dla_domain::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params, types::Type};
 
-use crate::SqliteLibraryStore;
+use crate::{SqliteLibraryStore, media::numeric_conversion};
 
 const ACTIVITY_COLUMNS: &str = "activity_id, installation_id, action_kind, target_path, adapter, status, process_id, error, \
      attempted_at, started_at, ended_at, duration_ms, exit_code, stop_requested_at";
@@ -284,16 +284,6 @@ fn activity_from_row(row: &Row<'_>) -> rusqlite::Result<LaunchActivity> {
         duration_ms,
         exit_code: row.get(12)?,
         stop_requested_at: row.get(13)?,
-    })
-}
-
-fn numeric_conversion<T>(
-    column: usize,
-    value: i64,
-    convert: impl FnOnce(i64) -> Result<T, std::num::TryFromIntError>,
-) -> rusqlite::Result<T> {
-    convert(value).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(column, Type::Integer, Box::new(error))
     })
 }
 

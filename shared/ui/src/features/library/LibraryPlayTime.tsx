@@ -2,7 +2,7 @@ import { Clock3, Repeat } from "lucide-react";
 
 import { pluralText } from "../../i18n/pluralText";
 import { usePresentation } from "../../preferences/PresentationProvider";
-import { lastPlayedDay, playTimeParts } from "./libraryHome";
+import { lastPlayedDay, playTimeParts, shortDate } from "./libraryHome";
 import type { LibraryLaunchTotals } from "./types";
 
 export function playTimeLabel(
@@ -38,11 +38,7 @@ export function LibraryPlayed({ totals }: { totals: LibraryLaunchTotals }) {
     : day === "yesterday"
       ? t("library.playTime.lastYesterday")
       : t("library.playTime.lastOn", {
-        date: new Date(totals.lastStartedAt).toLocaleDateString(locale, {
-          day: "numeric",
-          month: "short",
-          year: "numeric",
-        }),
+        date: shortDate(totals.lastStartedAt, locale),
       });
   return (
     <div className="library-feature-played">

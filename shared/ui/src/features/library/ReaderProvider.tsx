@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -107,6 +108,7 @@ export function ReaderProvider({
   const writeRef = useRef<Promise<void>>(Promise.resolve());
   const pendingRef = useRef<PendingSave | null>(null);
   const timerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
 
   const items = useMemo(
     () => (session ? orderedSessionItems(session, false) : []),
@@ -125,9 +127,9 @@ export function ReaderProvider({
           completed: save.finished,
           status: save.finished ? "completed" : status,
         });
-        setSaveError("");
+        if (mountedRef.current) setSaveError("");
       } catch (cause) {
-        setSaveError(errorMessage(cause));
+        if (mountedRef.current) setSaveError(errorMessage(cause));
       }
     });
     return writeRef.current;
@@ -142,6 +144,14 @@ export function ReaderProvider({
     pendingRef.current = null;
     return pending ? write(pending, status) : writeRef.current;
   }, [write]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      void flush("active");
+    };
+  }, [flush]);
 
   const schedule = useCallback((save: PendingSave) => {
     pendingRef.current = save;
@@ -202,7 +212,8 @@ export function ReaderProvider({
     setClosing(true);
     try {
       await flush("paused");
-      await gateway.closeMediaSession(current.id);
+      // A session already gone counts as closed.
+      await gateway.closeMediaSession(current.id).catch(() => undefined);
       setSession(null);
       setFinished(false);
       void queryClient.invalidateQueries({ queryKey: ["library", "shelves"] });

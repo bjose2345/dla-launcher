@@ -71,12 +71,15 @@
           "libvulkan1",
           "libwayland-client0",
           "libx11-6",
+          "libxcb1",
           "libxcomposite1",
           "libxcursor1",
           "libxdamage1",
           "libxext6",
           "libxfixes3",
           "libxi6",
+          "libxkbcommon0",
+          "libxkbcommon-x11-0",
           "libxmu6",
           "libxrender1",
           "libxres1",
@@ -93,7 +96,8 @@
           "gstreamer1.0-plugins-base",
           "gstreamer1.0-plugins-good",
           "gstreamer1.0-plugins-ugly",
-          "fonts-noto-cjk | fonts-ipafont-gothic"
+          "fonts-noto-cjk | fonts-ipafont-gothic",
+          "libegl-mesa0 | mesa-vulkan-drivers"
         ]
       },
       "rpm": {

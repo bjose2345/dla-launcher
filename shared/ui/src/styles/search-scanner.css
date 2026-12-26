@@ -179,6 +179,12 @@
   animation: app-spin 900ms linear infinite;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .search-index-state > svg {
+    animation: none;
+  }
+}
+
 .search-index-state.failed > svg {
   color: var(--color-error);
   animation: none;
@@ -559,6 +565,12 @@
   animation: app-spin 900ms linear infinite;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .search-progress svg {
+    animation: none;
+  }
+}
+
 .search-error svg {
   color: var(--color-error);
 }
@@ -782,10 +794,6 @@
   clip-path: var(--app-notch-sm);
   color: var(--app-subtle);
   font-size: 0.81rem;
-}
-
-.scanner-loading.compact {
-  padding: 18px 20px;
 }
 
 .scanner-loading svg {

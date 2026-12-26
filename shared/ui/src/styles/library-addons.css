@@ -1,0 +1,455 @@
+/* A game's add-ons under its row in the list, and in its stack in the grid (ADR 0125). */
+
+.library-addon-rows {
+  --addon-line: color-mix(in oklch, var(--color-base-content) 34%, var(--color-base-100));
+  margin: 0;
+  padding: 6px 0 0;
+  list-style: none;
+}
+
+.library-addon-rows > li {
+  position: relative;
+  padding: 0 0 6px 66px;
+}
+
+.library-addon-rows > li::before,
+.library-addon-rows > li::after {
+  position: absolute;
+  left: 30px;
+  content: "";
+}
+
+.library-addon-rows > li::before {
+  top: -6px;
+  bottom: 0;
+  border-left: 2px solid var(--addon-line);
+}
+
+.library-addon-rows > li:last-child::before {
+  bottom: auto;
+  height: calc(50% + 4px);
+}
+
+.library-addon-rows > li::after {
+  top: calc(50% - 4px);
+  width: 30px;
+  border-top: 2px solid var(--addon-line);
+}
+
+.library-addon-row {
+  position: relative;
+  display: grid;
+  min-height: 60px;
+  grid-template-columns: 96px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding-right: 20px;
+  overflow: hidden;
+  border: 1px solid var(--app-border);
+  background: color-mix(in oklch, var(--color-base-200) 72%, transparent);
+  clip-path: var(--app-notch-sm);
+}
+
+.library-addon-row:hover {
+  border-color: color-mix(in oklch, var(--color-base-content) 26%, transparent);
+}
+
+.library-addon-row[data-selected] {
+  border-color: color-mix(in oklch, var(--color-primary) 70%, transparent);
+}
+
+.library-addon-cover {
+  position: relative;
+  height: 58px;
+  overflow: hidden;
+}
+
+.library-addon-copy {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.library-addon-title {
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-base-content);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.92rem;
+  font-weight: 700;
+  line-height: 1.35;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-addon-title::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+
+.library-addon-title:focus-visible {
+  outline: none;
+}
+
+.library-addon-title:focus-visible::after {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -4px;
+}
+
+.library-addon-folder,
+.library-addon-more {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 15px 0 12px;
+  border: 0;
+  background: color-mix(in oklch, var(--color-base-content) 8%, transparent);
+  color: var(--app-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 650;
+  white-space: nowrap;
+  clip-path: var(--app-chip);
+}
+
+:is(.library-addon-folder, .library-addon-more, .library-stack-folder):is(:hover, :focus-visible) {
+  background: color-mix(in oklch, var(--color-base-content) 16%, transparent);
+  color: var(--color-base-content);
+}
+
+:is(.library-addon-folder, .library-addon-more) > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.library-addon-row .library-list-menu {
+  width: 36px;
+  height: 34px;
+}
+
+@container library-list (max-width: 700px) {
+  .library-addon-rows > li {
+    padding-left: 40px;
+  }
+
+  .library-addon-rows > li::before,
+  .library-addon-rows > li::after {
+    left: 16px;
+  }
+
+  .library-addon-rows > li::after {
+    width: 20px;
+  }
+
+  .library-addon-row {
+    grid-template-columns: 72px minmax(0, 1fr) auto;
+    gap: 11px;
+    padding-right: 12px;
+  }
+}
+
+/* How the cards of a stack change places; all of its timing is here. */
+.library-card-deck {
+  --stack-time: 460ms;
+  --stack-leave: cubic-bezier(0.45, 0.05, 0.3, 1);
+  --stack-rise: 420ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --stack-out: 66%;
+  --stack-tilt: 9deg;
+  position: relative;
+  isolation: isolate;
+  aspect-ratio: 4 / 3;
+}
+
+.library-card-deck[data-inward] {
+  --stack-out: -66%;
+  --stack-tilt: -9deg;
+}
+
+.library-collection-frame:has(> .library-card-deck) {
+  position: relative;
+}
+
+.library-collection-card:has(.is-leaving) {
+  position: relative;
+  z-index: 2;
+}
+
+.library-card-deck > .library-collection-cover {
+  position: absolute;
+  z-index: 4;
+  inset: 0;
+  height: 100%;
+  aspect-ratio: auto;
+  transform-origin: 50% 0;
+  transition: transform var(--stack-rise), opacity 260ms ease;
+}
+
+.library-card-deck > .library-collection-cover::after {
+  position: absolute;
+  inset: 0;
+  background: #07080d;
+  content: "";
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 420ms ease;
+}
+
+.library-card-deck > .library-collection-cover:not([data-depth="0"]) {
+  border-top-color: color-mix(in oklch, var(--color-base-content) 55%, transparent);
+}
+
+.library-card-deck > .library-collection-cover[data-depth="1"] {
+  z-index: 3;
+  transform: translateY(-8px) scale(0.93);
+}
+
+.library-card-deck > .library-collection-cover[data-depth="1"]::after {
+  opacity: 0.3;
+}
+
+.library-card-deck > .library-collection-cover[data-depth="2"] {
+  z-index: 2;
+  transform: translateY(-15px) scale(0.86);
+}
+
+.library-card-deck > .library-collection-cover[data-depth="2"]::after {
+  opacity: 0.5;
+}
+
+.library-card-deck > .library-collection-cover[data-depth="3"] {
+  z-index: 1;
+  opacity: 0;
+  transform: translateY(-19px) scale(0.8);
+}
+
+.library-card-deck > .library-collection-cover[data-depth="3"]::after {
+  opacity: 0.6;
+}
+
+.library-card-deck > .library-collection-cover.is-leaving {
+  animation:
+    library-card-aside var(--stack-time) var(--stack-leave),
+    library-card-under var(--stack-time) step-end;
+  transition: none;
+}
+
+@keyframes library-card-aside {
+  0% {
+    opacity: 1;
+    transform: none;
+  }
+
+  48% {
+    opacity: 1;
+    transform: translate(var(--stack-out), -3%) rotate(var(--stack-tilt)) scale(0.96);
+  }
+}
+
+@keyframes library-card-under {
+  0% {
+    z-index: 6;
+  }
+
+  48% {
+    z-index: 0;
+  }
+}
+
+.library-stack-tools {
+  position: absolute;
+  z-index: 1;
+  right: 9px;
+  bottom: 9px;
+  display: flex;
+  gap: 4px;
+}
+
+.library-stack-next,
+.library-stack-all {
+  display: inline-flex;
+  min-width: 32px;
+  min-height: 30px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 0;
+  background: rgb(6 7 12 / 86%);
+  color: #fff;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.66rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  white-space: nowrap;
+  clip-path: var(--app-chip-sm);
+}
+
+:is(.library-stack-next, .library-stack-all):is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--color-primary);
+  color: var(--color-primary-content);
+}
+
+:is(.library-stack-next, .library-stack-all) > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.library-stack-list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 6px 8px;
+  border: 1px solid color-mix(in oklch, var(--color-base-content) 24%, transparent);
+  background: var(--color-base-200);
+  box-shadow: 0 18px 44px rgb(0 0 0 / 60%);
+  color: var(--color-base-content);
+  animation: library-stack-open 150ms ease-out;
+}
+
+@keyframes library-stack-open {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+.library-stack-list > strong {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  display: block;
+  padding: 10px 8px 7px;
+  background: inherit;
+  color: var(--app-muted);
+  font-size: 0.74rem;
+}
+
+.library-stack-list > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.library-stack-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 32px;
+  align-items: center;
+  gap: 4px;
+  padding-right: 6px;
+  scroll-margin-top: 36px;
+}
+
+.library-stack-pick {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: 42px minmax(0, 1fr);
+  align-items: center;
+  gap: 3px 11px;
+  padding: 4px 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  scroll-margin-top: 36px;
+  text-align: left;
+}
+
+.library-stack-pick:is(:hover, :focus-visible) {
+  background: color-mix(in oklch, var(--color-base-content) 9%, transparent);
+}
+
+.library-stack-pick:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+.library-stack-pick[aria-current] {
+  box-shadow: inset 2px 0 var(--color-primary);
+}
+
+.library-stack-pick > b {
+  overflow: hidden;
+  align-self: end;
+  font-size: 0.76rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-stack-thumb {
+  width: 42px;
+  height: 42px;
+  grid-row: span 2;
+  overflow: hidden;
+  clip-path: var(--app-notch-sm);
+}
+
+.library-stack-thumb > * {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.library-stack-about {
+  display: flex;
+  align-items: center;
+  align-self: start;
+  gap: 7px;
+}
+
+.library-stack-about .library-list-in {
+  display: inline-flex;
+  color: var(--color-success);
+}
+
+.library-stack-folder {
+  display: grid;
+  width: 32px;
+  height: 30px;
+  place-items: center;
+  border: 0;
+  background: color-mix(in oklch, var(--color-base-content) 8%, transparent);
+  color: var(--app-muted);
+  cursor: pointer;
+  clip-path: var(--app-chip-sm);
+}
+
+.library-stack-folder > svg {
+  width: 14px;
+  height: 14px;
+}
+
+@media (pointer: coarse) {
+  .library-stack-next,
+  .library-stack-all,
+  .library-stack-folder,
+  .library-addon-folder,
+  .library-addon-more,
+  .library-addon-row .library-list-menu {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .library-stack-list li {
+    grid-template-columns: minmax(0, 1fr) 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .library-card-deck > .library-collection-cover,
+  .library-card-deck > .library-collection-cover::after {
+    transition: none;
+  }
+
+  .library-card-deck > .library-collection-cover.is-leaving,
+  .library-stack-list {
+    animation: none;
+  }
+}

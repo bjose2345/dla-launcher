@@ -31,6 +31,7 @@ export type VideoPlayerGateway = Pick<
   | "subscribeNativeVideoState"
   | "nativeVideoChrome"
   | "openVideoExternally"
+  | "enterWindowFullscreen"
 >;
 
 interface NativeVideoSurfaceProps {

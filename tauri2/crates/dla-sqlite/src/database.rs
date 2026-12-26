@@ -1,6 +1,6 @@
 use std::{fs, path::Path, time::Duration};
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, types::Type};
 use rusqlite_migration::Migrations;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -48,6 +48,13 @@ pub fn now_rfc3339() -> String {
     OffsetDateTime::now_utc()
         .format(&Rfc3339)
         .expect("RFC 3339 timestamp")
+}
+
+pub fn conversion_error(
+    column: usize,
+    error: impl std::error::Error + Send + Sync + 'static,
+) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error))
 }
 
 fn migration_error(error: rusqlite_migration::Error) -> rusqlite::Error {

@@ -28,6 +28,8 @@ export function LibraryWorkMenu({
   onBrowse,
   playTime,
   onRemoveFix,
+  addon = [],
+  disabled,
 }: {
   title: string;
   className?: string;
@@ -40,6 +42,10 @@ export function LibraryWorkMenu({
   playTime?: { shown: boolean; onShow: (shown: boolean) => void; onReset?: () => void };
   /** Takes off the fix applied to the game, at once. */
   onRemoveFix?: () => void;
+  /** The folders and the removal of an add-on and its game. */
+  addon?: ActionMenuItem[];
+  /** A job on the work's files runs. */
+  disabled?: boolean;
 }) {
   const { t } = usePresentation();
   const items: ActionMenuItem[] = [
@@ -58,7 +64,8 @@ export function LibraryWorkMenu({
     }] : []),
     ...(playTime?.onReset ? [{ label: t("workMenu.resetPlayTime"), onSelect: playTime.onReset, danger: true }] : []),
     ...(onRemoveFix ? [{ label: t("library.fix.remove"), onSelect: onRemoveFix }] : []),
+    ...addon,
     { label: t("workMenu.remove"), onSelect: () => onManage("files"), danger: true },
   ];
-  return <ActionMenu label={t("library.moreFor", { title })} items={items} className={className} />;
+  return <ActionMenu label={t("library.moreFor", { title })} items={items} className={className} disabled={disabled} />;
 }

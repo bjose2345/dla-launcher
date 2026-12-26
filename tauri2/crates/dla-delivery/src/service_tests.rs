@@ -550,7 +550,6 @@ fn archives_are_found_by_sha256_in_the_manifests() {
         move |locator: &ManifestLocator| {
             locator.locate(
                 &ReleaseLookup {
-                    work_code: "RJ1",
                     release_date: release,
                     update_date: update,
                     archives: &archives,

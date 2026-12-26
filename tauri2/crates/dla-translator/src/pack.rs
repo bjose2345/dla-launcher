@@ -10,19 +10,22 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dla_application::translation::{
-    Glossary, MessageSpeakerOverride, PackLine, PackLookup, PackOffer, TranslatedPicture,
-    TranslationError, TranslationPack, TranslationPacks, has_japanese, text_key, validate_pictures,
-    validate_speakers,
+use dla_application::{
+    subtitle_packs::{ListedSubtitlePack, SUBTITLE_PACK_FORMAT},
+    translation::{
+        Glossary, MessageSpeakerOverride, PackLine, PackLookup, PackOffer, TranslatedPicture,
+        TranslationError, TranslationPack, TranslationPacks, has_japanese, text_key,
+        validate_pictures, validate_speakers,
+    },
 };
 use dla_domain::fix::FixLetter;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
-/// Every work's overlays: translations and file fixes.
+/// Every work's overlays: translations, file fixes and subtitle packs.
 pub const OVERLAYS: &str = "/overlays/dlsite";
-/// The list of works with a pack, and of fixes.
+/// The list of works with a pack, of fixes and of subtitle packs.
 pub const INDEX: &str = "/overlays/dlsite/index.json";
 const LANGUAGE: &str = "en";
 /// 2 holds texts and names, 3 adds speaker corrections, 4 adds images and
@@ -123,11 +126,17 @@ pub(crate) struct Listed {
     works: BTreeMap<String, String>,
     /// The highest fix letter of each work's version days.
     fixes: BTreeMap<String, BTreeMap<String, FixLetter>>,
+    /// Each work's subtitle packs in a format this launcher reads (ADR 0111).
+    subtitles: BTreeMap<String, Vec<ListedSubtitlePack>>,
 }
 
 impl Listed {
     pub(crate) fn latest_fix(&self, work: &str, day: &str) -> Option<FixLetter> {
         self.fixes.get(work)?.get(day).copied()
+    }
+
+    pub(crate) fn subtitle_packs(&self, work: &str) -> &[ListedSubtitlePack] {
+        self.subtitles.get(work).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -479,6 +488,9 @@ struct IndexFile {
     /// translations of every work.
     #[serde(default)]
     fixes: serde_json::Value,
+    /// Read as loosely as `fixes`.
+    #[serde(default)]
+    subtitles: serde_json::Value,
 }
 
 /// Each work with a pack in the launcher's language, and when its newest
@@ -510,6 +522,7 @@ fn read_index(bytes: &[u8]) -> Result<Listed, TranslationError> {
     Ok(Listed {
         works,
         fixes: read_fixes(&index.fixes),
+        subtitles: read_subtitles(&index.subtitles),
     })
 }
 
@@ -537,6 +550,36 @@ fn read_fixes(value: &serde_json::Value) -> BTreeMap<String, BTreeMap<String, Fi
                 })
                 .collect::<BTreeMap<_, _>>();
             (!days.is_empty()).then(|| (work.clone(), days))
+        })
+        .collect()
+}
+
+/// `{"<WORK>": {"<YYYY-MM-DD>": {"format": 1, "made": "<UTC time>"}}}`. A
+/// work or day of another shape, or a pack in another format, is left out.
+fn read_subtitles(value: &serde_json::Value) -> BTreeMap<String, Vec<ListedSubtitlePack>> {
+    let Some(works) = value.as_object() else {
+        return BTreeMap::new();
+    };
+    works
+        .iter()
+        .filter(|(work, _)| safe_work(work))
+        .filter_map(|(work, days)| {
+            let packs = days
+                .as_object()?
+                .iter()
+                .filter(|(day, _)| is_day(day))
+                .filter_map(|(day, pack)| {
+                    let format = pack.get("format")?.as_u64()?;
+                    let made = pack.get("made")?.as_str()?;
+                    (format == u64::from(SUBTITLE_PACK_FORMAT)
+                        && made.get(..10).is_some_and(is_day))
+                    .then(|| ListedSubtitlePack {
+                        day: day.clone(),
+                        made: made.to_owned(),
+                    })
+                })
+                .collect::<Vec<_>>();
+            (!packs.is_empty()).then(|| (work.clone(), packs))
         })
         .collect()
 }
@@ -1090,6 +1133,58 @@ mod tests {
         assert_eq!(after, before);
         assert_eq!(after.0.keys().collect::<Vec<_>>(), ["RJ1"]);
         assert_eq!(after.3, PackLookup::None);
+    }
+
+    // Released launchers (alpha.9) read the index with this same reader, so
+    // the `subtitles` key of ADR 0111, well or badly formed, must change
+    // nothing they offer, mark or fix. Kept as it ran against that reader.
+    #[test]
+    fn an_index_that_lists_subtitle_packs_offers_marks_and_fixes_the_same_works() {
+        let root = tempfile::tempdir().unwrap();
+        publish(
+            root.path(),
+            "RJ1",
+            "2013-08-25",
+            "2026-11-07T12:00:00Z",
+            &line("あ", "Ah"),
+        );
+        let file = root.path().join("index.json");
+        let mut index: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        index["fixes"] = json!({"RJ1": {"2013-08-25": ["C", "D"]}});
+        fs::write(&file, index.to_string()).unwrap();
+        let read = || {
+            let packs = ArchivePacks::new(Arc::new(FolderFiles::new(root.path().to_owned())));
+            let offered = offer(&packs, "RJ1", None);
+            let fix = packs
+                .listed(true)
+                .ok()
+                .and_then(|listed| listed.latest_fix("RJ1", "2013-08-25"));
+            (
+                packs.translated_works().unwrap(),
+                packs.download(&offered).unwrap(),
+                offered,
+                packs.find("RJ2", Some("2020-01-02")).unwrap(),
+                fix,
+            )
+        };
+        let before = read();
+        for subtitles in [
+            json!({
+                "RJ1": {"2013-08-25": {"format": 1, "made": "2026-12-20T12:00:00Z"}},
+                "RJ2": {"2020-01-02": {"format": 2, "made": "2026-12-20T12:00:00Z"}}
+            }),
+            json!({"RJ1": ["2013-08-25"], "../x": {"soon": 1}}),
+            json!("subtitles"),
+        ] {
+            index["subtitles"] = subtitles;
+            fs::write(&file, index.to_string()).unwrap();
+            let after = read();
+            assert_eq!(after, before);
+            assert_eq!(after.0.keys().collect::<Vec<_>>(), ["RJ1"]);
+            assert_eq!(after.3, PackLookup::None);
+            assert_eq!(after.4, FixLetter::parse("D"));
+        }
     }
 
     #[test]

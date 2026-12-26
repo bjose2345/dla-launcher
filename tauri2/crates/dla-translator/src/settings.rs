@@ -7,11 +7,11 @@ use std::{
     sync::Arc,
 };
 
-use dla_application::translation::Translator;
-use dla_domain::translation::TranslatorSettings;
+use dla_application::{made_subtitles::SpeechToText, translation::Translator};
+use dla_domain::translation::{SpeechServerSettings, TranslatorSettings};
 use serde::{Deserialize, Serialize};
 
-use crate::{DeepLTranslator, LocalModelTranslator};
+use crate::{DeepLTranslator, LocalModelTranslator, SpeechServer};
 
 #[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +25,9 @@ pub struct SavedTranslator {
     /// Translate games ahead of play only while no game runs.
     #[serde(default)]
     pub prepare_only_when_idle: bool,
+    /// The speech server that hears voice works for subtitles (ADR 0112).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech: Option<SpeechServerSettings>,
 }
 
 impl fmt::Debug for SavedTranslator {
@@ -35,6 +38,7 @@ impl fmt::Debug for SavedTranslator {
             .field("deepl_key", &self.deepl_key.as_ref().map(|_| "(saved)"))
             .field("model_key", &self.model_key.as_ref().map(|_| "(saved)"))
             .field("prepare_only_when_idle", &self.prepare_only_when_idle)
+            .field("speech", &self.speech)
             .finish()
     }
 }
@@ -58,6 +62,14 @@ impl SavedTranslator {
                 .filter(|key| !key.trim().is_empty())
                 .map(|key| Arc::new(DeepLTranslator::new(key, *free_plan)) as Arc<dyn Translator>),
         }
+    }
+
+    /// The speech server these settings describe, when it has an address.
+    pub fn speech_to_text(&self) -> Option<Arc<dyn SpeechToText>> {
+        let speech = self.speech.as_ref()?;
+        (!speech.address.trim().is_empty()).then(|| {
+            Arc::new(SpeechServer::new(&speech.address, &speech.model)) as Arc<dyn SpeechToText>
+        })
     }
 
     /// Replaces the key of the translator chosen; an empty one forgets it.
@@ -146,6 +158,10 @@ mod tests {
             deepl_key: Some("key:fx".to_owned()),
             model_key: Some("sk-model".to_owned()),
             prepare_only_when_idle: true,
+            speech: Some(SpeechServerSettings {
+                address: "http://127.0.0.1:8000".to_owned(),
+                model: String::new(),
+            }),
         };
         file.save(&saved).unwrap();
         assert_eq!(file.read().unwrap(), saved);
@@ -171,6 +187,7 @@ mod tests {
             deepl_key: None,
             model_key: None,
             prepare_only_when_idle: false,
+            speech: None,
         };
         assert!(no_key.translator().is_none());
         let local = SavedTranslator {
@@ -181,8 +198,30 @@ mod tests {
             deepl_key: None,
             model_key: None,
             prepare_only_when_idle: false,
+            speech: None,
         };
         assert_eq!(local.translator().unwrap().name(), "qwen3:4b-instruct");
+    }
+
+    #[test]
+    fn has_no_speech_server_until_it_has_an_address() {
+        let mut saved = SavedTranslator::default();
+        assert!(saved.speech_to_text().is_none());
+        saved.speech = Some(SpeechServerSettings {
+            address: "  ".to_owned(),
+            model: "whisper".to_owned(),
+        });
+        assert!(saved.speech_to_text().is_none());
+        saved.speech = Some(SpeechServerSettings {
+            address: "http://127.0.0.1:8000/v1".to_owned(),
+            model: "whisper".to_owned(),
+        });
+        assert_eq!(saved.speech_to_text().unwrap().name(), "whisper");
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json["speech"]["address"], "http://127.0.0.1:8000/v1");
+        let earlier: SavedTranslator =
+            serde_json::from_str("{\"translator\":null,\"prepareOnlyWhenIdle\":false}").unwrap();
+        assert_eq!(earlier.speech, None);
     }
 
     #[test]
@@ -195,6 +234,7 @@ mod tests {
             deepl_key: Some("key:fx".to_owned()),
             model_key: None,
             prepare_only_when_idle: false,
+            speech: None,
         };
         assert!(!saved.key_saved());
         saved.set_key(" sk-model ");

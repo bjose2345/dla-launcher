@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 
 import { useImageSourceChain } from "../../app/useImageSourceChain";
 import { usePresentation } from "../../preferences/PresentationProvider";
@@ -24,14 +24,14 @@ export function WorkCardImage({
     [mainImageUrls, thumbnailUrls],
   );
   const { source, advance } = useImageSourceChain(candidates, code);
-  const [loaded, setLoaded] = useState(false);
-  useEffect(() => setLoaded(false), [code, candidates]);
+  // Kept by address: a picture already at hand loads before an effect could say that it has not.
+  const [loadedSource, setLoadedSource] = useState<string | null>(null);
   if (!source) {
     return <ArchiveImagePlaceholder className="work-card-image-missing" label={t("image.noCover", { title })} />;
   }
 
   return (
-    <span className={`work-card-image cover-hover-media ${loaded ? "loaded" : "loading"}`}>
+    <span className={`work-card-image cover-hover-media ${loadedSource === source ? "loaded" : "loading"}`}>
       <img
         src={source}
         alt={title}
@@ -42,11 +42,8 @@ export function WorkCardImage({
         fetchPriority="low"
         sizes="(min-width: 1280px) 20vw, (min-width: 768px) 28vw, 45vw"
         referrerPolicy="no-referrer"
-        onLoad={() => setLoaded(true)}
-        onError={() => {
-          setLoaded(false);
-          advance();
-        }}
+        onLoad={() => setLoadedSource(source)}
+        onError={advance}
       />
     </span>
   );

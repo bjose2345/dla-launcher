@@ -1,3 +1,5 @@
+import type { CSSProperties } from "react";
+
 import type { MessageKey } from "../i18n/catalogs";
 
 export type ProgressBarState = "running" | "waiting" | "paused" | "failed" | "done";
@@ -39,7 +41,7 @@ export function ProgressBar({
       aria-valuemax={label ? 100 : undefined}
       aria-valuenow={label && value !== null ? Math.round(value) : undefined}
     >
-      {value === null ? null : <i style={{ width: `${value}%` }} />}
+      {value === null ? null : <i style={{ "--app-progress-fill": value / 100 } as CSSProperties} />}
     </div>
   );
 }

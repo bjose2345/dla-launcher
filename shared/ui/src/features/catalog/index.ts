@@ -6,12 +6,8 @@ export {
 export { CatalogFilterChip } from "./CatalogFilterChip";
 export { CatalogPager, CatalogWorkCard, SortSelector, catalogSortOptions } from "./CatalogResults";
 export {
-  catalogRequest,
-  catalogContextRequest,
   catalogRouteSearch,
-  defaultCatalogFilters,
   defaultCatalogRouteState,
-  nextCatalogOffset,
   parseCatalogSearch,
 } from "./query";
 export {
@@ -20,12 +16,9 @@ export {
   catalogFacetFilterKey,
   catalogFacetState,
   cycleCatalogFacet,
-  decodeCatalogFacetFilters,
   emptyCatalogFacetCatalog,
   emptyCatalogFacetFilters,
-  readCatalogFacetFilters,
   setCatalogFacetState,
-  writeCatalogFacetFilters,
 } from "./catalogFilters";
 export type {
   CatalogBrowsePage,
@@ -34,37 +27,13 @@ export type {
   CatalogContextRequest,
   CatalogCategory,
   CatalogDetailGateway,
-  CatalogFacet,
   CatalogFacetCatalog,
   CatalogFacetFilters,
   CatalogFacetGroup,
-  CatalogFacetSelection,
-  CatalogFacetState,
-  CatalogFilters,
   CatalogGateway,
-  CatalogRouteState,
-  CatalogMonthBucket,
-  CatalogDayBucket,
-  CatalogNamedRef,
-  CatalogSnapshot,
-  CatalogSort,
-  CatalogTimeline,
   CatalogWork,
   CatalogWorkDetail,
-  CatalogDescriptions,
-  CatalogDescriptionVersion,
-  CatalogRelatedWork,
-  CatalogRelationDirection,
-  CatalogRom,
   CatalogRomContents,
-  CatalogRomEntry,
-  CatalogRating,
-  CatalogRanking,
-  CatalogRecommendationItem,
-  CatalogRecommendationLane,
-  CatalogRecommendationLaneKey,
-  CatalogRecommendationReason,
-  CatalogRecommendationReasonKind,
   CatalogRecommendations,
 } from "./types";
 export { catalogFacetGroups } from "./types";

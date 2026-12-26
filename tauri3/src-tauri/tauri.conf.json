@@ -56,7 +56,8 @@
       "../../tauri2/src-tauri/binaries/dla-7zip",
       "../../tauri2/src-tauri/binaries/dla-gamescope",
       "../../tauri2/src-tauri/binaries/dla-gamescopereaper",
-      "../../tauri2/src-tauri/binaries/dla-gamebar"
+      "../../tauri2/src-tauri/binaries/dla-gamebar",
+      "../../tauri2/src-tauri/binaries/dla-miniplayer"
     ],
     "resources": {
       "../../tauri2/src-tauri/binaries/7zip/linux/License.txt": "licenses/7-Zip.txt",
@@ -107,6 +108,7 @@
           "libxfixes3",
           "libxi6",
           "libxkbcommon0",
+          "libxkbcommon-x11-0",
           "libxmu6",
           "libxrandr2",
           "libxrender1",
@@ -120,6 +122,7 @@
           "libdecor-0-plugin-1-cairo",
           "mangoapp",
           "fonts-noto-cjk | fonts-ipafont-gothic",
+          "libegl-mesa0 | mesa-vulkan-drivers",
           "pkexec"
         ]
       }

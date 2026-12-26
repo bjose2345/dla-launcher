@@ -16,17 +16,28 @@
 .app-progress > i {
   position: absolute;
   top: 0;
+  right: 100%;
   bottom: 0;
-  left: 0;
   display: block;
+  width: calc(100% + 1px);
   overflow: hidden;
   background: var(--color-primary);
-  transition: width 400ms cubic-bezier(0.4, 0, 0.2, 1), background-color 200ms ease, opacity 200ms ease;
+  transform: translateX(calc((100% - 1px) * var(--app-progress-fill)));
+  transition: transform 400ms cubic-bezier(0.4, 0, 0.2, 1), background-color 200ms ease, opacity 200ms ease;
+}
+
+/* A moved box is not snapped to whole pixels as a sized one is: the rounding keeps its
+   edge sharp, and the extra pixel of width keeps a full bar covered where that moves it. */
+@supports (width: round(1px, 1px)) {
+  .app-progress > i {
+    transform: translateX(round((100% - 1px) * var(--app-progress-fill), 1px));
+  }
 }
 
 .app-progress.is-running > i::after {
   position: absolute;
-  inset: 0;
+  inset: 0 0 0 auto;
+  width: calc((100% - 1px) * var(--app-progress-fill));
   background: linear-gradient(115deg, transparent 34%, rgb(255 255 255 / 40%) 50%, transparent 66%);
   content: "";
   transform: translateX(-130%);
@@ -85,10 +96,6 @@
 
   .app-progress.is-waiting:not(.is-unknown)::after {
     display: none;
-  }
-
-  .app-spin {
-    animation: none;
   }
 }
 
@@ -151,6 +158,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .app-spin {
+    animation: none;
+  }
+
   .app-ellipsis i {
     animation: none;
     opacity: 1;

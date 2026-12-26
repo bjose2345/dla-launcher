@@ -6,7 +6,27 @@ import type { LibraryGateway } from "./types";
 
 type WindowsOnlyGateway = Pick<LibraryGateway, "readWindowsOnly">;
 
-export const windowsOnlyKey = (installationId: string | null) => ["library", "windows-only", installationId] as const;
+/** Every answer, of one work and of the list: a change to one work can change both. */
+export const windowsOnlyKeys = ["library", "windows-only"] as const;
+export const windowsOnlyKey = (installationId: string | null) => [...windowsOnlyKeys, installationId] as const;
+
+const noWorks: ReadonlySet<string> = new Set();
+const setOf = (installationIds: string[]) => new Set(installationIds);
+
+/** Those of the installations whose game runs only on Windows; none until the launcher has answered. */
+export function useWindowsOnlyWorks(
+  gateway: Pick<LibraryGateway, "readWindowsOnlyWorks">,
+  installationIds: string[],
+): ReadonlySet<string> {
+  const answer = useQuery({
+    queryKey: [...windowsOnlyKeys, "works", installationIds],
+    queryFn: () => gateway.readWindowsOnlyWorks!(installationIds),
+    enabled: Boolean(gateway.readWindowsOnlyWorks) && installationIds.length > 0,
+    staleTime: 0,
+    select: setOf,
+  });
+  return answer.data ?? noWorks;
+}
 
 /**
  * Whether the game Play starts runs only on Windows: false until the launcher

@@ -10,6 +10,7 @@ import {
   mediaProgressPercent,
   mediaSessionTitleMessageKey,
   mediaStatusMessageKey,
+  stepTarget,
 } from "./mediaSession";
 
 const session = {
@@ -192,5 +193,16 @@ describe("library media session helpers", () => {
       ...reader,
       progress: { ...reader.progress, completed: true },
     })).toBe(100);
+  });
+
+  it("steps through a list in its own order and goes round only with Repeat all", () => {
+    const items = [7, 2, 9].map((ordinal) => ({ ...session.items[0]!, ordinal }));
+    for (const repeat of ["off", "one", "all"] as const) {
+      expect(stepTarget(items, 2, 1, repeat)?.ordinal).toBe(9);
+      expect(stepTarget(items, 2, -1, repeat)?.ordinal).toBe(7);
+      expect(stepTarget(items, 9, 1, repeat)?.ordinal).toBe(repeat === "all" ? 7 : undefined);
+      expect(stepTarget(items, 7, -1, repeat)?.ordinal).toBe(repeat === "all" ? 9 : undefined);
+      expect(stepTarget(items.slice(0, 1), 7, 1, repeat)).toBeUndefined();
+    }
   });
 });

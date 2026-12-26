@@ -7,7 +7,7 @@ use crate::{installation::RelativePath, package::is_helper_program};
 pub const START_CORRECTION_FORMAT: u32 = 1;
 
 /// The folders the launcher's translation and cheats write in a game.
-const LAUNCHER_FOLDERS: [&str; 2] = ["dla-translation", "dla-cheats"];
+pub(crate) const LAUNCHER_FOLDERS: [&str; 2] = ["dla-translation", "dla-cheats"];
 
 /// The program Play starts for one work, published where the launcher's own
 /// pick is wrong. It names a program inside the game's folder and nothing

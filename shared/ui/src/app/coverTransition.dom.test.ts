@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { markCoverSource, withCoverTransition } from "./coverTransition";
@@ -76,7 +77,7 @@ describe("cover transition", () => {
     expect(source.style.getPropertyValue("view-transition-name")).toBe("");
 
     finish!();
-    await vi.waitFor(() => expect(document.documentElement.dataset.coverTransition).toBeUndefined());
+    await waitFor(() => expect(document.documentElement.dataset.coverTransition).toBeUndefined());
   });
 
   it("keeps the flag while a later transition is still under way", async () => {
@@ -96,7 +97,7 @@ describe("cover transition", () => {
     expect(document.documentElement.dataset.coverTransition).toBe("");
 
     finishes[1]!();
-    await vi.waitFor(() => expect(document.documentElement.dataset.coverTransition).toBeUndefined());
+    await waitFor(() => expect(document.documentElement.dataset.coverTransition).toBeUndefined());
   });
 
   it("has the old page's own cover give the name up while that page is captured", async () => {

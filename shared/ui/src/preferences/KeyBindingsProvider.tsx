@@ -2,8 +2,8 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 
 import {
   assignBinding,
-  clearBinding,
   eventCombo,
+  insideModalDialog,
   isInteractiveTarget,
   matchBinding,
   readKeyBindingOverrides,
@@ -19,7 +19,6 @@ interface KeyBindingsContextValue {
   bindings: ResolvedBindings;
   overrides: KeyBindingOverrides;
   assign: (actionId: string, slot: number, combo: string) => void;
-  clear: (actionId: string, slot: number) => void;
   reset: (actionId: string) => void;
   resetAll: () => void;
 }
@@ -39,9 +38,6 @@ export function KeyBindingsProvider({ children }: { children: ReactNode }) {
     overrides,
     assign: (actionId, slot, combo) => (
       setOverrides((current) => assignBinding(current, resolveBindings(current), actionId, slot, combo))
-    ),
-    clear: (actionId, slot) => (
-      setOverrides((current) => clearBinding(current, resolveBindings(current), actionId, slot))
     ),
     reset: (actionId) => setOverrides((current) => resetBinding(current, actionId)),
     resetAll: () => setOverrides({}),
@@ -69,6 +65,7 @@ export function useBoundKeys(
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       if (ignoreInteractive && isInteractiveTarget(event.target)) return;
+      if ((scope === "audio" || scope === "video") && insideModalDialog(event.target)) return;
       const combo = eventCombo(event);
       if (!combo) return;
       const actionId = matchBinding(bindings, scope, combo);

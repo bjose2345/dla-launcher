@@ -20,6 +20,18 @@ import type {
   ScannerGateway,
 } from "./types";
 
+const rows = vi.hoisted(() => ({ rendered: [] as string[] }));
+
+vi.mock("./ScanFindingRow", async (original) => {
+  const { ScanFindingRow } = await original<typeof import("./ScanFindingRow")>();
+  return {
+    ScanFindingRow: (props: Parameters<typeof ScanFindingRow>[0]) => {
+      rows.rendered.push(props.finding.key);
+      return ScanFindingRow(props);
+    },
+  };
+});
+
 afterEach(() => {
   cleanup();
 });
@@ -884,6 +896,86 @@ const works: Record<string, CatalogWork> = {
   RJ01000004: work("RJ01000004", "Her Secret (English)"),
   RJ01000005: work("RJ01000005", "Voice Drama"),
 };
+
+describe("the rows of a long list", () => {
+  const archives = [1, 2, 3].map((at) => finding({
+    key: `package:entry:${at}`,
+    relativePath: `RJ0100000${at}.zip`,
+    kind: "archive",
+    workCode: `RJ0100000${at}`,
+  }));
+  const queued = (at: number, status: ScanInstall["status"]) => install({
+    installationId: `installation-${at}`,
+    key: `package:entry:${at}`,
+    name: `RJ0100000${at}.zip`,
+    workCode: `RJ0100000${at}`,
+    status,
+  });
+  const row = (path: string) => screen.getByText(path).closest("article")!;
+
+  /** Past the turn in which the query cache tells the page what it has. */
+  const told = () => act(async () => void await new Promise((resolve) => setTimeout(resolve)));
+
+  async function settled(gateway: ScannerGateway, client = queryClient()) {
+    renderScanner(gateway, { client });
+    await screen.findByText("Moss Lantern");
+    await screen.findByText("Kumquat Moths");
+    await told();
+    rows.rendered.length = 0;
+  }
+
+  it("stay as they are while a look reports how far it is, and still take a click after", async () => {
+    const gateway = scannerGateway({ findings: archives });
+    const report = captureProgress(gateway);
+    const client = queryClient();
+    await settled(gateway, client);
+    startLook(client, gateway);
+    await waitFor(() => expect(document.querySelector(".scan-looking")).toBeTruthy());
+    await told();
+    rows.rendered.length = 0;
+
+    for (const files of [20, 40, 60]) {
+      report({
+        sessionId: "session-2",
+        status: "running",
+        counters: { ...sessionView("running").session.counters, inspectedFiles: files },
+        currentRelativePath: `file-${files}`,
+      });
+      await told();
+    }
+    expect(rows.rendered).toEqual([]);
+
+    fireEvent.click(within(row("RJ01000002.zip")).getByRole("button", { name: "More for Kumquat Moths" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Ignore" }));
+    await waitFor(() => expect(gateway.setFindingIgnored).toHaveBeenCalledWith("root-1", "package:entry:2", true));
+  });
+
+  it("render alone when their own install moves on, in the same order", async () => {
+    const gateway = scannerGateway({ findings: archives });
+    const view = (revision: number, first: ScanInstall["status"]) => installView({
+      installFolder: "/home/developer/DLA Library",
+      revision,
+      installs: [queued(1, first), queued(2, "queued")],
+    });
+    vi.mocked(gateway.readInstalls).mockResolvedValue(view(2, "queued"));
+    let tell: (next: ScanInstallView) => void = () => undefined;
+    vi.mocked(gateway.subscribeInstalls).mockImplementation(async (listener) => {
+      tell = listener;
+      return () => undefined;
+    });
+    await settled(gateway);
+    const order = () => [...document.querySelectorAll(".scan-finding-path")].map((path) => path.textContent);
+    const before = order();
+
+    tell(view(3, "installing"));
+    await waitFor(() => expect(row("RJ01000001.zip").className).toContain("is-installing"));
+
+    expect(new Set(rows.rendered)).toEqual(new Set(["package:entry:1"]));
+    expect(order()).toEqual(before);
+    expect(row("RJ01000002.zip").className).toContain("is-queued");
+    expect(within(row("RJ01000003.zip")).getByRole("button", { name: "Install" })).toBeTruthy();
+  });
+});
 
 function queryClient(): QueryClient {
   return new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });

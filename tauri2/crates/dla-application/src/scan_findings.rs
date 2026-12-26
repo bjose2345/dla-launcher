@@ -21,11 +21,11 @@ use crate::{
     delivery::newest_release,
     installation::{InstallationLibrary, InstallationLibraryError, InstallationStore},
     installation_from_scan::{
-        CreateInstallationFromScanRequest, InstallationFromScanService,
-        InstallationScanResultScope, InstallationScanSnapshot, InstallationScanSource,
-        InstallationScanSourceError, directory_scope_key, entry_scope_key,
+        CreateInstallationFromScanRequest, InstallationFromScanError, InstallationFromScanService,
+        InstallationScanSnapshot, InstallationScanSource, InstallationScanSourceError,
+        ScanContents, WorkScanSnapshot, directory_scope_key, entry_scope_key,
         installation_id_for_scan_root, installation_id_for_scan_scope, legacy_installation_matches,
-        may_be_package_volume, package_scope_key, session_is_one_work,
+        may_be_package_volume, package_scope_key, result_scopes, session_is_one_work,
     },
     installation_review::{
         InstallationReviewError, InstallationReviewRequest, InstallationReviewService,
@@ -127,6 +127,9 @@ pub struct ScanFinding {
     archive: ArchiveFacts,
     #[serde(skip)]
     result_id: ScanResultId,
+    /// The Library entry these files have, or would get.
+    #[serde(skip)]
+    installation_id: InstallationId,
     #[serde(skip)]
     identity_detected: bool,
     #[serde(skip)]
@@ -416,6 +419,13 @@ impl ScanFindingService {
 
     /// A completed session's findings; a running or stopped session has none.
     pub fn list(&self, session_id: &ScanSessionId) -> Result<ScanFindingList, ScanFindingError> {
+        Ok(self.read_list(session_id)?.0)
+    }
+
+    fn read_list(
+        &self,
+        session_id: &ScanSessionId,
+    ) -> Result<(ScanFindingList, InstallationScanSnapshot), ScanFindingError> {
         let snapshot = self
             .source
             .load_session(session_id)?
@@ -423,18 +433,19 @@ impl ScanFindingService {
         let findings = if snapshot.session.status == ScanStatus::Completed {
             let ignored = self.ignored.read_ignored_scan_findings(&snapshot.root.id)?;
             let installations = self.library.list()?;
-            let mut findings = scan_findings(&snapshot, &ignored, &installations);
+            let mut findings = scan_findings(&snapshot, false, &ignored, &installations);
             self.add_versions(&mut findings, &installations)?;
             findings
         } else {
             Vec::new()
         };
-        Ok(ScanFindingList {
-            session_id: snapshot.session.id,
-            root_id: snapshot.root.id,
-            root_path: snapshot.root.display_path,
+        let list = ScanFindingList {
+            session_id: snapshot.session.id.clone(),
+            root_id: snapshot.root.id.clone(),
+            root_path: snapshot.root.display_path.clone(),
             findings,
-        })
+        };
+        Ok((list, snapshot))
     }
 
     fn add_versions(
@@ -581,7 +592,8 @@ impl ScanFindingService {
         if self.addons.is_none() {
             return self.add(request, reviewed_at);
         }
-        let list = self.list(&request.session_id)?;
+        let (list, snapshot) = self.read_list(&request.session_id)?;
+        let scan = ReadScan::new(snapshot);
         let by_key = list
             .findings
             .iter()
@@ -652,8 +664,7 @@ impl ScanFindingService {
                     continue;
                 }
                 let outcome = self.add_one(
-                    &request.session_id,
-                    &list.root_id,
+                    &scan,
                     by_key.get(items[index].key.as_str()).copied(),
                     items[index].clone(),
                     reviewed_at,
@@ -754,15 +765,7 @@ impl ScanFindingService {
         if code.is_empty() {
             return Ok(WorkOnThisPc::default());
         }
-        let installations = self.library.list()?;
-        let entries = installations
-            .iter()
-            .filter(|installation| {
-                installation
-                    .effective_catalog_work_code()
-                    .is_some_and(|entry| entry.eq_ignore_ascii_case(code))
-            })
-            .collect::<Vec<_>>();
+        let entries = self.library.find_by_work_code(code)?;
         if entries
             .iter()
             .any(|entry| entry.detection.package_inspection.is_none())
@@ -793,83 +796,108 @@ impl ScanFindingService {
             })
             .reduce(|first, other| if first.present { first } else { other });
 
-        let Some(session_id) = session_id else {
+        let found = match session_id {
+            Some(session_id) => self.copy_in_scan(code, session_id, &entries, exists)?,
+            None => None,
+        };
+        let Some((copy, newest)) = found else {
             return Ok(WorkOnThisPc {
                 pending,
                 ..WorkOnThisPc::default()
             });
         };
-        let list = match self.list(session_id) {
-            Ok(list) => list,
-            Err(ScanFindingError::SessionNotFound) => {
-                return Ok(WorkOnThisPc {
-                    pending,
-                    ..WorkOnThisPc::default()
-                });
-            }
-            Err(error) => return Err(error),
-        };
-        let newest = self.newest_archive_release(code);
-        let copy = list
-            .findings
-            .iter()
-            .filter(|finding| {
-                finding.state == ScanFindingState::Ready
-                    && !finding.ignored
-                    && finding.in_library.is_none()
-                    && finding
-                        .work_code
-                        .as_deref()
-                        .is_some_and(|found| found.eq_ignore_ascii_case(code))
-                    && !finding.files.is_empty()
-                    && finding
-                        .files
-                        .iter()
-                        .all(|file| exists(&list.root_path, file))
-            })
-            .min_by_key(|finding| copy_rank(finding.release.as_ref(), newest.as_ref()))
-            .map(|finding| FoundCopy {
-                session_id: list.session_id.clone(),
-                key: finding.key.clone(),
-                kind: finding.kind,
-                name: if finding.relative_path.is_empty() {
-                    root_name(&list.root_path)
-                } else {
-                    finding.relative_path.clone()
-                },
-                file_count: finding.file_count,
-                size_bytes: finding.size_bytes,
-                volume_count: finding.volume_count,
-                release: finding.release.clone(),
-            });
-        let archive_newer = match (&copy, newest) {
-            (
-                Some(FoundCopy {
-                    release: Some(found),
-                    ..
-                }),
-                Some(newest),
-            ) if found.day < newest.day => Some(newest),
+        let archive_newer = match (&copy.release, newest) {
+            (Some(found), Some(newest)) if found.day < newest.day => Some(newest),
             _ => None,
         };
         Ok(WorkOnThisPc {
             pending,
-            copy,
+            copy: Some(copy),
             archive_newer,
         })
     }
 
-    /// The newest release the Archive can give of a work: the catalog's
-    /// newest complete one.
-    fn newest_archive_release(&self, work_code: &str) -> Option<GameVersion> {
-        let detail = self.versions.as_ref()?.catalog.read(work_code).ok()??;
-        let release = newest_release(&detail.roms).ok()?;
-        let version = release.version.trim();
-        let found = GameVersion {
-            day: release.update_date.trim().get(..10)?.to_owned(),
-            version: (!version.is_empty()).then(|| version.to_owned()),
+    /// The copy of `code` the scan found that suits best, with the newest
+    /// release the Archive can give. `of_work` holds the Library's entries of
+    /// the work.
+    fn copy_in_scan(
+        &self,
+        code: &str,
+        session_id: &ScanSessionId,
+        of_work: &[Installation],
+        exists: &dyn Fn(&str, &str) -> bool,
+    ) -> Result<Option<(FoundCopy, Option<GameVersion>)>, ScanFindingError> {
+        let Some(WorkScanSnapshot { snapshot, partial }) =
+            self.source.load_work(session_id, code)?
+        else {
+            return Ok(None);
         };
-        found.is_sound().then_some(found)
+        if snapshot.session.status != ScanStatus::Completed {
+            return Ok(None);
+        }
+        let root = &snapshot.root;
+        let ignored = self.ignored.read_ignored_scan_findings(&root.id)?;
+        let mut known = of_work.to_vec();
+        known.extend(self.library.read(&installation_id_for_scan_root(root))?);
+        let mut copies = Vec::new();
+        for finding in scan_findings(&snapshot, partial, &ignored, &known) {
+            let ready = finding.state == ScanFindingState::Ready
+                && !finding.ignored
+                && finding.in_library.is_none()
+                && finding
+                    .work_code
+                    .as_deref()
+                    .is_some_and(|found| found.eq_ignore_ascii_case(code))
+                && !finding.files.is_empty()
+                && finding
+                    .files
+                    .iter()
+                    .all(|file| exists(&root.display_path, file));
+            // `known` lacks an entry of these files that the player gave
+            // another identity.
+            if ready
+                && self
+                    .library
+                    .read(&finding.installation_id)?
+                    .is_none_or(|entry| entry.overrides.reviewed_at.is_none())
+            {
+                copies.push(finding);
+            }
+        }
+        if copies.is_empty() {
+            return Ok(None);
+        }
+        let roms = self
+            .versions
+            .as_ref()
+            .and_then(|versions| versions.catalog.read(code).ok()?)
+            .map_or_else(Vec::new, |detail| detail.roms);
+        let newest = newest_archive_release(&roms);
+        for finding in &mut copies {
+            if finding.archive != ArchiveFacts::default() {
+                finding.release = release_of(&roms, &finding.archive);
+            }
+        }
+        Ok(copies
+            .into_iter()
+            .min_by_key(|finding| copy_rank(finding.release.as_ref(), newest.as_ref()))
+            .map(|finding| {
+                let copy = FoundCopy {
+                    session_id: snapshot.session.id.clone(),
+                    key: finding.key,
+                    kind: finding.kind,
+                    name: if finding.relative_path.is_empty() {
+                        root_name(&root.display_path)
+                    } else {
+                        finding.relative_path
+                    },
+                    file_count: finding.file_count,
+                    size_bytes: finding.size_bytes,
+                    volume_count: finding.volume_count,
+                    release: finding.release,
+                };
+                (copy, newest)
+            }))
     }
 
     fn check_base_of(&self, work: &str) -> Result<(), ScanFindingRefusal> {
@@ -902,7 +930,8 @@ impl ScanFindingService {
         request: AddScanFindingsRequest,
         reviewed_at: &str,
     ) -> Result<Vec<AddedScanFinding>, ScanFindingError> {
-        let list = self.list(&request.session_id)?;
+        let (list, snapshot) = self.read_list(&request.session_id)?;
+        let scan = ReadScan::new(snapshot);
         let by_key = list
             .findings
             .iter()
@@ -913,21 +942,14 @@ impl ScanFindingService {
             .into_iter()
             .map(|item| {
                 let finding = by_key.get(item.key.as_str()).copied();
-                self.add_one(
-                    &request.session_id,
-                    &list.root_id,
-                    finding,
-                    item,
-                    reviewed_at,
-                )
+                self.add_one(&scan, finding, item, reviewed_at)
             })
             .collect())
     }
 
     fn add_one(
         &self,
-        session_id: &ScanSessionId,
-        root_id: &ScanRootId,
+        scan: &ReadScan,
         finding: Option<&ScanFinding>,
         item: AddScanFinding,
         reviewed_at: &str,
@@ -955,16 +977,10 @@ impl ScanFindingService {
             Ok(identity) => identity,
             Err(reason) => return refused(reason, String::new()),
         };
-        let installation =
-            match self
-                .installations
-                .create_or_refresh(CreateInstallationFromScanRequest {
-                    session_id: session_id.clone(),
-                    selected_result_id: finding.result_id.clone(),
-                }) {
-                Ok(installation) => installation,
-                Err(error) => return refused(ScanFindingRefusal::Failed, error.to_string()),
-            };
+        let installation = match scan.add(&self.installations, &finding.result_id) {
+            Ok(installation) => installation,
+            Err(error) => return refused(ScanFindingRefusal::Failed, error.to_string()),
+        };
         if installation.detection.package_inspection.is_some() {
             let work_code = match &identity {
                 Some(ManualCatalogIdentity::CatalogWork { work_code }) => Some(work_code.clone()),
@@ -978,7 +994,7 @@ impl ScanFindingService {
             };
             return AddedScanFinding::NeedsInstall {
                 key: item.key,
-                root_id: root_id.clone(),
+                root_id: scan.root_id.clone(),
                 installation_id: installation.id,
                 identity,
                 name,
@@ -1115,6 +1131,18 @@ fn found_update(list: &ScanFindingList, finding: &ScanFinding) -> Option<FoundUp
     })
 }
 
+/// The newest release the Archive can give of a work: the catalog's newest
+/// complete one.
+fn newest_archive_release(roms: &[CatalogRom]) -> Option<GameVersion> {
+    let release = newest_release(roms).ok()?;
+    let version = release.version.trim();
+    let found = GameVersion {
+        day: release.update_date.trim().get(..10)?.to_owned(),
+        version: (!version.is_empty()).then(|| version.to_owned()),
+    };
+    found.is_sound().then_some(found)
+}
+
 /// The release whose archive this is. Hashes decide when the scan took
 /// them; a name with its size stands in when it did not. Archives of two
 /// releases in one finding tell nothing.
@@ -1221,6 +1249,49 @@ fn chosen_identity(
     }
 }
 
+/// The scan findings are added from, read once for all of them.
+struct ReadScan {
+    session_id: ScanSessionId,
+    root_id: ScanRootId,
+    contents: ScanContents,
+    results: HashMap<ScanResultId, ScanResult>,
+}
+
+impl ReadScan {
+    fn new(snapshot: InstallationScanSnapshot) -> Self {
+        let scopes = result_scopes(&snapshot.results);
+        Self {
+            session_id: snapshot.session.id.clone(),
+            root_id: snapshot.root.id.clone(),
+            contents: ScanContents::new(snapshot.root, snapshot.session, snapshot.entries, scopes),
+            results: snapshot
+                .results
+                .into_iter()
+                .map(|result| (result.id.clone(), result))
+                .collect(),
+        }
+    }
+
+    fn add(
+        &self,
+        installations: &InstallationFromScanService,
+        result_id: &ScanResultId,
+    ) -> Result<Installation, InstallationFromScanError> {
+        let result = self
+            .results
+            .get(result_id)
+            .ok_or(InstallationFromScanError::SourceNotFound)?;
+        installations.create_or_refresh_from(
+            &self.contents,
+            result,
+            &CreateInstallationFromScanRequest {
+                session_id: self.session_id.clone(),
+                selected_result_id: result_id.clone(),
+            },
+        )
+    }
+}
+
 struct Group<'a> {
     key: String,
     relative_path: String,
@@ -1233,6 +1304,7 @@ struct Group<'a> {
 
 fn scan_findings(
     snapshot: &InstallationScanSnapshot,
+    partial: bool,
     ignored: &BTreeSet<String>,
     installations: &[Installation],
 ) -> Vec<ScanFinding> {
@@ -1246,22 +1318,8 @@ fn scan_findings(
                 .map(|entry_id| (entry_id, result))
         })
         .collect::<HashMap<_, _>>();
-    let result_scopes = snapshot
-        .results
-        .iter()
-        .filter_map(|result| {
-            result.candidate_entry_id.clone().map(|candidate_entry_id| {
-                InstallationScanResultScope {
-                    candidate_entry_id,
-                    matched_work_code: (result.outcome == ScanMatchOutcome::Matched)
-                        .then(|| result.selected_work_code.clone())
-                        .flatten()
-                        .map(|code| code.trim().to_ascii_uppercase()),
-                }
-            })
-        })
-        .collect::<Vec<_>>();
-    let one_work = session_is_one_work(&snapshot.entries, &result_scopes);
+    let one_work =
+        !partial && session_is_one_work(&snapshot.entries, &result_scopes(&snapshot.results));
     let mut groups = group_files(&snapshot.entries);
     if one_work && !groups.is_empty() {
         let group = if groups.len() == 1 {
@@ -1439,6 +1497,7 @@ fn scan_findings(
                 release: None,
                 archive,
                 result_id: representative.id.clone(),
+                installation_id,
                 identity_detected,
                 files: group
                     .files
@@ -1765,6 +1824,7 @@ pub(crate) mod tests_support {
             ignored: false,
             archive: ArchiveFacts::default(),
             result_id: ScanResultId("result-1".to_owned()),
+            installation_id: InstallationId("installation-1".to_owned()),
             identity_detected: work_code.is_some(),
             files: vec![relative_path.to_owned()],
         }
@@ -1799,7 +1859,7 @@ mod tests {
         identity::{
             ArchiveHash, CatalogArchiveIdentity, CatalogIdentityError, CatalogIdentityReader,
         },
-        installation_from_scan::InstallationScanSelection,
+        installation_from_scan::{InstallationScanResultScope, InstallationScanSelection},
         package_inspection::{PackageManifestError, PackageManifestReader},
     };
 

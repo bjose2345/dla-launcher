@@ -5,6 +5,7 @@ import type { MessageKey } from "../preferences/preferences";
 import { usePresentation } from "../preferences/PresentationProvider";
 import { ariaKeyShortcuts, formatCombo } from "../preferences/keyBindings";
 import { placeAnchoredPopover } from "./AnchoredPopover";
+import { fullscreenElement } from "./fullscreenElement";
 import {
   availableTextFieldCommands,
   captureTextField,
@@ -210,7 +211,7 @@ export function TextFieldMenu() {
 
   if (!menu) return null;
   // While an element is fullscreen only what is inside it can be seen.
-  const container = document.fullscreenElement instanceof HTMLElement ? document.fullscreenElement : document.body;
+  const container = fullscreenElement() ?? document.body;
   return createPortal(
     <div
       ref={menuRef}

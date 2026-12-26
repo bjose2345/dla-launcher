@@ -16,7 +16,7 @@ describe("MediaDockMenu", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "More options" }));
 
-    expect(dock.className).toBe("media-dock is-video");
+    expect(dock.className).toBe("media-dock");
     expect(screen.getByRole("menu", { name: "More options" })).toBeTruthy();
     // The setting shows its value and opens its choices in place.
     fireEvent.click(screen.getByRole("menuitem", { name: "Playback speed, 1×" }));
@@ -24,7 +24,7 @@ describe("MediaDockMenu", () => {
 
     fireEvent.click(screen.getByRole("menuitemradio", { name: "1×" }));
 
-    expect(dock.className).toBe("media-dock is-video");
+    expect(dock.className).toBe("media-dock");
     expect(screen.queryByRole("menu", { name: "More options" })).toBeNull();
   });
 
@@ -70,8 +70,8 @@ function MenuHarness({ onSelect = () => undefined }: { onSelect?: () => void }) 
   const [open, setOpen] = useState(false);
   return (
     <PresentationProvider>
-      <section className="media-dock is-video" data-testid="dock">
-        <MediaDockMenu label="More options" open={open} gap={-16} onOpenChange={setOpen}>
+      <section className="media-dock" data-testid="dock">
+        <MediaDockMenu label="More options" open={open} onOpenChange={setOpen}>
           <MediaDockMenuGroup labelKey="media.menu.speed">
             <MediaDockMenuItem active label="1×" onSelect={onSelect} />
           </MediaDockMenuGroup>

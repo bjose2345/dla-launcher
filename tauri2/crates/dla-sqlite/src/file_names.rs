@@ -15,7 +15,7 @@ use crate::SqliteLibraryStore;
 type Rename<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 /// Columns that hold one path inside a work, and which rows are the work's.
-const PATH_COLUMNS: [(&str, &str, &str); 13] = [
+const PATH_COLUMNS: [(&str, &str, &str); 20] = [
     (
         "library_launch_candidate",
         "target_path",
@@ -71,11 +71,40 @@ const PATH_COLUMNS: [(&str, &str, &str); 13] = [
         "relative_path",
         "installation_id = ?1",
     ),
+    (
+        "library_audio_list",
+        "relative_path",
+        "installation_id = ?1",
+    ),
+    (
+        "library_subtitle_correction",
+        "relative_path",
+        "installation_id = ?1",
+    ),
+    ("library_audio_choice", "folder", "installation_id = ?1"),
+    ("library_audio_place", "folder", "installation_id = ?1"),
+    (
+        "library_audio_place",
+        "relative_path",
+        "installation_id = ?1",
+    ),
     ("library_applied_fix", "base", "installation_id = ?1"),
     (
         "library_applied_fix_file",
         "relative_path",
         "installation_id = ?1",
+    ),
+    (
+        "library_addon_layer_file",
+        "relative_path",
+        "operation_id IN (SELECT operation_id FROM library_addon_layer
+                          WHERE base_installation_id = ?1)",
+    ),
+    (
+        "library_addon_layer_file",
+        "addon_path",
+        "operation_id IN (SELECT operation_id FROM library_addon_layer
+                          WHERE addon_installation_id = ?1)",
     ),
 ];
 
@@ -291,6 +320,7 @@ mod tests {
     use dla_application::{
         fixes::AppliedFixStore,
         installation::InstallationStore,
+        media::MediaSessionStore,
         package_preparation::{PackagePreparationStore, UnpackedFileStore},
     };
     use dla_domain::{
@@ -300,6 +330,7 @@ mod tests {
             InstallationOverrides, InstallationPlatform, InstallationStatus, LaunchActionKind,
             LaunchCandidate, LaunchCandidateId, LaunchTarget, MediaType,
         },
+        media::AudioSource,
         package::{
             ArchiveRetentionPolicy, InnerUnpackFile, InnerUnpackSetup, PackageSourceSet,
             PackageSourceSetKind, PreparedPackageInstallation, SelfExtractorFamily, SourceArtifact,
@@ -432,6 +463,12 @@ mod tests {
                 Ok(())
             })
             .expect("stored paths");
+        let folder = AudioSource::Folder(path("Old"));
+        for installation_id in [&id, &other] {
+            store
+                .save_audio_source(installation_id, &folder, "now")
+                .expect("chosen folder");
+        }
         for (number, installation_id) in [&id, &other].into_iter().enumerate() {
             let hash = |digit: &str, bytes| FileHash {
                 sha256: digit.repeat(64),
@@ -519,6 +556,14 @@ mod tests {
         assert_eq!(
             stored(&other),
             ("Old/Game.exe".to_owned(), "Old/voice.ogg".to_owned())
+        );
+        assert_eq!(
+            store.read_audio_source(&id).expect("chosen folder"),
+            AudioSource::Folder(path("作品"))
+        );
+        assert_eq!(
+            store.read_audio_source(&other).expect("chosen folder"),
+            folder
         );
         // The file list keeps its Windows key, and the start choices follow.
         let found = |installation_id: &InstallationId| {

@@ -10,7 +10,7 @@ import {
   type VisualPaint,
   type VisualStyle,
 } from "./audioVisual";
-import { useMediaPlayback } from "./MediaPlaybackProvider";
+import { usePlaybackPart, usePlaybackReader } from "./MediaPlaybackProvider";
 import { envelopeLevel, spectrumBarCount, spectrumBarHeights } from "./NowPlayingBars";
 
 const MARK_GAP_PX = 3;
@@ -254,19 +254,18 @@ export function LiveVisual({
   active: boolean;
 }) {
   const { theme } = usePresentation();
-  const playback = useMediaPlayback();
+  const player = usePlaybackReader();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState("");
-  const playing = active
-    && playback.playing
-    && playback.session?.action === "play_audio"
-    && playback.session.installationId === installationId;
-  const analyser = playing ? playback.analyser : null;
-  const enableAnalyser = playback.enableAnalyser;
+  const shown = usePlaybackPart(({ session }) => (
+    active && session?.action === "play_audio" && session.installationId === installationId
+  ));
+  const analyser = usePlaybackPart((playback) => (shown && playback.playing ? playback.analyser : null));
 
-  useEffect(() => {
-    if (playing) enableAnalyser();
-  }, [enableAnalyser, playing]);
+  // Asked for while the style shows, not only while it plays, so the player
+  // routes the voice through the analyser before a track starts, never in
+  // the middle of one.
+  useEffect(() => (shown ? player().enableAnalyser() : undefined), [player, shown]);
 
   useResizeObserver(canvasRef, (canvas) => setSize(`${canvas.clientWidth}x${canvas.clientHeight}`));
 

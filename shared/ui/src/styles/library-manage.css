@@ -925,10 +925,11 @@ select.library-manage-input:disabled {
 
 .library-feature-actions .library-feature-menu {
   flex: none;
-  width: 46px;
-  height: 46px;
-  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--color-base-content) 16%, transparent);
-  background: color-mix(in oklch, var(--color-base-content) 5%, transparent);
+  width: 50px;
+  height: 50px;
+  box-shadow: none;
+  clip-path: var(--app-chip);
+  background: color-mix(in oklch, var(--color-base-content) 10%, transparent);
   color: var(--color-base-content);
 }
 
@@ -936,17 +937,6 @@ select.library-manage-input:disabled {
 .library-feature-actions .library-feature-menu[aria-expanded="true"] {
   box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--color-primary) 55%, transparent);
   color: var(--color-primary);
-}
-
-.library-table-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.library-table-actions .library-table-menu {
-  width: 30px;
-  height: 30px;
 }
 
 .library-manage-location {
@@ -1168,23 +1158,30 @@ select.library-manage-input:disabled {
 }
 
 .library-own-choices {
-  display: grid;
   justify-items: start;
+}
+
+/* The picture tiles (ImageChoiceGrid.tsx), shared with the audio page. */
+.image-choices {
+  display: grid;
   gap: 10px;
 }
 
-.library-own-grid {
+.image-choice-grid {
   display: grid;
   width: 100%;
-  max-height: 300px;
   box-sizing: border-box;
   grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
   gap: 6px;
   padding: 3px;
+}
+
+.library-own-choices .image-choice-grid {
+  max-height: 300px;
   overflow-y: auto;
 }
 
-.library-own-tile {
+.image-choice-tile {
   position: relative;
   display: grid;
   aspect-ratio: 4 / 3;
@@ -1196,29 +1193,39 @@ select.library-manage-input:disabled {
   cursor: pointer;
 }
 
-.library-own-tile img {
+.image-choice-tile img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-.library-own-tile svg {
+.image-choice-tile > svg {
   position: absolute;
   width: 20px;
   height: 20px;
   color: #fff;
 }
 
-.library-own-tile:disabled {
+.image-choice-tile:disabled {
   cursor: wait;
+}
+
+.image-choice-tile:hover:not(:disabled),
+.image-choice-tile:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
+.image-choice-tile[aria-pressed="true"] {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 4px color-mix(in oklch, var(--color-primary) 28%, transparent);
 }
 
 .library-own-kind:focus-visible,
 .library-own-tag button:focus-visible,
 .library-own-sample button:focus-visible,
-.library-own-sample-add:focus-visible,
-.library-own-tile:hover:not(:disabled),
-.library-own-tile:focus-visible {
+.library-own-sample-add:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 1px;
 }

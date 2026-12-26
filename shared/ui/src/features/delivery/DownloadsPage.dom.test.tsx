@@ -2,7 +2,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { PresentationProvider } from "../../preferences/PresentationProvider";
 import type { CatalogWork } from "../catalog/types";
@@ -160,6 +160,21 @@ describe("DownloadsPage signed out", () => {
 
     fireEvent.click(within(sign).getByRole("button", { name: "Sign in" }));
     expect(await screen.findByRole("dialog", { name: "Sign in to the Archive" })).toBeTruthy();
+  });
+
+  it("never has two Sign in in the document while the page opens", async () => {
+    const counts: number[] = [];
+    const watch = new MutationObserver(() => {
+      counts.push(screen.queryAllByRole("button", { name: "Sign in" }).length);
+    });
+    onTestFinished(() => watch.disconnect());
+    watch.observe(document.body, { childList: true, subtree: true });
+
+    renderDownloads(deliveryView({ account: null }), { corner: true });
+    await screen.findByRole("heading", { name: "Sign in to download" });
+    await act(async () => undefined);
+
+    expect(Math.max(...counts)).toBe(1);
   });
 
   it("gives the top bar its Sign in back once the page is left", async () => {

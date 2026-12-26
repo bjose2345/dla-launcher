@@ -1,5 +1,8 @@
-/** How far one wheel notch over a volume control turns the volume. */
-export const VOLUME_WHEEL_STEP = 0.05;
+/** How far one wheel notch or one key press turns the volume. */
+export const VOLUME_STEP = 0.05;
+
+/** How far the player bar's skip buttons and their keys go. */
+export const PLAYER_SKIP_SECONDS = 15;
 
 export function clampPlaybackPosition(positionSeconds: number, durationSeconds: number | null): number {
   const boundedPosition = Number.isFinite(positionSeconds) ? Math.max(0, positionSeconds) : 0;

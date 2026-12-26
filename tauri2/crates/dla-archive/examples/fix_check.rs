@@ -20,7 +20,9 @@
 
 use std::{fs, path::Path, process::ExitCode};
 
-use dla_application::fixes::{FixDecline, FixFiles, FixMarks, place, read_fix_manifest};
+use dla_application::fixes::{
+    FixDecline, FixFiles, FixMarks, GameFileMoves, place, read_fix_manifest,
+};
 use dla_archive::DesktopFixFiles;
 use dla_domain::installation::RelativePath;
 use dla_launch::DesktopFixMarks;

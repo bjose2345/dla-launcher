@@ -17,6 +17,11 @@
   color: var(--color-base-content);
 }
 
+.app-action-menu-button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
 .app-action-menu-button svg {
   width: 17px;
   height: 17px;

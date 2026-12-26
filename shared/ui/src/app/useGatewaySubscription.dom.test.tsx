@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { renderHook } from "@testing-library/react";
+import { renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { useGatewaySubscription } from "./useGatewaySubscription";
@@ -18,7 +18,7 @@ describe("useGatewaySubscription", () => {
       ({ label }: { label: string }) => useGatewaySubscription(subscribe, (value) => { seen.push(`${label}:${value}`); }, []),
       { initialProps: { label: "first" } },
     );
-    await vi.waitFor(() => expect(emit).toBeTypeOf("function"));
+    await waitFor(() => expect(emit).toBeTypeOf("function"));
 
     emit?.(1);
     view.rerender({ label: "second" });
@@ -39,7 +39,7 @@ describe("useGatewaySubscription", () => {
     const view = renderHook(() => useGatewaySubscription(subscribe, () => undefined, []));
     view.unmount();
     settle?.(release);
-    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+    await waitFor(() => expect(release).toHaveBeenCalledOnce());
 
     const idle = renderHook(() => useGatewaySubscription(undefined, () => undefined, []));
     idle.unmount();

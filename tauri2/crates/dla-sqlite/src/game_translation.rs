@@ -9,9 +9,9 @@ use dla_domain::{
         GameFileChange, GameFileChangeKind, GameTranslation, InstalledPack, PreparedTranslation,
     },
 };
-use rusqlite::{Connection, OptionalExtension, params, types::Type};
+use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::SqliteLibraryStore;
+use crate::{SqliteLibraryStore, database::conversion_error};
 
 impl GameTranslationStore for SqliteLibraryStore {
     fn read_game_translation(
@@ -318,13 +318,6 @@ fn engine_name(engine: GameEngine) -> Result<String, GameTranslationError> {
         serde_json::Value::String(name) => Ok(name),
         _ => Err(GameTranslationError::persistence("engine has no name")),
     }
-}
-
-fn conversion_error(
-    column: usize,
-    error: impl std::error::Error + Send + Sync + 'static,
-) -> rusqlite::Error {
-    rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error))
 }
 
 #[cfg(test)]

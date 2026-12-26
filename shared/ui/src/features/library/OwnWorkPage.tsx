@@ -20,7 +20,8 @@ import { useHeroBackdropParallax, WorkHeroAmbient } from "../catalog/WorkHeroAmb
 import { WorkHeroImage } from "../catalog/WorkHeroImage";
 import { libraryDisplayCode, libraryDisplayTitle } from "./libraryHome";
 import { ownWorkDetailsKey } from "./OwnWorkDetailsEditor";
-import type { Installation, LibraryGateway, OwnWorkKind, PreparedPackageInstallation } from "./types";
+import { useWorkSizes, workTotals } from "./workSizes";
+import type { LibraryGateway, OwnWorkKind } from "./types";
 
 const KIND_LABELS: Record<OwnWorkKind, MessageKey> = {
   images: "library.own.kind.images",
@@ -65,6 +66,7 @@ export function OwnWorkPage({
     queryKey: ["library", "prepared-package", installationId],
     queryFn: () => gateway.readPreparedPackage(installationId),
   });
+  const sizes = useWorkSizes(gateway);
   const [galleryIndex, setGalleryIndex] = useState<number | null>(null);
   const heroRef = useHeroBackdropParallax();
   const galleryRoot = useRef<HTMLDivElement>(null);
@@ -103,7 +105,7 @@ export function OwnWorkPage({
   const title = libraryDisplayTitle(installation.data, undefined, locale !== "ja-JP");
   const code = libraryDisplayCode(installation.data, details);
   const releaseYear = /^\d{4}/.exec(details?.releaseDate ?? "")?.[0] ?? "";
-  const totals = installedTotals(installation.data, prepared.data ?? null);
+  const totals = workTotals(installation.data, prepared.data ?? null, sizes);
   const description = details?.description?.trim() ?? "";
   const kind = details?.kind ?? null;
 
@@ -158,8 +160,8 @@ export function OwnWorkPage({
             </span>
             <dl className="work-data-panel work-hero-enter work-hero-enter-4">
               <DataRow label={t("detail.released")} value={details?.releaseDate || t("ownWork.notSet")} />
-              <DataRow label={t("ownWork.files")} value={totals.files.toLocaleString(locale)} />
-              {totals.bytes > 0 ? <DataRow label={t("ownWork.size")} value={formatByteSize(totals.bytes, locale)} /> : null}
+              {totals ? <DataRow label={t("ownWork.files")} value={totals.files.toLocaleString(locale)} /> : null}
+              {totals && totals.bytes > 0 ? <DataRow label={t("ownWork.size")} value={formatByteSize(totals.bytes, locale)} /> : null}
               <WorkPlayedRows installationId={installationId} gateway={gateway} />
             </dl>
 
@@ -217,13 +219,4 @@ export function OwnWorkPage({
       />
     </main>
   );
-}
-
-function installedTotals(
-  installation: Installation,
-  prepared: PreparedPackageInstallation | null,
-): { files: number; bytes: number } {
-  if (prepared) return { files: prepared.installedFileCount, bytes: prepared.installedBytes };
-  const items = installation.detection.contentItems;
-  return { files: items.length, bytes: items.reduce((total, item) => total + (item.sizeBytes ?? 0), 0) };
 }

@@ -5,27 +5,31 @@
 mod switch;
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::BTreeSet,
     sync::{Arc, Mutex, PoisonError},
 };
 
 use dla_domain::{
     CatalogWorkDetail,
+    addon_layer::AddonLayer,
     fix::{
         AppliedFix, AppliedFixFile, AppliedFixState, FileHash, FixFile, FixFileChange, FixLetter,
         FixPlacement, InstalledEntry, InstalledEntryKind, PlacedFile, RepackedRelease,
         fix_version_day, repacked_release, same_files,
     },
     installation::{InstallationId, RelativePath},
+    installed_tree::{Found, InstalledTree, LauncherPaths, TargetRefusal},
     package::PreparedPackageInstallation,
-    translation::{GameFileChange, GameFileChangeKind},
+    translation::GameFileChange,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-pub use self::switch::{FixRecovery, Undone};
+pub use self::switch::FixRecovery;
+pub use crate::file_switch::{FixPlace, GameFileMoves, Undone};
 use crate::{
+    addon_layers::AddonLayerStore,
     catalog::CatalogReader,
     installation::{InstallationLibraryError, InstallationStore},
     launch::FixAtStart,
@@ -39,10 +43,6 @@ use crate::{
 
 /// The largest file the overlay service serves.
 pub const MAX_FIX_ZIP_BYTES: u64 = 64 * 1024 * 1024;
-
-/// The folders the launcher's translation and cheats write in a game. They
-/// are out of the game while a fix is placed, and come back after it.
-const LAUNCHER_FOLDERS: [&str; 2] = ["dla-translation", "dla-cheats"];
 
 #[derive(Debug, Error)]
 pub enum FixError {
@@ -164,31 +164,12 @@ pub trait PublishedFixes: Send + Sync {
     fn download(&self, work: &str, day: &str, letter: FixLetter) -> Result<Vec<u8>, FixError>;
 }
 
-/// A file a fix moves: in the game, from the installation's root, or kept
-/// in the fix's folder aside, `old/<slot>` for an original and `new/<slot>`
-/// for a file of the fix that is not in the game.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum FixPlace {
-    Game(RelativePath),
-    Old(u32),
-    New(u32),
-}
-
-/// A fix's zip, the installation's folder and the fix's folder aside on
-/// disk. Every path is checked to stay inside its folder with no link on
-/// the way.
-pub trait FixFiles: Send + Sync {
+/// A fix's zip, beside the moves of its files.
+pub trait FixFiles: GameFileMoves {
     /// Every file of a fix's zip, each entry checked as the index command
     /// checks it (ADR 0093), names read as ADR 0047 reads them. The error
     /// says what the zip holds that is refused.
     fn read_zip(&self, zip: &[u8]) -> Result<Vec<FixFile>, String>;
-
-    /// Every file, folder and other entry under `root`, links not followed.
-    fn installed(&self, root: &str) -> Result<Vec<InstalledEntry>, String>;
-
-    /// The folder aside of the fix `operation_id` for the installation
-    /// played from `root`, as a root its kept files can be read from.
-    fn aside_root(&self, root: &str, operation_id: &str) -> Result<String, String>;
 
     /// Makes the folder aside with its marker, and writes each placed file
     /// of the zip to `new/<slot>`, the slot its place in `files`, checked
@@ -204,59 +185,6 @@ pub trait FixFiles: Send + Sync {
         zip: &[u8],
         files: &[PlacedFile],
     ) -> Result<Vec<FileHash>, String>;
-
-    /// The file at `place`, none when nothing is there. An error for a
-    /// folder, a link or a file that cannot be read.
-    fn hash(
-        &self,
-        root: &str,
-        operation_id: &str,
-        place: &FixPlace,
-    ) -> Result<Option<FileHash>, String>;
-
-    /// Moves a file by rename, never over anything.
-    fn move_file(
-        &self,
-        root: &str,
-        operation_id: &str,
-        from: &FixPlace,
-        to: &FixPlace,
-    ) -> Result<(), String>;
-
-    /// Makes a folder in the game where nothing is.
-    fn make_folder(&self, root: &str, path: &RelativePath) -> Result<(), String>;
-
-    /// Removes a folder of the game when it is empty. False when it holds
-    /// anything or is not there.
-    fn remove_empty_folder(&self, root: &str, path: &RelativePath) -> Result<bool, String>;
-
-    /// Whether the folder aside is there with a marker naming this
-    /// installation and operation.
-    fn aside_present(
-        &self,
-        root: &str,
-        installation_id: &InstallationId,
-        operation_id: &str,
-    ) -> Result<bool, String>;
-
-    /// Deletes the folder aside and everything in it; nothing when it is
-    /// not there.
-    fn delete_aside(&self, root: &str, operation_id: &str) -> Result<(), String>;
-
-    /// Moves the folder aside from beside `from_root` to beside `to_root`,
-    /// by rename.
-    fn carry_aside(&self, from_root: &str, to_root: &str, operation_id: &str)
-    -> Result<(), String>;
-
-    /// Deletes every folder aside beside the game folders `roots` whose
-    /// marker names an operation not in `keep`, and every empty one. One
-    /// with an unreadable marker and files in it is kept. How many it
-    /// deleted.
-    fn remove_orphan_asides(
-        &self,
-        roots: &[String],
-        keep: &BTreeSet<String>,
-    ) -> Result<u64, String>;
 }
 
 /// The launcher's translation and cheats, taken out of the game's files
@@ -501,6 +429,7 @@ pub struct GameFixService {
     launcher_changes: Option<Arc<dyn LauncherFileChanges>>,
     around: Option<Arc<dyn LauncherChangesAroundFix>>,
     start_files: Option<Arc<dyn StartFiles>>,
+    addons: Option<Arc<dyn AddonLayerStore>>,
     /// Fixes found not to fit an installation, offered no more until the
     /// launcher starts again.
     declined: Mutex<BTreeSet<(InstallationId, String, FixLetter)>>,
@@ -525,6 +454,7 @@ impl GameFixService {
             launcher_changes: None,
             around: None,
             start_files: None,
+            addons: None,
             declined: Mutex::new(BTreeSet::new()),
         }
     }
@@ -545,6 +475,12 @@ impl GameFixService {
     /// the player chose, never a published correction's (ADR 0095).
     pub fn with_start_files(mut self, files: Arc<dyn StartFiles>) -> Self {
         self.start_files = Some(files);
+        self
+    }
+
+    /// The add-ons copied into the games (ADR 0120).
+    pub fn with_addons(mut self, addons: Arc<dyn AddonLayerStore>) -> Self {
+        self.addons = Some(addons);
         self
     }
 
@@ -810,6 +746,28 @@ impl GameFixService {
         }
     }
 
+    /// The folders the launcher made in the game for its add-ons. Refused
+    /// while one of them is half in.
+    fn addon_folders(
+        &self,
+        installation_id: &InstallationId,
+    ) -> Result<Vec<RelativePath>, FixError> {
+        let Some(addons) = &self.addons else {
+            return Ok(Vec::new());
+        };
+        let layers = addons.layers_in(installation_id).map_err(FixError::store)?;
+        if layers.iter().any(AddonLayer::unfinished) {
+            return Err(FixError::Unfinished(
+                "an add-on was cut short in this game".to_owned(),
+            ));
+        }
+        Ok(layers
+            .iter()
+            .flat_map(AddonLayer::folders)
+            .cloned()
+            .collect())
+    }
+
     /// The folder the installation is played from, for a fix applied to it.
     fn root(&self, installation_id: &InstallationId) -> Result<String, FixError> {
         self.preparations
@@ -1022,8 +980,8 @@ pub fn place(
     installed: &[InstalledEntry],
     launchers: &[GameFileChange],
 ) -> Result<FixPlacement, FixDecline> {
-    let tree = Tree::new(installed);
-    let bases = bases(start, &tree)?;
+    let tree = InstalledTree::new(installed);
+    let bases = tree.start_folders(start).ok_or(FixDecline::StartMissing)?;
     let scores = bases
         .iter()
         .map(|base| {
@@ -1055,9 +1013,10 @@ pub fn place(
         }
     };
     let base = &bases[chosen];
+    let launchers = LauncherPaths::new(launchers);
     let files = zip
         .iter()
-        .map(|file| place_file(&tree, base, file, launchers))
+        .map(|file| place_file(&tree, base, file, &launchers))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(FixPlacement {
         base: (!base.is_empty())
@@ -1068,154 +1027,26 @@ pub fn place(
     })
 }
 
-/// The installed spelling of the root (`""`) and of each folder on the way
-/// to the start program's folder, which must be installed as they are named.
-fn bases(start: &RelativePath, tree: &Tree<'_>) -> Result<Vec<String>, FixDecline> {
-    let parts = start.as_str().split('/').collect::<Vec<_>>();
-    let mut bases = vec![String::new()];
-    for (index, part) in parts.iter().enumerate() {
-        let path = joined(bases.last().map_or("", String::as_str), part);
-        let expected = if index + 1 == parts.len() {
-            InstalledEntryKind::File
-        } else {
-            InstalledEntryKind::Folder
-        };
-        if tree.exact(&path).map(|entry| entry.kind) != Some(expected) {
-            return Err(FixDecline::StartMissing);
-        }
-        if expected == InstalledEntryKind::Folder {
-            bases.push(path);
-        }
-    }
-    Ok(bases)
-}
-
+/// Where a file of the zip goes in the folder `base`.
 fn place_file(
-    tree: &Tree<'_>,
+    tree: &InstalledTree<'_>,
     base: &str,
     file: &FixFile,
-    launchers: &[GameFileChange],
+    launchers: &LauncherPaths,
 ) -> Result<PlacedFile, FixDecline> {
-    let (to, replaces) = match tree.find(base, file.path.as_str()) {
-        Found::Entry(entry) if entry.kind == InstalledEntryKind::File => {
-            (entry.path.as_str().to_owned(), true)
-        }
-        Found::Entry(entry) => return Err(FixDecline::NotAFile(entry.path.clone())),
-        Found::Blocked(entry) => return Err(FixDecline::InTheWay(entry.path.clone())),
-        Found::Clash(path) => return Err(FixDecline::CaseClash(path)),
-        Found::Absent { at, rest } => (joined(&at, &rest), false),
-    };
-    if launchers.iter().any(|change| launchers_own(change, &to))
-        || to.split('/').any(|part| {
-            LAUNCHER_FOLDERS
-                .iter()
-                .any(|folder| part.eq_ignore_ascii_case(folder))
-        })
-    {
-        return Err(FixDecline::LaunchersOwn(to));
-    }
+    let target = tree
+        .target(base, &file.path, launchers)
+        .map_err(|refusal| match refusal {
+            TargetRefusal::NotAFile(path) => FixDecline::NotAFile(path),
+            TargetRefusal::InTheWay(path) => FixDecline::InTheWay(path),
+            TargetRefusal::CaseClash(path) => FixDecline::CaseClash(path),
+            TargetRefusal::LaunchersOwn(path) => FixDecline::LaunchersOwn(path),
+        })?;
     Ok(PlacedFile {
         from: file.path.clone(),
-        to: RelativePath::parse(to).map_err(|_| FixDecline::StartMissing)?,
-        replaces,
+        to: target.to,
+        replaces: target.replaces,
     })
-}
-
-/// Whether `path` is a file the launcher added, or lies in a folder it
-/// added or at a path whose game file it moved away.
-fn launchers_own(change: &GameFileChange, path: &str) -> bool {
-    let path = path.to_lowercase();
-    let within = |folder: &RelativePath| {
-        let folder = folder.as_str().to_lowercase();
-        path == folder || path.starts_with(&format!("{folder}/"))
-    };
-    match &change.kind {
-        GameFileChangeKind::Added => within(&change.path),
-        GameFileChangeKind::Moved { to } => within(&change.path) || within(to),
-        GameFileChangeKind::Unpacked { .. } => path == change.path.as_str().to_lowercase(),
-        GameFileChangeKind::Changed { .. } | GameFileChangeKind::Patched { .. } => false,
-    }
-}
-
-fn joined(folder: &str, rest: &str) -> String {
-    if folder.is_empty() {
-        rest.to_owned()
-    } else {
-        format!("{folder}/{rest}")
-    }
-}
-
-/// The installed entries by folder and lower-case name.
-struct Tree<'a> {
-    by_path: HashMap<&'a str, &'a InstalledEntry>,
-    children: HashMap<&'a str, HashMap<String, Vec<&'a InstalledEntry>>>,
-}
-
-enum Found<'a> {
-    /// The whole path is installed, as this entry.
-    Entry(&'a InstalledEntry),
-    /// Installed up to the folder `at` (`""` for the root); `rest` is not.
-    Absent { at: String, rest: String },
-    /// A part on the way is installed as a file or a link.
-    Blocked(&'a InstalledEntry),
-    /// A part fits more than one installed name.
-    Clash(String),
-}
-
-impl<'a> Tree<'a> {
-    fn new(installed: &'a [InstalledEntry]) -> Self {
-        let mut by_path = HashMap::new();
-        let mut children: HashMap<&str, HashMap<String, Vec<&InstalledEntry>>> = HashMap::new();
-        for entry in installed {
-            let path = entry.path.as_str();
-            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-            by_path.insert(path, entry);
-            children
-                .entry(folder)
-                .or_default()
-                .entry(name.to_lowercase())
-                .or_default()
-                .push(entry);
-        }
-        Self { by_path, children }
-    }
-
-    fn exact(&self, path: &str) -> Option<&'a InstalledEntry> {
-        self.by_path.get(path).copied()
-    }
-
-    /// Follows `path` from the installed folder `base`, part by part.
-    fn find(&self, base: &str, path: &str) -> Found<'a> {
-        let parts = path.split('/').collect::<Vec<_>>();
-        let mut at = base.to_owned();
-        let mut index = 0;
-        loop {
-            let part = parts[index];
-            let fitting = self
-                .children
-                .get(at.as_str())
-                .and_then(|names| names.get(&part.to_lowercase()))
-                .map_or(&[][..], Vec::as_slice);
-            let entry = match fitting {
-                [] => {
-                    return Found::Absent {
-                        at,
-                        rest: parts[index..].join("/"),
-                    };
-                }
-                [entry] => *entry,
-                _ => return Found::Clash(joined(&at, part)),
-            };
-            index += 1;
-            if index == parts.len() {
-                return Found::Entry(entry);
-            }
-            if entry.kind != InstalledEntryKind::Folder {
-                return Found::Blocked(entry);
-            }
-            at = entry.path.as_str().to_owned();
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1233,6 +1064,7 @@ mod tests {
             PackageSourceSetKind, PreparedPackageInstallation, SourceArtifact, SourceArtifactKind,
         },
         scanner::ScanEntryId,
+        translation::GameFileChangeKind,
     };
 
     use super::*;
@@ -1684,14 +1516,6 @@ mod tests {
                 _ => Err("a link".to_owned()),
             }
         }
-        fn installed(&self, root: &str) -> Result<Vec<InstalledEntry>, String> {
-            assert_eq!(root, "/library/RJ01");
-            Ok(self.installed.clone())
-        }
-        fn aside_root(&self, root: &str, operation_id: &str) -> Result<String, String> {
-            assert_eq!(root, "/library/RJ01");
-            Ok(format!("/library/.dla-fix-{operation_id}"))
-        }
         fn stage(
             &self,
             _root: &str,
@@ -1701,6 +1525,17 @@ mod tests {
             _files: &[PlacedFile],
         ) -> Result<Vec<FileHash>, String> {
             unreachable!("nothing is written in these tests")
+        }
+    }
+
+    impl GameFileMoves for Files {
+        fn installed(&self, root: &str) -> Result<Vec<InstalledEntry>, String> {
+            assert_eq!(root, "/library/RJ01");
+            Ok(self.installed.clone())
+        }
+        fn aside_root(&self, root: &str, operation_id: &str) -> Result<String, String> {
+            assert_eq!(root, "/library/RJ01");
+            Ok(format!("/library/.dla-fix-{operation_id}"))
         }
         fn hash(
             &self,

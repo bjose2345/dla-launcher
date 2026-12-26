@@ -1,37 +1,31 @@
-import {
-  ArrowRight,
-  CircleDashed,
-  History,
-  Sparkles,
-  type LucideIcon,
-} from "lucide-react";
 import type { ReactNode } from "react";
 
 import type { CatalogWork } from "../catalog";
 import { usePresentation } from "../../preferences/PresentationProvider";
-import { launchActionMessageKey } from "../../i18n/domainLabels";
-import { formatDateTime } from "../../i18n/formatters";
 import type { MessageKey } from "../../preferences/preferences";
 import { LibraryArtwork } from "./LibraryArtwork";
 import { LibraryCoverFlags } from "./LibraryCoverFlags";
 import type { ManageTab } from "./LibraryManageDrawer";
 import { LibraryWorkMenu } from "./LibraryWorkMenu";
 import { ContentCarousel } from "../../carousel/ContentCarousel";
-import { isReaderAction } from "./ReaderProvider";
+import { LaunchIcon, launchLabelKey } from "./LibraryEntryAction";
 import {
+  dayLabel,
+  lastPlayedDay,
+  launchTotalsByInstallation,
   libraryContentKind,
-  libraryDisplayCreator,
   libraryDisplayTitle,
+  resumePercent,
   resumePlaceLabel,
+  shortDate,
 } from "./libraryHome";
+import { playTimeLabel } from "./LibraryPlayTime";
 import { addonPrimaryAction } from "./addons";
 import { effectiveIdentity } from "./libraryPresentation";
 import { useOwnWork } from "./ownWorkDetails";
-import {
-  installationPrimaryAction,
-  mediaActionMessageKey,
-} from "./mediaSession";
+import { installationPrimaryAction } from "./mediaSession";
 import type {
+  AddonRelationType,
   Installation,
   LaunchActionKind,
   LibraryRecentActivity,
@@ -46,8 +40,14 @@ interface LibraryShelvesProps {
   preparedByInstallation: Map<string, PreparedPackageInstallation | null>;
   inLens: (installationId: string) => boolean;
   blockedExecutableInstallations: ReadonlySet<string>;
-  /** The entries whose work is an add-on, which start only what the player chose (ADR 0106). */
-  addonInstallations?: ReadonlySet<string>;
+  /** What each add-on is; add-ons start only what the player chose (ADR 0106). */
+  addonTypes?: ReadonlyMap<string, AddonRelationType>;
+  /** The add-ons that are in their game, each with the installation of the game. */
+  addonsInGames?: ReadonlyMap<string, string>;
+  /** The game each add-on stands with, where the page shows that game. */
+  gamesOfAddons?: ReadonlyMap<string, string>;
+  /** The game an add-on that is in it plays, by the add-on's installation. */
+  gamesPlayed?: ReadonlyMap<string, { installationId: string; title: string }>;
   /** The work shown in the featured spot, marked on its card. */
   selectedId?: string | null;
   onSelect: (installationId: string) => void;
@@ -60,8 +60,8 @@ interface LibraryShelvesProps {
 interface ShelfDefinition {
   key: string;
   title: MessageKey;
-  help: MessageKey;
-  icon: LucideIcon;
+  /** Wide cards with the place and Resume in sight, instead of covers with their words on them. */
+  wide?: boolean;
   content: ReactNode[];
 }
 
@@ -71,7 +71,10 @@ export function LibraryShelves({
   preparedByInstallation,
   inLens,
   blockedExecutableInstallations,
-  addonInstallations,
+  addonTypes,
+  addonsInGames,
+  gamesOfAddons,
+  gamesPlayed,
   selectedId,
   onSelect,
   onActivate,
@@ -79,9 +82,10 @@ export function LibraryShelves({
   onOpenWork,
   onBrowse,
 }: LibraryShelvesProps) {
-  const { locale, t } = usePresentation();
+  const { locale, showPlayTime, t } = usePresentation();
   const own = useOwnWork();
-  const addon = (installation: Installation) => addonInstallations?.has(installation.id) ?? false;
+  const totals = launchTotalsByInstallation(shelves.launchTotals);
+  const addon = (installation: Installation) => addonTypes?.has(installation.id) ?? false;
   const opensFolder = (installation: Installation, action: LaunchActionKind | null) => (
     action === null && addon(installation) && installation.status === "ready" && Boolean(onBrowse)
   );
@@ -89,27 +93,34 @@ export function LibraryShelves({
     installation: Installation,
     key: string,
     card: ReactNode,
-    launch: { action: LaunchActionKind | null; disabled: boolean },
+    launch: { action: LaunchActionKind | null; disabled: boolean; resume?: boolean },
   ) => {
     const work = workForInstallation(installation, workByCode);
-    const actionLabel = t(launchLabelKey(launch.action, opensFolder(installation, launch.action)));
-    const label = t("library.launchFor", {
+    const game = launch.action === null ? gamesPlayed?.get(installation.id) : undefined;
+    const inFolder = !game && opensFolder(installation, launch.action);
+    const shownAction = game ? "launch_executable" : launch.action;
+    const actionLabel = t(launch.resume ? "library.home.resume" : launchLabelKey(shownAction, inFolder));
+    const label = game ? t("addon.game.play", { base: game.title }) : t("library.launchFor", {
       action: actionLabel,
       title: libraryDisplayTitle(installation, work, locale !== "ja-JP"),
     });
     return (
-      <div className="library-shelf-item" key={key}>
+      <div
+        className={launch.resume ? "library-shelf-item is-wide" : "library-shelf-item"}
+        data-library-kind={libraryContentKind(installation, launch.action)}
+        key={key}
+      >
         {card}
         <button
           className="library-shelf-card-launch"
           type="button"
           aria-label={label}
           title={label}
-          disabled={launch.disabled}
+          disabled={launch.disabled || (game !== undefined && blockedExecutableInstallations.has(game.installationId))}
           onClick={() => onActivate(installation.id, launch.action)}
         >
-          <span className="library-shelf-card-launch-label" aria-hidden="true">{actionLabel}</span>
-          <ArrowRight aria-hidden="true" />
+          <LaunchIcon action={shownAction} opensFolder={inFolder} />
+          <span aria-hidden="true">{actionLabel}</span>
         </button>
         <LibraryWorkMenu
           className="library-shelf-item-menu"
@@ -125,198 +136,131 @@ export function LibraryShelves({
     );
   };
   const installations = new Map(shelves.installations.map((installation) => [installation.id, installation]));
-  const recent = shelves.recent.flatMap((activity) => {
-    const installation = installations.get(activity.installationId);
-    return installation && inLens(installation.id) ? [{ activity, installation }] : [];
-  });
-  const unfinished = resolveResumes(shelves.unfinished, installations).filter(({ installation }) => (
+  const started = resolveResumes(shelves.unfinished, installations).filter(({ installation }) => (
     inLens(installation.id)
   ));
+  const continued = new Set(started.map(({ installation }) => installation.id));
+  const recent = shelves.recent.flatMap((activity) => {
+    const installation = installations.get(activity.installationId);
+    return installation && inLens(installation.id) && !continued.has(installation.id)
+      ? [{ activity, installation }]
+      : [];
+  });
   const neverLaunched = shelves.neverLaunched.flatMap((installationId) => {
     const installation = installations.get(installationId);
-    return installation && inLens(installation.id) ? [installation] : [];
+    // An add-on is found with its game: on its card, in the list and in the grid.
+    return installation && inLens(installation.id) && !gamesOfAddons?.has(installation.id) ? [installation] : [];
   });
+  const recentFact = (activity: LibraryRecentActivity) => {
+    if (activity.active) return <b>{t("library.launchStatus.running")}</b>;
+    const day = dayLabel(activity.occurredAt, locale, t);
+    const played = showPlayTime ? totals.get(activity.installationId) : undefined;
+    return played ? `${playTimeLabel(played.totalDurationMs, t)} · ${day}` : day;
+  };
+  const addedFact = ({ discoveredAt }: Installation) => {
+    const day = lastPlayedDay(discoveredAt, new Date());
+    return day === "today"
+      ? t("library.shelf.addedToday")
+      : day === "yesterday"
+        ? t("library.shelf.addedYesterday")
+        : t("library.shelf.addedOn", { date: shortDate(discoveredAt, locale) });
+  };
+  const cardOf = (installation: Installation, action: LaunchActionKind | null, more: {
+    fact: ReactNode;
+    resume?: MediaResume;
+  }) => (
+    <ShelfCard
+      installation={installation}
+      action={action}
+      work={workForInstallation(installation, workByCode)}
+      addonType={addonTypes?.get(installation.id)}
+      inGame={addonsInGames?.has(installation.id)}
+      selected={selectedId === installation.id}
+      onSelect={() => onSelect(installation.id)}
+      {...more}
+    />
+  );
   const definitions: ShelfDefinition[] = [
+    {
+      key: "continue",
+      title: "library.shelf.continue",
+      wide: true,
+      content: started.map(({ resume, installation }) => withMenu(
+        installation,
+        `${installation.id}:${resume.action}`,
+        cardOf(installation, resume.action, {
+          fact: resumePlaceLabel(resume.action, resume.relativePath, resume.positionMs, resume.durationMs, t),
+          resume,
+        }),
+        { action: resume.action, disabled: false, resume: true },
+      )),
+    },
     {
       key: "recent",
       title: "library.shelf.recent",
-      help: "library.shelf.recentHelp",
-      icon: History,
-      content: recent.map(({ activity, installation }) => withMenu(installation, installation.id, (
-        <RecentShelfCard
-          activity={activity}
-          installation={installation}
-          work={workForInstallation(installation, workByCode)}
-          locale={locale}
-          selected={selectedId === installation.id}
-          onSelect={() => onSelect(installation.id)}
-        />
-      ), {
-        action: addon(installation) ? addonPrimaryAction(installation) : activity.action,
-        disabled: blockedExecutableInstallations.has(installation.id)
-          || (activity.kind === "executable_launch" && activity.active),
-      })),
+      content: recent.map(({ activity, installation }) => {
+        const action = addon(installation) ? addonPrimaryAction(installation) : activity.action;
+        return withMenu(
+          installation,
+          installation.id,
+          cardOf(installation, action, { fact: recentFact(activity) }),
+          {
+            action,
+            disabled: blockedExecutableInstallations.has(installation.id)
+              || (activity.kind === "executable_launch" && activity.active),
+          },
+        );
+      }),
     },
     {
       key: "never-launched",
       title: "library.shelf.neverLaunched",
-      help: "library.shelf.neverLaunchedHelp",
-      icon: Sparkles,
       content: neverLaunched.map((installation) => {
         const action = addon(installation)
           ? addonPrimaryAction(installation)
           : installationPrimaryAction(installation, preparedByInstallation.get(installation.id));
-        return withMenu(installation, installation.id, (
-          <NeverLaunchedShelfCard
-            installation={installation}
-            action={action}
-            opensFolder={opensFolder(installation, action)}
-            work={workForInstallation(installation, workByCode)}
-            selected={selectedId === installation.id}
-            onSelect={() => onSelect(installation.id)}
-          />
-        ), { action, disabled: blockedExecutableInstallations.has(installation.id) });
+        return withMenu(
+          installation,
+          installation.id,
+          cardOf(installation, action, { fact: addedFact(installation) }),
+          { action, disabled: blockedExecutableInstallations.has(installation.id) },
+        );
       }),
-    },
-    {
-      key: "unfinished",
-      title: "library.shelf.unfinished",
-      help: "library.shelf.unfinishedHelp",
-      icon: CircleDashed,
-      content: unfinished.map(({ resume, installation }) => withMenu(installation, `${installation.id}:${resume.action}`, (
-        <ResumeShelfCard
-          installation={installation}
-          resume={resume}
-          work={workForInstallation(installation, workByCode)}
-          selected={selectedId === installation.id}
-          onSelect={() => onSelect(installation.id)}
-        />
-      ), { action: resume.action, disabled: false })),
     },
   ];
 
   return (
     <section className="library-shelves" aria-label={t("library.shelves")}>
       {definitions.filter((definition) => definition.content.length > 0).map((definition) => (
-        <LibraryShelf definition={definition} key={definition.key} />
+        <section className={definition.wide ? "library-shelf is-wide" : "library-shelf"} key={definition.key}>
+          <h2>{t(definition.title)}</h2>
+          <ContentCarousel label={t(definition.title)}>{definition.content}</ContentCarousel>
+        </section>
       ))}
     </section>
   );
 }
 
-function LibraryShelf({ definition }: { definition: ShelfDefinition }) {
-  const { t } = usePresentation();
-  const Icon = definition.icon;
-  return (
-    <section className="library-shelf">
-      <header className="library-shelf-heading">
-        <span className="library-shelf-icon"><Icon aria-hidden="true" /></span>
-        <div>
-          <h2>{t(definition.title)}</h2>
-          <p>{t(definition.help)}</p>
-        </div>
-      </header>
-      <ContentCarousel label={t(definition.title)}>{definition.content}</ContentCarousel>
-    </section>
-  );
-}
-
-function RecentShelfCard({
-  activity,
-  installation,
-  work,
-  locale,
-  selected,
-  onSelect,
-}: {
-  activity: LibraryRecentActivity;
-  installation: Installation;
-  work?: CatalogWork;
-  locale: string;
-  selected: boolean;
-  onSelect: () => void;
-}) {
-  const { t } = usePresentation();
-  const label = activity.kind === "media_session" && activity.action
-    ? t(mediaActionMessageKey(activity.action))
-    : t("library.shelf.launched");
-  const own = useOwnWork();
-  const kind = libraryContentKind(installation, activity.action);
-  const title = libraryDisplayTitle(installation, work, locale !== "ja-JP");
-  const creator = libraryDisplayCreator(work, locale !== "ja-JP", own.details(installation.id));
-  return (
-    <button className="library-shelf-card" type="button" aria-current={selected || undefined} onClick={onSelect}>
-      <span className="library-shelf-card-art">
-        <LibraryArtwork kind={kind} title={title} work={work} cover={own.coverUrl(installation.id)} />
-        <span className="library-shelf-card-overlay" aria-hidden="true" />
-        <LibraryCoverFlags kind={kind} code={effectiveIdentity(installation)} />
-        <span className="library-shelf-card-kicker">
-          {label}
-          {activity.active ? <b>{t("library.shelf.active")}</b> : null}
-        </span>
-      </span>
-      <strong>{title}</strong>
-      <code>{creator}</code>
-      <span className="library-shelf-card-footer">
-        <time dateTime={activity.occurredAt}>{formatDateTime(activity.occurredAt, locale)}</time>
-      </span>
-    </button>
-  );
-}
-
-function ResumeShelfCard({
-  installation,
-  resume,
-  work,
-  selected,
-  onSelect,
-}: {
-  installation: Installation;
-  resume: MediaResume;
-  work?: CatalogWork;
-  selected: boolean;
-  onSelect: () => void;
-}) {
-  const { locale, t } = usePresentation();
-  const own = useOwnWork();
-  const percent = shelfResumePercent(resume);
-  const kind = libraryContentKind(installation, resume.action);
-  const title = libraryDisplayTitle(installation, work, locale !== "ja-JP");
-  const creator = libraryDisplayCreator(work, locale !== "ja-JP", own.details(installation.id));
-  return (
-    <button className="library-shelf-card" type="button" aria-current={selected || undefined} onClick={onSelect}>
-      <span className="library-shelf-card-art">
-        <LibraryArtwork kind={kind} title={title} work={work} cover={own.coverUrl(installation.id)} />
-        <span className="library-shelf-card-overlay" aria-hidden="true" />
-        <LibraryCoverFlags kind={kind} code={effectiveIdentity(installation)} />
-        <span className="library-shelf-card-kicker">{t(mediaActionMessageKey(resume.action))}</span>
-      </span>
-      <strong>{title}</strong>
-      <code>{creator}</code>
-      {percent === null ? null : (
-        <span className="library-shelf-progress" aria-label={t("library.shelf.progress", { percent })}>
-          <i style={{ width: `${percent}%` }} />
-        </span>
-      )}
-      <span className="library-shelf-card-footer">
-        <span>{formatResumePosition(resume, t)}</span>
-      </span>
-    </button>
-  );
-}
-
-function NeverLaunchedShelfCard({
+/** A work on a shelf, chosen for the featured spot by a click: its cover, its title and one fact. */
+function ShelfCard({
   installation,
   action,
-  opensFolder,
   work,
+  fact,
+  resume,
+  addonType,
+  inGame,
   selected,
   onSelect,
 }: {
   installation: Installation;
   action: LaunchActionKind | null;
-  opensFolder: boolean;
   work?: CatalogWork;
+  fact: ReactNode;
+  /** Where a started work stands, for a wide card. */
+  resume?: MediaResume;
+  addonType?: AddonRelationType;
+  inGame?: boolean;
   selected: boolean;
   onSelect: () => void;
 }) {
@@ -324,28 +268,26 @@ function NeverLaunchedShelfCard({
   const own = useOwnWork();
   const kind = libraryContentKind(installation, action);
   const title = libraryDisplayTitle(installation, work, locale !== "ja-JP");
-  const creator = libraryDisplayCreator(work, locale !== "ja-JP", own.details(installation.id));
+  const percent = resume ? resumePercent(resume) : null;
   return (
-    <button className="library-shelf-card" type="button" aria-current={selected || undefined} onClick={onSelect}>
+    <button className="library-shelf-card" type="button" title={title} aria-current={selected || undefined} onClick={onSelect}>
       <span className="library-shelf-card-art">
         <LibraryArtwork kind={kind} title={title} work={work} cover={own.coverUrl(installation.id)} />
-        <span className="library-shelf-card-overlay" aria-hidden="true" />
-        <LibraryCoverFlags kind={kind} code={effectiveIdentity(installation)} />
-        <span className="library-shelf-card-kicker">{t("library.shelf.ready")}</span>
+        {resume ? null : <span className="library-shelf-card-overlay" aria-hidden="true" />}
+        <LibraryCoverFlags kind={kind} code={effectiveIdentity(installation)} addonType={addonType} inGame={inGame} />
       </span>
-      <strong>{title}</strong>
-      <code>{creator}</code>
-      <span className="library-shelf-card-footer">
-        <span>{t(launchLabelKey(action, opensFolder))}</span>
+      <span className="library-shelf-card-copy">
+        <strong>{title}</strong>
+        <span className="library-shelf-card-fact">{fact}</span>
+        {percent === null ? null : (
+          <span className="library-shelf-progress" aria-label={t("library.shelf.progress", { percent })}>
+            <span className="library-bar"><i style={{ width: `${percent}%` }} /></span>
+            <b aria-hidden="true">{percent}%</b>
+          </span>
+        )}
       </span>
     </button>
   );
-}
-
-function launchLabelKey(action: LaunchActionKind | null, opensFolder = false): MessageKey {
-  if (action === "launch_executable") return "detail.play";
-  if (action) return mediaActionMessageKey(action);
-  return opensFolder ? "addon.openFolder" : "library.setUp";
 }
 
 function workForInstallation(
@@ -364,32 +306,4 @@ function resolveResumes(
     const installation = installations.get(resume.installationId);
     return installation ? [{ resume, installation }] : [];
   });
-}
-
-export function shelfResumePercent(resume: MediaResume): number | null {
-  if (resume.durationMs === null || resume.durationMs <= 0) return null;
-  return Math.round(Math.max(0, Math.min(100, (resume.positionMs / resume.durationMs) * 100)));
-}
-
-function formatResumePosition(
-  resume: MediaResume,
-  t: ReturnType<typeof usePresentation>["t"],
-): string {
-  if (resume.durationMs === null || resume.durationMs <= 0) {
-    return t(launchActionMessageKey(resume.action));
-  }
-  if (isReaderAction(resume.action)) {
-    return resumePlaceLabel(resume.action, resume.relativePath, resume.positionMs, resume.durationMs, t);
-  }
-  return `${formatMilliseconds(resume.positionMs)} / ${formatMilliseconds(resume.durationMs)}`;
-}
-
-function formatMilliseconds(value: number): string {
-  const totalSeconds = Math.max(0, Math.floor(value / 1_000));
-  const hours = Math.floor(totalSeconds / 3_600);
-  const minutes = Math.floor((totalSeconds % 3_600) / 60);
-  const seconds = totalSeconds % 60;
-  return hours > 0
-    ? `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
-    : `${minutes}:${String(seconds).padStart(2, "0")}`;
 }

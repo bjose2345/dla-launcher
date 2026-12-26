@@ -1,0 +1,16 @@
+{
+  "addon": "RJ01426940",
+  "base": "RJ01162016",
+  "revision": 1,
+  "days": [
+    "2025-08-28"
+  ],
+  "put": [
+    {
+      "files": "83e9e5fc3d20297ab06499d93f3ff65e39598ae8dd3c7a4345fff2a5cadbd932",
+      "count": 1517,
+      "bytes": 504072957,
+      "into": ""
+    }
+  ]
+}

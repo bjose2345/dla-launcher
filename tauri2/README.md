@@ -8,6 +8,7 @@ src-tauri/    Tauri composition root, commands, configuration, and assets
 ui/           Thin frontend gateway and router around shared/ui
 scripts/      Sidecar builds, platform verification, Android release tooling
 patches/      Changes the bundled Linux gamescope is built with
+sidecars/     Bundled programs with a Cargo workspace of their own (the mini player)
 tests/        Synthetic native test applications
 ```
 

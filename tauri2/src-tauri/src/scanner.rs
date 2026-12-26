@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Condvar, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -27,6 +27,9 @@ use dla_domain::scanner::ScanPurpose;
 use dla_scanner::ApprovedScanRoot;
 #[cfg(desktop)]
 use std::path::Path;
+
+#[cfg(desktop)]
+use crate::operation::CANCELLATION_CHECK;
 
 pub const SCAN_PROGRESS_EVENT: &str = "scanner-progress";
 
@@ -81,6 +84,7 @@ pub struct ScanController {
     access: Arc<ScanAccessRegistry>,
     preferences: Arc<ScanRootPreferenceService>,
     slot: Mutex<ScanSlot>,
+    slot_freed: Condvar,
 }
 
 impl ScanController {
@@ -96,6 +100,7 @@ impl ScanController {
             access,
             preferences,
             slot: Mutex::new(ScanSlot::default()),
+            slot_freed: Condvar::new(),
         }
     }
 
@@ -188,6 +193,7 @@ impl ScanController {
         };
         let mut slot = self.lock_slot()?;
         slot.checking = None;
+        self.slot_freed.notify_all();
         match changed {
             Ok(true) if !checking.is_cancelled() => {}
             Ok(false) => {
@@ -250,8 +256,7 @@ impl ScanController {
                 );
                 break prepared;
             }
-            drop(slot);
-            std::thread::sleep(Duration::from_millis(500));
+            drop(self.slot_freed.wait_timeout(slot, CANCELLATION_CHECK));
         };
         let session_id = prepared.session.id.clone();
         let result = self.service.execute(
@@ -263,6 +268,7 @@ impl ScanController {
         );
         if let Ok(mut slot) = self.slot.lock() {
             slot.scans.remove(&session_id);
+            self.slot_freed.notify_all();
         }
         result
     }
@@ -373,6 +379,7 @@ impl ScanController {
         match self.slot.lock() {
             Ok(mut slot) => {
                 slot.scans.remove(&session_id);
+                self.slot_freed.notify_all();
             }
             Err(error) => log::error!("could not release library scan {session_id:?}: {error}"),
         }
@@ -785,5 +792,52 @@ mod tests {
         fixture.hold(false);
         fixture.wait_idle();
         assert_eq!(fixture.status(&scan), ScanStatus::Completed);
+    }
+
+    #[test]
+    fn an_install_scan_starts_as_soon_as_the_scan_before_it_ends_unless_it_was_cancelled() {
+        let fixture = Fixture::new();
+        fixture.hold(true);
+        let first = fixture.scan(&fixture.other_folder);
+        let cancelled = CancellationToken::<()>::default();
+        cancelled.cancel();
+        assert!(matches!(
+            fixture
+                .controller
+                .scan_folder_now(&fixture.other_folder, &cancelled),
+            Err(ScannerError::InvalidRequest(_))
+        ));
+        let asked_at = Instant::now();
+        let late = CancellationToken::<()>::default();
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                fixture
+                    .controller
+                    .scan_folder_now(&fixture.other_folder, &late)
+            });
+            thread::sleep(Duration::from_millis(20));
+            late.cancel();
+            assert!(waiting.join().expect("the wait").is_err());
+        });
+        assert!(asked_at.elapsed() < CANCELLATION_CHECK * 4);
+        assert_eq!(fixture.status(&first), ScanStatus::Running);
+
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                let scan = fixture
+                    .controller
+                    .scan_folder_now(&fixture.other_folder, &CancellationToken::<()>::default())
+                    .expect("install scan");
+                (scan, Instant::now())
+            });
+            thread::sleep(Duration::from_millis(50));
+            let ends_at = Instant::now();
+            fixture.hold(false);
+            let (scan, ended_at) = waiting.join().expect("the wait");
+            assert_eq!(fixture.status(&scan), ScanStatus::Completed);
+            // A wait that is not woken needs `CANCELLATION_CHECK` less the 50 ms.
+            assert!(ended_at.duration_since(ends_at) < Duration::from_millis(400));
+        });
+        assert_eq!(fixture.status(&first), ScanStatus::Completed);
     }
 }

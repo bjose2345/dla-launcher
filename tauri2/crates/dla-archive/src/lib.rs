@@ -17,6 +17,8 @@ use dla_domain::{
 use encoding_rs::SHIFT_JIS;
 use zip::ZipArchive;
 
+mod addon_files;
+mod addon_folders;
 mod fix;
 mod folder_transfer;
 mod install_information;
@@ -27,7 +29,10 @@ mod rar;
 mod rar_tool;
 mod self_extractor;
 mod source;
+mod switch_files;
 
+pub use addon_files::DesktopAddonFiles;
+pub use addon_folders::DesktopAddonFolders;
 pub use fix::DesktopFixFiles;
 pub use folder_transfer::{FolderTransfer, FolderTransferError, TransferMode, TransferOutcome};
 pub use installer::DesktopPackageInstaller;

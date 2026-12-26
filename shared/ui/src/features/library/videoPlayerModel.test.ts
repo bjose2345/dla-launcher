@@ -8,15 +8,12 @@ import {
   readSubtitleStyle,
   readVideoPlayerPreferences,
   videoPlaybackFailure,
-  videoStepTarget,
   writeSubtitleStyle,
   writeVideoPlayerPreferences,
 } from "./videoPlayerModel";
 import {
   bufferedAhead,
-  seekFractionForKey,
 } from "./videoPlayerModel";
-import type { MediaSessionItem } from "./types";
 
 describe("video player model", () => {
   it("keeps one validated subtitle style for every video", () => {
@@ -96,50 +93,12 @@ describe("video player model", () => {
     });
   });
 
-  it("steps through a playlist and wraps only in repeat-all mode", () => {
-    const items = [item(2), item(7), item(9)];
-    expect(videoStepTarget(items, 7, 1, "off")?.ordinal).toBe(9);
-    expect(videoStepTarget(items, 2, -1, "off")).toBeUndefined();
-    expect(videoStepTarget(items, 2, -1, "all")?.ordinal).toBe(9);
-    expect(videoStepTarget(items, 9, 1, "all")?.ordinal).toBe(2);
-    expect(videoStepTarget([item(2)], 2, 1, "all")).toBeUndefined();
-  });
-
   it("classifies native media-element failures", () => {
     expect(videoPlaybackFailure(1)).toBeNull();
     expect(videoPlaybackFailure(2)).toBe("network");
     expect(videoPlaybackFailure(3)).toBe("decode");
     expect(videoPlaybackFailure(4)).toBe("unsupported");
   });
-});
-
-function item(ordinal: number): MediaSessionItem {
-  return {
-    ordinal,
-    installationId: "installation",
-    workCode: null,
-    relativePath: `video-${ordinal}.mp4`,
-    mediaType: "video",
-    sizeBytes: null,
-    discNumber: null,
-    trackNumber: null,
-    bonus: false,
-  };
-}
-
-describe("keyboard seek helpers", () => {
-  it("maps digit keys to deciles of the track", () => {
-    expect(seekFractionForKey("0")).toBe(0);
-    expect(seekFractionForKey("5")).toBe(0.5);
-    expect(seekFractionForKey("9")).toBeCloseTo(0.9, 5);
-  });
-
-  it("ignores anything that is not a single digit", () => {
-    expect(seekFractionForKey("k")).toBeNull();
-    expect(seekFractionForKey("")).toBeNull();
-    expect(seekFractionForKey("10")).toBeNull();
-  });
-
 });
 
 describe("bufferedAhead", () => {

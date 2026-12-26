@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -14,6 +14,7 @@ import { TranslationSettingsSection } from "./TranslationSettingsSection";
 import type {
   GameTranslationView,
   PreparationView,
+  SpeechServerAnswer,
   TranslationGateway,
   TranslationSettings,
 } from "./types";
@@ -424,7 +425,60 @@ describe("TranslationSettingsSection", () => {
     fireEvent.click(screen.getByRole("button", { name: "Test translator" }));
     expect(await screen.findByText("Doesn't work yet: the translator refused the request: HTTP 403")).toBeTruthy();
   });
+
+  it("tests the speech server with silence, keeps it when it answers, and forgets it when emptied", async () => {
+    const gateway = speechGateway();
+    vi.mocked(gateway.testSpeechServer!).mockResolvedValue({ answer: "works", seconds: 0.42 });
+    renderSettings(gateway);
+
+    const speech = within(await screen.findByRole("group", { name: "Speech server" }));
+    const address = speech.getByLabelText("Address") as HTMLInputElement;
+    expect(address.value).toBe("");
+    expect((speech.getByRole("button", { name: "Test speech server" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(address, { target: { value: " http://127.0.0.1:8000 " } });
+    fireEvent.click(speech.getByRole("button", { name: "Test speech server" }));
+
+    expect(await speech.findByText("Works · 0.4 s")).toBeTruthy();
+    expect(gateway.testSpeechServer).toHaveBeenCalledWith("http://127.0.0.1:8000", "");
+    await waitFor(() => expect(gateway.saveSpeechServer).toHaveBeenCalledWith("http://127.0.0.1:8000", ""));
+
+    fireEvent.change(address, { target: { value: "" } });
+    fireEvent.blur(address);
+    await waitFor(() => expect(gateway.saveSpeechServer).toHaveBeenLastCalledWith("", ""));
+  });
+
+  it("says in a few words why the speech server did not answer, and keeps nothing", async () => {
+    const answers: [SpeechServerAnswer, string][] = [
+      ["busy", "The speech server is busy. Try again in a moment."],
+      ["unreachable", "Can't reach the speech server. Check the address."],
+      ["refused", "The speech server said no. Check the model."],
+      ["unusable", "The speech server answered, but not with timed text."],
+    ];
+    for (const [answer, text] of answers) {
+      const gateway = speechGateway({ address: "http://127.0.0.1:8000", model: "whisper" });
+      vi.mocked(gateway.testSpeechServer!).mockResolvedValue({ answer, seconds: 1 });
+      renderSettings(gateway);
+      const speech = within(await screen.findByRole("group", { name: "Speech server" }));
+      await waitFor(() => expect((speech.getByLabelText("Model") as HTMLInputElement).value).toBe("whisper"));
+      fireEvent.click(speech.getByRole("button", { name: "Test speech server" }));
+      expect((await speech.findByRole("alert")).textContent).toBe(text);
+      expect(gateway.saveSpeechServer).not.toHaveBeenCalled();
+      cleanup();
+    }
+  });
 });
+
+function speechGateway(speech: TranslationSettings["speech"] = null): TranslationGateway {
+  const base = translationGateway({ settings: { ...settings(), speech } });
+  return {
+    ...base,
+    saveSpeechServer: vi.fn(async (address: string, model: string) => ({
+      ...settings(),
+      speech: address ? { address, model } : null,
+    })),
+    testSpeechServer: vi.fn(),
+  };
+}
 
 function renderTab(
   gateway: TranslationGateway,

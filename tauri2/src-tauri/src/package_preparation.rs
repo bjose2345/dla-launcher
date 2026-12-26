@@ -14,8 +14,8 @@ use dla_application::package_preparation::{
 use dla_domain::{
     installation::InstallationId,
     package::{
-        ArchiveRetentionPolicy, PackagePreparationCounters, PackagePreparationProgress,
-        PackagePreparationStage, PreparedPackageInstallation,
+        ArchiveRetentionPolicy, PackagePreparationProgress, PackagePreparationStage,
+        PreparedPackageInstallation,
     },
 };
 use tauri::AppHandle;
@@ -236,16 +236,6 @@ impl PackagePreparationController {
         self.operation.progress.latest()
     }
 
-    pub fn inspect_destination(
-        &self,
-        installation_id: &InstallationId,
-        destination_access_handle: &str,
-    ) -> Result<PackageDestinationPreview, PackagePreparationError> {
-        let destination_parent = self.destinations.resolve(destination_access_handle)?;
-        self.service
-            .inspect_destination(installation_id, destination_parent)
-    }
-
     /// What stands where the installation would unpack under a folder the
     /// launcher already holds, such as the install folder.
     pub fn inspect_destination_in(
@@ -255,74 +245,6 @@ impl PackagePreparationController {
     ) -> Result<PackageDestinationPreview, PackagePreparationError> {
         self.service
             .inspect_destination(installation_id, destination_parent)
-    }
-
-    pub fn start(
-        self: &Arc<Self>,
-        installation_id: InstallationId,
-        destination_access_handle: String,
-        destination_conflict_policy: PackageDestinationConflictPolicy,
-        archive_retention: ArchiveRetentionPolicy,
-    ) -> Result<PackagePreparationProgress, PackagePreparationError> {
-        let destination_parent = self.destinations.resolve(&destination_access_handle)?;
-        let operation_id = Uuid::new_v4().to_string();
-        let initial = PackagePreparationProgress {
-            operation_id: operation_id.clone(),
-            installation_id: installation_id.clone(),
-            stage: PackagePreparationStage::Queued,
-            counters: PackagePreparationCounters::default(),
-            current_path: None,
-            detail: "Package preparation queued".to_owned(),
-        };
-        let cancellation = PackagePreparationCancellationToken::default();
-        if !self
-            .operation
-            .begin(installation_id.clone(), &cancellation, &initial)
-        {
-            return Err(PackagePreparationError::AlreadyRunning);
-        }
-        log::info!(
-            target: "dla::package",
-            "event=package_preparation_started operation_id={operation_id} installation_id={}",
-            installation_id.0
-        );
-
-        let controller = Arc::clone(self);
-        tauri::async_runtime::spawn_blocking(move || {
-            let result = controller.service.execute(
-                ExecutePackagePreparationRequest {
-                    operation_id: operation_id.clone(),
-                    installation_id,
-                    destination_parent,
-                    destination_conflict_policy,
-                    archive_retention,
-                    prepared_at: dla_sqlite::current_timestamp(),
-                    update_from: None,
-                },
-                &cancellation,
-                &controller.operation.progress,
-            );
-            controller.operation.finish(
-                &operation_id,
-                result.map(|_| ()),
-                |latest, installation_id, error| PackagePreparationProgress {
-                    operation_id: operation_id.clone(),
-                    installation_id: installation_id
-                        .unwrap_or_else(|| InstallationId(String::new())),
-                    stage: if matches!(error, PackagePreparationError::Cancelled) {
-                        PackagePreparationStage::Cancelled
-                    } else {
-                        PackagePreparationStage::Failed
-                    },
-                    counters: latest
-                        .map(|progress| progress.counters.clone())
-                        .unwrap_or_default(),
-                    current_path: latest.and_then(|progress| progress.current_path.clone()),
-                    detail: error.to_string(),
-                },
-            );
-        });
-        Ok(initial)
     }
 
     /// Prepares an installation and waits for the result, taking the single
@@ -341,18 +263,13 @@ impl PackagePreparationController {
     ) -> Result<PreparedPackageInstallation, PackagePreparationError> {
         let operation_id = Uuid::new_v4().to_string();
         let cancellation = PackagePreparationCancellationToken::default();
-        loop {
-            if cancelled() {
-                return Err(PackagePreparationError::Cancelled);
-            }
-            if self
-                .operation
-                .slot
-                .claim(&operation_id, &cancellation, installation_id.clone())
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(500));
+        if !self.operation.slot.claim_when_free(
+            &operation_id,
+            &cancellation,
+            installation_id.clone(),
+            cancelled,
+        ) {
+            return Err(PackagePreparationError::Cancelled);
         }
         let finished = std::sync::atomic::AtomicBool::new(false);
         let result = std::thread::scope(|scope| {
@@ -386,10 +303,6 @@ impl PackagePreparationController {
         });
         self.operation.slot.release(&operation_id);
         result
-    }
-
-    pub fn cancel(&self, operation_id: &str) -> bool {
-        self.operation.cancel(operation_id)
     }
 
     /// Deletes what unpacks of the installation that were cut short left in

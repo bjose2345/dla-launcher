@@ -5,14 +5,18 @@ use dla_domain::scanner::{
     ScanMatchConfidence, ScanMatchDecision, ScanMatchOutcome,
 };
 
+mod audio_set;
 mod engine;
+mod file_names;
 mod install_information;
 mod media;
 mod package;
 mod package_set;
 mod unpacked_setup;
 
+pub use audio_set::{AudioSet, AudioTrack, WorkAudio, automatic_audio};
 pub use engine::detect_game_engine;
+pub use file_names::{folded_name, full_width_kana, natural_cmp};
 pub use install_information::{
     INSTALL_INFORMATION_FILE, InstallInformation, MAX_INSTALL_INFORMATION_BYTES,
     install_information_start, parse_install_information,

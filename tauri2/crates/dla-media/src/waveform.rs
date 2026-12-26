@@ -6,7 +6,10 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-use dla_application::media::{AudioWaveform, AudioWaveformReader, MediaError};
+use dla_application::{
+    media::{AudioWaveform, AudioWaveformReader, MediaError},
+    subtitle_packs::AudioDurations,
+};
 use dla_domain::installation::RelativePath;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -17,6 +20,7 @@ use symphonia::core::{
     formats::{FormatOptions, TrackType, probe::Hint},
     io::MediaSourceStream,
     meta::MetadataOptions,
+    units::{Duration, Time},
 };
 
 const CACHE_VERSION: u32 = 1;
@@ -147,6 +151,61 @@ fn write_cached(
         fs::remove_file(path)?;
     }
     fs::rename(temporary, path)
+}
+
+/// The length of an audio track, for matching a subtitle pack's tracks
+/// (ADR 0111): from the file's header, or by walking its packets without
+/// decoding them when the header does not say.
+pub struct DesktopAudioDurations;
+
+impl AudioDurations for DesktopAudioDurations {
+    fn duration_ms(&self, root_path: &str, relative_path: &RelativePath) -> Option<u64> {
+        let root = Path::new(root_path).canonicalize().ok()?;
+        let path = resolve_within(&root, Path::new(relative_path.as_str())).ok()?;
+        audio_duration(&path)
+    }
+}
+
+pub(crate) fn audio_duration(path: &Path) -> Option<u64> {
+    let stream = MediaSourceStream::new(Box::new(File::open(path).ok()?), Default::default());
+    let mut hint = Hint::new();
+    if let Some(extension) = path.extension().and_then(|extension| extension.to_str()) {
+        hint.with_extension(extension);
+    }
+    let mut format = symphonia::default::get_probe()
+        .probe(
+            &hint,
+            stream,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .ok()?;
+    let track = format.default_track(TrackType::Audio)?;
+    let (track_id, time_base) = (track.id, track.time_base?);
+    if let Some(duration) = track.duration {
+        return milliseconds(time_base.calc_duration(duration)?);
+    }
+    let mut ticks = 0_u64;
+    loop {
+        match format.next_packet() {
+            Ok(Some(packet)) if packet.track_id == track_id => {
+                ticks = ticks.saturating_add(packet.dur.get());
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(SymphoniaError::IoError(error))
+                if error.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
+                break;
+            }
+            Err(_) => return None,
+        }
+    }
+    milliseconds(time_base.calc_duration(Duration::new(ticks))?)
+}
+
+fn milliseconds(time: Time) -> Option<u64> {
+    u64::try_from(time.as_millis()).ok()
 }
 
 fn decode_waveform(path: &Path, bucket_count: u32) -> Result<AudioWaveform, MediaError> {
@@ -291,6 +350,19 @@ mod tests {
             fs::read_dir(cache_root).expect("cache directory").count(),
             1
         );
+    }
+
+    #[test]
+    fn reads_a_tracks_length_without_decoding_it() {
+        let directory = tempdir().expect("temporary directory");
+        fs::write(directory.path().join("tone.wav"), wave_fixture()).expect("wave fixture");
+        let root = directory.path().to_str().expect("utf-8 root");
+        let length = |relative: &str| {
+            DesktopAudioDurations
+                .duration_ms(root, &RelativePath::parse(relative).expect("relative path"))
+        };
+        assert_eq!(length("tone.wav"), Some(1_000));
+        assert_eq!(length("missing.wav"), None);
     }
 
     #[test]

@@ -703,10 +703,6 @@
   white-space: nowrap;
 }
 
-.catalog-view-toggle button:hover {
-  color: #e3e3e8;
-}
-
 .catalog-view-toggle button.active {
   clip-path: polygon(7px 0, 100% 0, calc(100% - 7px) 100%, 0 100%);
   background: #ebe9e6;
@@ -822,16 +818,6 @@
   text-align: left;
 }
 
-.catalog-timeline-menu button:hover {
-  background: #27272f;
-  color: #f0eff2;
-}
-
-.catalog-timeline-menu button.active {
-  background: #492933;
-  color: #f5e9ed;
-}
-
 .catalog-timeline-menu button svg {
   width: 17px;
   height: 17px;
@@ -840,10 +826,6 @@
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-width: 1.7;
-}
-
-.catalog-timeline-menu button .catalog-timeline-check {
-  color: #ef5575;
 }
 
 .catalog-view-count {
@@ -1716,6 +1698,16 @@ button.catalog-page.ellipsis {
   will-change: transform, translate;
 }
 
+.work-detail-hero[data-out-of-view] .work-hero-backdrop {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .work-hero-backdrop {
+    animation-play-state: paused;
+  }
+}
+
 @keyframes work-hero-drift {
   from {
     transform: scale(1.08) translate(0, 0);
@@ -1809,7 +1801,6 @@ button.catalog-page.ellipsis {
 }
 
 .work-hero-enter-1 { animation-delay: 220ms; }
-.work-hero-enter-2 { animation-delay: 340ms; }
 .work-hero-enter-3 { animation-delay: 460ms; }
 .work-hero-enter-4 { animation-delay: 600ms; }
 .work-hero-enter-5 { animation-delay: 740ms; }
@@ -2211,10 +2202,6 @@ button.catalog-page.ellipsis {
   gap: 14px;
   padding: 12px 0;
   border-bottom: 1px dotted #343641;
-}
-
-.work-data-panel dt {
-  color: #878a96;
 }
 
 .work-data-panel dd {

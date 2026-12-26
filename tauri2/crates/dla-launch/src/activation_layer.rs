@@ -5,6 +5,13 @@
 //! `KeRnEl32.dLl` with exactly four functions, and exactly seven data
 //! resources numbered 202 to 213. A check reads at most 2 KiB of the file.
 
+#[cfg(target_os = "linux")]
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+    time::SystemTime,
+};
 use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom},
@@ -33,6 +40,49 @@ const SUBDIRECTORY: u32 = 0x8000_0000;
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn wraps(program: &Path) -> bool {
     carries(program).unwrap_or(false)
+}
+
+/// The programs read before, until one of them is another file. The answers
+/// stay in memory: a list asks for every work each time it opens.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Default)]
+pub(crate) struct KnownPrograms(Arc<Mutex<HashMap<PathBuf, KnownProgram>>>);
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+struct KnownProgram {
+    bytes: u64,
+    modified: SystemTime,
+    wrapped: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl KnownPrograms {
+    pub(crate) fn wraps(&self, program: &Path) -> bool {
+        let Ok((bytes, modified)) = std::fs::metadata(program)
+            .and_then(|metadata| Ok((metadata.len(), metadata.modified()?)))
+        else {
+            return false;
+        };
+        let known = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = known().get(program).copied();
+        if let Some(before) = before
+            && before.bytes == bytes
+            && before.modified == modified
+        {
+            return before.wrapped;
+        }
+        let wrapped = wraps(program);
+        known().insert(
+            program.to_owned(),
+            KnownProgram {
+                bytes,
+                modified,
+                wrapped,
+            },
+        );
+        wrapped
+    }
 }
 
 /// Whether `file` is wrapped in the layer, and an error when it cannot be

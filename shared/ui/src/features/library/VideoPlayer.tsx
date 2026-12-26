@@ -8,7 +8,6 @@ import {
   Play,
   RotateCw,
   Video,
-  X,
 } from "lucide-react";
 import {
   type CSSProperties,
@@ -25,22 +24,25 @@ import { useImageSourceChain } from "../../app/useImageSourceChain";
 import { BackButton } from "../../app/BackButton";
 import { useAmbientFill } from "./useAmbientFill";
 import { usePresentation } from "../../preferences/PresentationProvider";
-import { useBoundKeys } from "../../preferences/KeyBindingsProvider";
 import { isInteractiveTarget } from "../../preferences/keyBindings";
 import {
   clampPlaybackPosition,
   clampPlaybackRate,
   restorePlaybackPosition,
-  VOLUME_WHEEL_STEP,
+  VOLUME_STEP,
 } from "./audioPlayer";
 import { assetFailureMessageKey, useMediaAssetProbe } from "./mediaAsset";
-import { useMediaPlayback, type VideoPlaybackRegistration } from "./MediaPlaybackProvider";
-import { mediaItemName } from "./mediaSession";
+import { usePlaybackPart, usePlaybackReader, type VideoPlaybackRegistration } from "./MediaPlaybackProvider";
+import { mediaItemName, stepTarget } from "./mediaSession";
 import {
   NativeVideoSurface,
   resolveNativeVideoGateway,
   type VideoPlayerGateway,
 } from "./NativeVideoSurface";
+import { useControlsReveal, usePageFullscreen } from "./playerFullscreen";
+import { giveBackKeys, seekToTenth, usePlaybackKeyHandlers, usePlayerKeys } from "./playerKeys";
+import { DEFAULT_SOUND_ROOM } from "./soundRoom";
+import { useSoundRoomEngine } from "./useSoundRoom";
 import type {
   MediaRepeatMode,
   MediaSession,
@@ -56,18 +58,14 @@ import {
   readSubtitleStyle,
   readVideoPlayerPreferences,
   videoPlaybackFailure,
-  videoStepTarget,
   writeSubtitleStyle,
   writeVideoPlayerPreferences,
   type SubtitleStyle,
   type VideoFit,
   type VideoPlaybackFailure,
   type VideoPlayerPreferences,
-  seekFractionForKey,
 } from "./videoPlayerModel";
 
-const CONTROLS_HIDE_DELAY_MS = 2_600;
-const SKIP_SECONDS = 15;
 /** How long the play or pause badge stays, as YouTube's. */
 const BADGE_MS = 500;
 
@@ -107,6 +105,7 @@ interface VideoPlayerProps {
   repeatMode: MediaRepeatMode;
   shuffle: boolean;
   saveError: string;
+  saveErrorDetail?: string;
   closing: boolean;
   posterUrls: string[];
   onChoose: (ordinal: number, autoPlay?: boolean) => void;
@@ -136,6 +135,7 @@ export function VideoPlayer({
   repeatMode,
   shuffle,
   saveError,
+  saveErrorDetail,
   closing,
   posterUrls,
   onChoose,
@@ -147,15 +147,12 @@ export function VideoPlayer({
   onBack,
 }: VideoPlayerProps) {
   const { t } = usePresentation();
-  const playback = useMediaPlayback();
-  const publishVideoPlayback = playback.publishVideoPlayback;
-  const releaseVideoPlayback = playback.releaseVideoPlayback;
+  const player = usePlaybackReader();
   const nativeGateway = useMemo(() => resolveNativeVideoGateway(gateway), [gateway]);
   // The page draws the bar unless the native surface draws its own.
   const pageChrome = !nativeGateway || gateway.nativeVideoChrome === "page";
   const rootRef = useRef<HTMLElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
-  const exitFullscreenRef = useRef<HTMLButtonElement>(null);
   // The play or pause badge a click on the picture shows, as YouTube does; a
   // native picture draws its own (the surface document, the GStreamer frame).
   const [badge, setBadge] = useState<{ kind: "play" | "pause"; nonce: number } | null>(null);
@@ -166,7 +163,6 @@ export function VideoPlayer({
   }, [badge]);
   const videoRef = useRef<HTMLVideoElement>(null);
   const ambientRef = useRef<HTMLCanvasElement>(null);
-  const hideTimerRef = useRef<number | null>(null);
   const shouldPlayRef = useRef(autoPlay);
   const playAttemptRef = useRef(0);
   const ignoreNextPauseRef = useRef(false);
@@ -185,20 +181,24 @@ export function VideoPlayer({
   const [durationSeconds, setDurationSeconds] = useState<number | null>(
     durationMs === null ? null : durationMs / 1_000,
   );
-  const [controlsVisible, setControlsVisible] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [fullscreen, setFullscreen] = useState(false);
-  const leaveFullscreenRef = useRef<() => void>(() => undefined);
-  leaveFullscreenRef.current = () => {
-    if (!fullscreen) return;
-    if (nativeGateway) {
-      void nativeGateway.controlNativeVideo({ sessionId: session.id, command: "fullscreen", enabled: false }).catch(() => undefined);
-    } else if (document.fullscreenElement) {
-      void document.exitFullscreen().catch(() => undefined);
-    }
+  // A native picture's window goes full screen through the app; the page's
+  // own picture takes the page's frame there.
+  const page = usePageFullscreen(rootRef, gateway.enterWindowFullscreen);
+  const [nativeFullscreen, setNativeFullscreen] = useState(false);
+  const fullscreen = nativeGateway ? nativeFullscreen : page.active;
+  const leaveNativeFullscreenRef = useRef<() => void>(() => undefined);
+  leaveNativeFullscreenRef.current = () => {
+    if (!nativeGateway || !nativeFullscreen) return;
+    void nativeGateway.controlNativeVideo({ sessionId: session.id, command: "fullscreen", enabled: false }).catch(() => undefined);
   };
   // Leaving the player gives the window back; nothing else of the app is fullscreen.
-  useEffect(() => () => leaveFullscreenRef.current(), []);
+  useEffect(() => () => leaveNativeFullscreenRef.current(), []);
+  const { visible: controlsVisible, reveal: revealControls } = useControlsReveal({
+    hides: playing && !drawerOpen,
+    fullscreen,
+    held: videoControlsAreHeld,
+  });
   const [subtitles, setSubtitles] = useState<NativeVideoSubtitle[]>([]);
   const [subtitleTrack, setSubtitleTrack] = useState<number | null>(null);
   const [subtitleError, setSubtitleError] = useState(false);
@@ -212,6 +212,28 @@ export function VideoPlayer({
   const currentItem = items[currentIndex];
   const source = currentItem ? gateway.mediaAssetUrl(session.id, currentItem.ordinal) : "";
   useAmbientFill(videoRef, ambientRef, nativeGateway || !preferences.ambient ? "" : `${source}:${retryVersion}`);
+  // The voice's graph with the shared equalizer and nothing else of the sound
+  // room, for the page's own element only (ADR 0126).
+  const equalizer = usePlaybackPart((playback) => playback.soundRoom.settings.equalizer);
+  const sound = useMemo(
+    () => (nativeGateway ? DEFAULT_SOUND_ROOM : { ...DEFAULT_SOUND_ROOM, equalizer }),
+    [equalizer, nativeGateway],
+  );
+  const fullLevelRef = useRef(1);
+  const { prepareToPlay, release: releaseSound } = useSoundRoomEngine({
+    audioRef: videoRef,
+    settings: sound,
+    analyserWanted: false,
+    sessionOpen: true,
+    bedOpen: false,
+    intendsToPlay: playing,
+    playing,
+    levelRef: fullLevelRef,
+  });
+  // As the element's key: each video has an element of its own.
+  useEffect(() => () => {
+    releaseSound(true);
+  }, [releaseSound, retryVersion, source]);
   const probe = useMediaAssetProbe(source, retryVersion);
   // The page's own player lists the sidecar subtitles itself; a native picture
   // reports them as it opens. The remembered label picks the first track.
@@ -264,26 +286,7 @@ export function VideoPlayer({
     }
   }, [nativeGateway, session.id]);
 
-  const clearHideTimer = useCallback(() => {
-    if (hideTimerRef.current !== null) {
-      window.clearTimeout(hideTimerRef.current);
-      hideTimerRef.current = null;
-    }
-  }, []);
-
-  const revealControls = useCallback(() => {
-    setControlsVisible(true);
-    clearHideTimer();
-    if (playing && !drawerOpen) {
-      hideTimerRef.current = window.setTimeout(() => {
-        hideTimerRef.current = null;
-        if (videoControlsAreFocused()) return;
-        setControlsVisible(false);
-      }, CONTROLS_HIDE_DELAY_MS);
-    }
-  }, [clearHideTimer, drawerOpen, playing]);
-
-  const reportProgress = useCallback((persisted = true) => {
+  const reportProgress = useCallback(() => {
     if (nativeGateway) return;
     const element = videoRef.current;
     if (!currentItem || !element || !readyRef.current) return;
@@ -293,14 +296,12 @@ export function VideoPlayer({
     const position = clampPlaybackPosition(element.currentTime, duration);
     setPositionSeconds(position);
     setDurationSeconds(duration);
-    if (persisted) {
-      onProgress(
-        currentItem.ordinal,
-        Math.round(position * 1_000),
-        duration === null ? null : Math.round(duration * 1_000),
-        element.paused ? "paused" : "active",
-      );
-    }
+    onProgress(
+      currentItem.ordinal,
+      Math.round(position * 1_000),
+      duration === null ? null : Math.round(duration * 1_000),
+      element.paused ? "paused" : "active",
+    );
   }, [currentItem, durationSeconds, nativeGateway, onProgress]);
 
   const attemptPlay = useCallback(async (fromPicture = false) => {
@@ -323,6 +324,11 @@ export function VideoPlayer({
     setPlayError("");
     try {
       if (element.ended) element.currentTime = 0;
+      const waking = prepareToPlay();
+      if (waking) {
+        await waking;
+        if (playAttemptRef.current !== attempt) return false;
+      }
       await element.play();
       if (!shouldPlayRef.current) {
         element.pause();
@@ -342,7 +348,7 @@ export function VideoPlayer({
       setPlayError(errorMessage(error));
       return false;
     }
-  }, [controlNativeVideo, nativeGateway, playbackFailure, probe.failure]);
+  }, [controlNativeVideo, nativeGateway, playbackFailure, prepareToPlay, probe.failure]);
 
   const finishPreparation = useCallback(() => {
     const element = videoRef.current;
@@ -421,7 +427,7 @@ export function VideoPlayer({
     const onWheel = (event: WheelEvent) => {
       if (isInteractiveTarget(event.target) || event.deltaY === 0) return;
       event.preventDefault();
-      setVolume(volumeRef.current + (event.deltaY < 0 ? VOLUME_WHEEL_STEP : -VOLUME_WHEEL_STEP));
+      setVolume(volumeRef.current + (event.deltaY < 0 ? VOLUME_STEP : -VOLUME_STEP));
       revealControls();
     };
     viewport.addEventListener("wheel", onWheel, { passive: false });
@@ -429,12 +435,14 @@ export function VideoPlayer({
   }, [revealControls, setVolume]);
 
   const toggleMute = useCallback(() => {
-    setPreferences((current) => {
-      const muted = !current.muted;
-      if (nativeGateway) void controlNativeVideo({ command: "muted", enabled: muted });
-      return { ...current, muted };
-    });
-  }, [controlNativeVideo, nativeGateway]);
+    if (preferences.volume <= 0) {
+      setVolume(1);
+      return;
+    }
+    const muted = !preferences.muted;
+    setPreferences((current) => ({ ...current, muted }));
+    if (nativeGateway) void controlNativeVideo({ command: "muted", enabled: muted });
+  }, [controlNativeVideo, nativeGateway, preferences.muted, preferences.volume, setVolume]);
 
   const setFit = useCallback((fit: VideoFit) => {
     setPreferences((current) => ({ ...current, fit }));
@@ -465,8 +473,10 @@ export function VideoPlayer({
     if (nativeGateway) void controlNativeVideo({ command: "subtitle_style", subtitleStyle: style });
   }, [controlNativeVideo, nativeGateway]);
 
+  const loops = repeatMode === "one" || (repeatMode === "all" && items.length === 1);
+
   const step = useCallback((direction: -1 | 1) => {
-    const next = videoStepTarget(items, currentOrdinal, direction, repeatMode);
+    const next = stepTarget(items, currentOrdinal, direction, repeatMode);
     if (next) onChoose(next.ordinal, true);
   }, [currentOrdinal, items, onChoose, repeatMode]);
 
@@ -478,22 +488,15 @@ export function VideoPlayer({
     onChoose(ordinal, true);
   }, [currentOrdinal, onChoose, seek]);
 
+  const togglePageFullscreen = page.toggle;
   const toggleFullscreen = useCallback(async () => {
-    if (nativeGateway) {
-      const enabled = !fullscreen;
-      if (await controlNativeVideo({ command: "fullscreen", enabled })) setFullscreen(enabled);
+    if (!nativeGateway) {
+      await togglePageFullscreen();
       return;
     }
-    const root = rootRef.current;
-    if (!root) return;
-    const target = root.closest<HTMLElement>(".app-frame") ?? root;
-    try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else await target.requestFullscreen();
-    } catch {
-      return;
-    }
-  }, [controlNativeVideo, fullscreen, nativeGateway]);
+    const enabled = !fullscreen;
+    if (await controlNativeVideo({ command: "fullscreen", enabled })) setNativeFullscreen(enabled);
+  }, [controlNativeVideo, fullscreen, nativeGateway, togglePageFullscreen]);
 
   const retry = useCallback(() => {
     setPlaybackFailure(null);
@@ -535,22 +538,6 @@ export function VideoPlayer({
   }, [source]);
 
   useEffect(() => {
-    revealControls();
-    return clearHideTimer;
-  }, [clearHideTimer, revealControls]);
-
-  useEffect(() => {
-    if (nativeGateway) return;
-    const onFullscreenChange = () => {
-      const root = rootRef.current;
-      const target = root?.closest<HTMLElement>(".app-frame") ?? root;
-      setFullscreen(Boolean(target && document.fullscreenElement === target));
-    };
-    document.addEventListener("fullscreenchange", onFullscreenChange);
-    return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
-  }, [nativeGateway]);
-
-  useEffect(() => {
     if (!closing) return;
     shouldPlayRef.current = false;
     if (nativeGateway) {
@@ -562,25 +549,19 @@ export function VideoPlayer({
     element?.pause();
   }, [closing, controlNativeVideo, nativeGateway]);
 
+  const playbackKeys = usePlaybackKeyHandlers(player);
   const videoHandlers = useMemo(() => ({
-    videoPlayPause: () => toggle(),
-    videoSkipBack: () => skip(-SKIP_SECONDS),
-    videoSkipForward: () => skip(SKIP_SECONDS),
-    videoVolumeUp: () => setVolume(effectiveVolume + 0.05),
-    videoVolumeDown: () => setVolume(effectiveVolume - 0.05),
-    videoMute: () => toggleMute(),
-    videoSubtitles: subtitles.length ? () => {
+    ...playbackKeys,
+    Subtitles: subtitles.length ? () => {
       const index = subtitles.findIndex((subtitle) => subtitle.index === subtitleTrack);
       setSubtitle(index < 0 ? subtitles[0]?.index ?? null : subtitles[index + 1]?.index ?? null);
     } : undefined,
-    videoFullscreen: () => void toggleFullscreen(),
-    videoNext: () => step(1),
-    videoPrevious: () => step(-1),
-  }), [
-    effectiveVolume, setSubtitle, setVolume, skip, step, subtitleTrack, subtitles,
-    toggle, toggleFullscreen, toggleMute,
-  ]);
-  useBoundKeys("video", videoHandlers, { enabled: !drawerOpen });
+    Fullscreen: () => void toggleFullscreen(),
+  }), [playbackKeys, setSubtitle, subtitleTrack, subtitles, toggleFullscreen]);
+  usePlayerKeys("video", videoHandlers, {
+    enabled: !drawerOpen,
+    onSeekTenth: (tenth) => seekToTenth(player(), tenth),
+  });
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -596,30 +577,11 @@ export function VideoPlayer({
         void toggleFullscreen();
         return;
       }
-      if (isInteractiveTarget(event.target)) return;
-      revealControls();
-      if (event.defaultPrevented) return;
-      const key = event.key.toLocaleLowerCase();
-      if (seekFractionForKey(key) !== null && durationSeconds) {
-        event.preventDefault();
-        seek(seekFractionForKey(key)! * durationSeconds);
-      }
+      if (!isInteractiveTarget(event.target)) revealControls();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [drawerOpen, durationSeconds, fullscreen, revealControls, seek, toggleFullscreen]);
-
-  // In fullscreen the dock lies over the picture outside this page, so the
-  // whole document's pointer brings the controls back.
-  useEffect(() => {
-    if (!fullscreen) return;
-    document.addEventListener("mousemove", revealControls);
-    document.addEventListener("pointerdown", revealControls);
-    return () => {
-      document.removeEventListener("mousemove", revealControls);
-      document.removeEventListener("pointerdown", revealControls);
-    };
-  }, [fullscreen, revealControls]);
+  }, [drawerOpen, fullscreen, revealControls, toggleFullscreen]);
 
   const activeSession = useMemo<MediaSession>(() => ({
     ...session,
@@ -640,12 +602,12 @@ export function VideoPlayer({
   // every render (and it renders on every published registration) do not
   // publish a new registration and loop.
   const actionsRef = useRef({
-    toggle, seek, skip, selectOrdinal, step, setVolume, setFit, setAmbient, toggleFullscreen, setSubtitle, setSubtitleStyle,
+    toggle, seek, skip, selectOrdinal, step, setVolume, toggleMute, setFit, setAmbient, toggleFullscreen, setSubtitle, setSubtitleStyle,
     controlNativeVideo, nativeGateway, onRepeatMode, onShuffle, onBack,
   });
   useEffect(() => {
     actionsRef.current = {
-      toggle, seek, skip, selectOrdinal, step, setVolume, setFit, setAmbient, toggleFullscreen, setSubtitle, setSubtitleStyle,
+      toggle, seek, skip, selectOrdinal, step, setVolume, toggleMute, setFit, setAmbient, toggleFullscreen, setSubtitle, setSubtitleStyle,
       controlNativeVideo, nativeGateway, onRepeatMode, onShuffle, onBack,
     };
   });
@@ -675,6 +637,7 @@ export function VideoPlayer({
     selectOrdinal: (ordinal: number, positionSeconds?: number) => actionsRef.current.selectOrdinal(ordinal, positionSeconds),
     step: (direction: -1 | 1) => actionsRef.current.step(direction),
     setVolume: (volume: number) => actionsRef.current.setVolume(volume),
+    toggleMute: () => actionsRef.current.toggleMute(),
     setRepeatMode: (mode: MediaRepeatMode) => actionsRef.current.onRepeatMode(mode),
     setShuffle: (next: boolean) => actionsRef.current.onShuffle(next),
     setFit: (fit: VideoFit) => actionsRef.current.setFit(fit),
@@ -691,6 +654,7 @@ export function VideoPlayer({
       const element = videoRef.current;
       if (element) element.playbackRate = clampPlaybackRate(rate);
     },
+    canEqualize: !nativeGateway,
     canPictureInPicture: !nativeGateway && document.pictureInPictureEnabled === true,
     togglePictureInPicture: () => {
       const element = videoRef.current;
@@ -710,10 +674,10 @@ export function VideoPlayer({
   ]);
 
   useEffect(() => {
-    if (registration) publishVideoPlayback(registration);
-  }, [publishVideoPlayback, registration]);
+    if (registration) player().publishVideoPlayback(registration);
+  }, [player, registration]);
 
-  useEffect(() => () => releaseVideoPlayback(session.id), [releaseVideoPlayback, session.id]);
+  useEffect(() => () => player().releaseVideoPlayback(session.id), [player, session.id]);
 
   const handleLoadedMetadata = (event: SyntheticEvent<HTMLVideoElement>) => {
     const element = event.currentTarget;
@@ -777,7 +741,7 @@ export function VideoPlayer({
   };
 
   const handleNativeState = (state: NativeVideoState) => {
-    setFullscreen(state.fullscreen);
+    setNativeFullscreen(state.fullscreen);
     setSubtitleTrack(state.subtitleTrack);
     if (state.kind === "back") {
       onBack();
@@ -824,8 +788,9 @@ export function VideoPlayer({
     }
     if (state.kind === "metadata" || state.kind === "ready") {
       // A new surface starts at normal speed; carry the chosen speed over.
-      if (state.kind === "ready" && playback.playbackRate !== 1) {
-        void controlNativeVideo({ command: "rate", value: playback.playbackRate });
+      const { playbackRate } = player();
+      if (state.kind === "ready" && playbackRate !== 1) {
+        void controlNativeVideo({ command: "rate", value: playbackRate });
       }
       readyRef.current = state.kind === "ready" || state.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
       setMediaLoading(state.kind !== "ready");
@@ -860,6 +825,12 @@ export function VideoPlayer({
       setMediaLoading(false);
       setPlaying(false);
       setHasStarted(false);
+      if (loops) {
+        shouldPlayRef.current = true;
+        void controlNativeVideo({ command: "seek", value: 0 })
+          .then(() => controlNativeVideo({ command: "play" }));
+        return;
+      }
       if (currentItem) onEnded(currentItem.ordinal);
       return;
     }
@@ -913,19 +884,21 @@ export function VideoPlayer({
       nowPlaying: t("media.nowPlaying"),
       playbackFailed: t("media.video.playbackFailed"),
       codecUnsupported: t("media.video.codecUnsupported"),
-      exitFullscreen: t("media.video.exitFullscreen"),
+      exitFullscreen: t("media.fullscreen.exit"),
       retry: t("media.video.retry"),
     },
   } : null;
 
   // The native surface cannot be drawn over, so it is told which controls lie
-  // over it in fullscreen and shows them through.
+  // over it and shows them through: the dock's menus, and in fullscreen the
+  // dock and the way out as well.
   const measureObstructions = (): NativeVideoRectangle[] => {
-    if (!fullscreen || !controlsShowing) return [];
-    // The dock's menus open beside it, over the picture as well.
-    const dock = document.querySelector(".media-dock");
+    if (fullscreen && !controlsShowing) return [];
+    const exit = fullscreen ? document.querySelector(".video-player-fullscreen-exit") : null;
+    const dock = fullscreen ? document.querySelector(".media-dock") : null;
     const menus = Array.from(document.querySelectorAll(".media-dock-menu-panel"));
-    return [exitFullscreenRef.current, dock, ...menus]
+    const notices = fullscreen ? [] : Array.from(document.querySelectorAll(".app-notices > *"));
+    return [exit, dock, ...menus, ...notices]
       .filter((element): element is Element => element !== null)
       .map((element) => ({
         bounds: element.getBoundingClientRect(),
@@ -955,20 +928,16 @@ export function VideoPlayer({
       ref={rootRef}
       onMouseMove={revealControls}
       onPointerDown={revealControls}
+      onPointerDownCapture={giveBackKeys}
       onFocusCapture={revealControls}
       onBlurCapture={revealControls}
     >
       {fullscreen && pageChrome ? (
-        <button
-          ref={exitFullscreenRef}
+        <BackButton
           className="video-player-fullscreen-exit"
-          type="button"
-          title={t("media.video.exitFullscreen")}
-          aria-label={t("media.video.exitFullscreen")}
+          label={t("media.fullscreen.exit")}
           onClick={() => void toggleFullscreen()}
-        >
-          <X aria-hidden="true" />
-        </button>
+        />
       ) : null}
       {pageChrome && !fullscreen ? <header className="video-player-topbar">
         <BackButton closing={closing} onClick={onBack} />
@@ -1002,7 +971,8 @@ export function VideoPlayer({
                   type="button"
                   aria-current={item.ordinal === currentOrdinal ? "true" : undefined}
                   onClick={() => {
-                    onChoose(item.ordinal, true);
+                    if (item.ordinal !== currentOrdinal) onChoose(item.ordinal, true);
+                    else if (!playing) toggle();
                     setDrawerOpen(false);
                   }}
                 >
@@ -1072,7 +1042,7 @@ export function VideoPlayer({
               style={cueStyle(subtitleStyle)}
               preload="metadata"
               playsInline
-              loop={repeatMode === "one" || (repeatMode === "all" && items.length === 1)}
+              loop={loops}
               onLoadedMetadata={handleLoadedMetadata}
               onCanPlay={() => {
                 setMediaLoading(false);
@@ -1087,12 +1057,11 @@ export function VideoPlayer({
               onTimeUpdate={() => reportProgress()}
               onProgress={(event) => {
                 const element = event.currentTarget;
+                // Every read of `buffered` is a new list, which can be shorter.
+                const loaded = element.buffered;
                 const ranges = Array.from(
-                  { length: element.buffered.length },
-                  (_, index) => ({
-                    start: element.buffered.start(index),
-                    end: element.buffered.end(index),
-                  }),
+                  { length: loaded.length },
+                  (_, index) => ({ start: loaded.start(index), end: loaded.end(index) }),
                 );
                 setBufferedSeconds(bufferedAhead(ranges, element.currentTime));
               }}
@@ -1143,8 +1112,12 @@ export function VideoPlayer({
         ) : null}
 
         {saveError ? (
-          <div className="video-player-save-error" role="alert">
-            <AlertTriangle aria-hidden="true" />{t("common.requestFailed", { error: saveError })}
+          <div
+            className="video-player-save-error"
+            role="alert"
+            title={saveErrorDetail ? t("common.technicalDetail", { detail: saveErrorDetail }) : undefined}
+          >
+            <AlertTriangle aria-hidden="true" />{saveError}
           </div>
         ) : null}
         </div>
@@ -1190,9 +1163,9 @@ export function settleNativeSeek(
   return settled ? { position: reported, pending: null } : { position: pending.target, pending };
 }
 
-function videoControlsAreFocused(): boolean {
-  const active = document.activeElement;
-  return active instanceof Element && Boolean(active.closest(
+/** In use while one of the bar's menus is open or the focus is on the page's own controls. */
+function videoControlsAreHeld(): boolean {
+  return document.querySelector(".media-dock-menu-panel") !== null || Boolean(document.activeElement?.closest(
     ".video-player-topbar, .video-player-drawer",
   ));
 }

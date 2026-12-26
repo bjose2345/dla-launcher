@@ -5,15 +5,20 @@ use dla_domain::{
     installation::{
         CatalogIdentity, ContentItem, ContentItemOverride, InferenceConfidence, Installation,
         InstallationDetection, InstallationId, InstallationOverrides, InstallationPlatform,
-        InstallationStatus, LaunchActionKind, LaunchCandidate, LaunchCandidateId, LaunchTarget,
+        InstallationStatus, LaunchCandidate, LaunchCandidateId, LaunchTarget,
         ManualCatalogIdentity, ManualLaunchSelection, MediaType, RelativePath, StartChooser,
     },
     package::PackageInspection,
-    scanner::{ScanMatchConfidence, ScanRootId, ScanSessionId},
+    scanner::{ScanRootId, ScanSessionId},
 };
 use rusqlite::{OptionalExtension, Row, Transaction, params, types::Type};
 
-use crate::SqliteLibraryStore;
+use crate::{
+    SqliteLibraryStore,
+    database::conversion_error,
+    launch::{action_kind, parse_action},
+    scanner::{parse_scan_match_confidence, scan_match_confidence},
+};
 
 impl InstallationStore for SqliteLibraryStore {
     fn create(&self, installation: &Installation) -> Result<(), InstallationLibraryError> {
@@ -390,7 +395,7 @@ fn insert_detection(
             .execute(params![
                 installation_id.0,
                 candidate.id.0,
-                launch_action_kind(candidate.action),
+                action_kind(candidate.action),
                 target_kind,
                 target_path,
                 json(&candidate.supported_platforms)?,
@@ -425,7 +430,7 @@ fn insert_overrides(
         Some(selection) => {
             let (target_kind, target_path) = target_parts(&selection.target);
             (
-                Some(launch_action_kind(selection.action)),
+                Some(action_kind(selection.action)),
                 Some(target_kind),
                 target_path,
             )
@@ -590,7 +595,7 @@ fn read_installation(row: &Row<'_>) -> rusqlite::Result<Installation> {
     let catalog_identity = match (work_code, confidence) {
         (Some(work_code), Some(confidence)) => Some(CatalogIdentity {
             work_code,
-            confidence: parse_match_confidence(7, &confidence)?,
+            confidence: parse_scan_match_confidence(&confidence)?,
             reason_codes,
         }),
         (None, None) => None,
@@ -694,7 +699,7 @@ fn read_launch_candidate(row: &Row<'_>) -> rusqlite::Result<LaunchCandidate> {
     let confidence = row.get::<_, String>(5)?;
     Ok(LaunchCandidate {
         id: LaunchCandidateId(row.get(0)?),
-        action: parse_launch_action_kind(1, &action)?,
+        action: parse_action(1, &action)?,
         target: parse_target(2, &target_kind, target_path)?,
         supported_platforms: parse_json(row, 4)?,
         confidence: parse_inference_confidence(5, &confidence)?,
@@ -742,7 +747,7 @@ fn read_override_base(row: &Row<'_>) -> rusqlite::Result<InstallationOverrides> 
     let target_path = row.get::<_, Option<String>>(5)?;
     let preferred_action = match (action, target_kind) {
         (Some(action), Some(target_kind)) => Some(ManualLaunchSelection {
-            action: parse_launch_action_kind(3, &action)?,
+            action: parse_action(3, &action)?,
             target: parse_target(4, &target_kind, target_path)?,
             chosen_by: match row.get::<_, String>(7)?.as_str() {
                 "player" => StartChooser::Player,
@@ -942,48 +947,6 @@ fn parse_inference_confidence(index: usize, value: &str) -> rusqlite::Result<Inf
     }
 }
 
-fn launch_action_kind(value: LaunchActionKind) -> &'static str {
-    match value {
-        LaunchActionKind::LaunchExecutable => "launch_executable",
-        LaunchActionKind::PlayAudio => "play_audio",
-        LaunchActionKind::ReadImages => "read_images",
-        LaunchActionKind::OpenDocument => "open_document",
-        LaunchActionKind::PlayVideo => "play_video",
-        LaunchActionKind::OpenArchive => "open_archive",
-        LaunchActionKind::OpenAndroidPackage => "open_android_package",
-    }
-}
-
-fn parse_launch_action_kind(index: usize, value: &str) -> rusqlite::Result<LaunchActionKind> {
-    match value {
-        "launch_executable" => Ok(LaunchActionKind::LaunchExecutable),
-        "play_audio" => Ok(LaunchActionKind::PlayAudio),
-        "read_images" => Ok(LaunchActionKind::ReadImages),
-        "open_document" => Ok(LaunchActionKind::OpenDocument),
-        "play_video" => Ok(LaunchActionKind::PlayVideo),
-        "open_archive" => Ok(LaunchActionKind::OpenArchive),
-        "open_android_package" => Ok(LaunchActionKind::OpenAndroidPackage),
-        _ => Err(invalid_value(index, "launch action", value)),
-    }
-}
-
-fn scan_match_confidence(value: ScanMatchConfidence) -> &'static str {
-    match value {
-        ScanMatchConfidence::Possible => "possible",
-        ScanMatchConfidence::Strong => "strong",
-        ScanMatchConfidence::Exact => "exact",
-    }
-}
-
-fn parse_match_confidence(index: usize, value: &str) -> rusqlite::Result<ScanMatchConfidence> {
-    match value {
-        "possible" => Ok(ScanMatchConfidence::Possible),
-        "strong" => Ok(ScanMatchConfidence::Strong),
-        "exact" => Ok(ScanMatchConfidence::Exact),
-        _ => Err(invalid_value(index, "scan confidence", value)),
-    }
-}
-
 fn json<T: serde::Serialize>(value: &T) -> rusqlite::Result<String> {
     serde_json::to_string(value).map_err(|error| conversion_error(0, error))
 }
@@ -1025,25 +988,19 @@ fn invalid_value(index: usize, name: &str, value: &str) -> rusqlite::Error {
     )
 }
 
-fn conversion_error(
-    index: usize,
-    error: impl std::error::Error + Send + Sync + 'static,
-) -> rusqlite::Error {
-    rusqlite::Error::FromSqlConversionFailure(index, Type::Text, Box::new(error))
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use dla_application::installation::InstallationLibrary;
     use dla_domain::{
+        installation::LaunchActionKind,
         package::{
             ArchiveFormat, ArchiveRetentionPolicy, InstallPlan, PackageClassification,
             PackageContentKind, PackageLaunchCandidate, PackageSafety, SourceArtifact,
             SourceArtifactKind,
         },
-        scanner::ScanEntryId,
+        scanner::{ScanEntryId, ScanMatchConfidence},
     };
     use tempfile::tempdir;
 

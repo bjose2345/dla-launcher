@@ -63,6 +63,7 @@ import type {
   Installation,
   InstallationHealthReport,
   LaunchCandidate,
+  LibraryAddon,
   LibraryGateway,
   ManualLaunchSelection,
   MediaPlayerKind,
@@ -85,8 +86,11 @@ import { GameCheatsTab, gameCheatsQuery, versionLabel } from "./GameCheatsTab";
 import { PictureCards, pictureChoice, pictureFilterOf, pictureParts, pictureStrengthLabel } from "./PictureCards";
 import { GameSavesTab, gameSavesQuery } from "./GameSavesTab";
 import { launchActivityIsActive, manageTabs, type ManageTab } from "./types";
-import { WindowsOnlyNotice, windowsOnlyKey } from "./WindowsOnlyNotice";
+import { useWorkSizes, workTotals } from "./workSizes";
+import { WindowsOnlyNotice, windowsOnlyKeys } from "./WindowsOnlyNotice";
 import { gameFixKey } from "./GameFixNotice";
+import { addonBaseTitle } from "./AddonParts";
+import { addonGamesKey, stillInGame, useAddonGame } from "./addonGame";
 import { useLibraryAddons } from "./addons";
 import { pluralText } from "../../i18n/pluralText";
 
@@ -421,6 +425,7 @@ export function LibraryManageDrawer({
               prepared={prepared.data ?? null}
               gateway={gateway}
               installs={installs}
+              addon={addons.get(installationId) ?? null}
               onSave={autosave.save}
               onRemoved={async () => {
                 onClose();
@@ -495,7 +500,7 @@ function useReviewAutosave(installationId: string, gateway: LibraryGateway) {
           queryClient.invalidateQueries({ queryKey: ["library", "shelves"] }),
           queryClient.invalidateQueries({ queryKey: ["library", "installations"] }),
           queryClient.invalidateQueries({ queryKey: ["library", "work-action"] }),
-          queryClient.invalidateQueries({ queryKey: windowsOnlyKey(installationId) }),
+          queryClient.invalidateQueries({ queryKey: windowsOnlyKeys }),
           queryClient.invalidateQueries({ queryKey: startProgramsKey(installationId) }),
         ]);
       } catch (failure) {
@@ -1117,6 +1122,7 @@ function InstalledFilesTab({
   prepared,
   gateway,
   installs,
+  addon,
   onSave,
   onRemoved,
 }: {
@@ -1125,11 +1131,13 @@ function InstalledFilesTab({
   prepared: PreparedPackageInstallation | null;
   gateway: LibraryGateway;
   installs?: ScanInstallGateway;
+  addon: LibraryAddon | null;
   onSave: Save;
   onRemoved: () => Promise<void>;
 }) {
   const { locale, t } = usePresentation();
   const queryClient = useQueryClient();
+  const sizes = useWorkSizes(gateway);
   const [verified, setVerified] = useState(false);
   const [confirm, setConfirm] = useState<"remove" | "uninstall" | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -1143,7 +1151,8 @@ function InstalledFilesTab({
     queryClient.invalidateQueries({ queryKey: ["library", "shelves"] }),
     queryClient.invalidateQueries({ queryKey: ["library", "installation-healths"] }),
     queryClient.invalidateQueries({ queryKey: ["library", "installation", installation.id] }),
-    queryClient.invalidateQueries({ queryKey: windowsOnlyKey(installation.id) }),
+    queryClient.invalidateQueries({ queryKey: windowsOnlyKeys }),
+    queryClient.invalidateQueries({ queryKey: addonGamesKey }),
     queryClient.invalidateQueries({ queryKey: gameFixKey(installation.id) }),
   ]);
   const acceptReport = async (report: InstallationHealthReport) => {
@@ -1208,6 +1217,11 @@ function InstalledFilesTab({
   const [replacingFolder, setReplacingFolder] = useState(false);
 
   const report = health.data;
+  const { view: addonView } = useAddonGame(gateway, { addon: addon ? installation.id : null, game: null });
+  const inBase = addon !== null && addonView?.operationId != null
+    ? addonBaseTitle(addon.base, locale !== "ja-JP")
+    : null;
+  const stillIn = stillInGame(remove.error);
   const busy = verify.isPending || locate.isPending || rescan.isPending || repair.isPending || cleanup.isPending
     || remove.isPending || fixNames.isPending;
   const error = health.error ?? verify.error ?? locate.error ?? rescan.error ?? repair.error ?? cleanup.error
@@ -1224,9 +1238,7 @@ function InstalledFilesTab({
     item.installationId === installation.id && item.status === "failed"
   ))?.conflict ?? null;
   const location = displayPath(prepared?.destinationRoot ?? installationFolder(installation));
-  const fileCount = prepared?.installedFileCount ?? installation.detection.contentItems.length;
-  const sizeBytes = prepared?.installedBytes
-    ?? installation.detection.contentItems.reduce((total, item) => total + (item.sizeBytes ?? 0), 0);
+  const totals = workTotals(installation, prepared, sizes);
   const changedFiles = report ? report.missingFiles + report.modifiedFiles + report.inaccessibleFiles : 0;
   const draft = buildInstallationReviewDraft(installation);
   const rows = contentRows(installation);
@@ -1259,7 +1271,9 @@ function InstalledFilesTab({
     <div className="library-manage-stack">
       {error ? (
         <div className="app-callout" role="alert">
-          <AlertTriangle aria-hidden="true" />{requestFailedText(t, error)}
+          <AlertTriangle aria-hidden="true" />{stillIn
+            ? `${t("library.manage.stillInGame")} ${t(stillIn.messageKey, { other: stillIn.other, base: inBase ?? "" })}`
+            : requestFailedText(t, error)}
         </div>
       ) : null}
 
@@ -1336,8 +1350,8 @@ function InstalledFilesTab({
         </div>
         <p className="library-manage-help">
           {[
-            pluralText(t, locale, fileCount, "library.manage.sizeOne", "library.manage.size", {
-              size: formatByteSize(sizeBytes, locale),
+            totals && pluralText(t, locale, totals.files, "library.manage.sizeOne", "library.manage.size", {
+              size: formatByteSize(totals.bytes, locale),
             }),
             kinds,
           ].filter(Boolean).join(" · ")}
@@ -1438,7 +1452,9 @@ function InstalledFilesTab({
         <h3>{t("library.manage.removeTitle")}</h3>
         {confirm === "uninstall" ? (
           <ConfirmRow
-            question={t("library.manage.uninstallConfirm")}
+            question={inBase
+              ? t("library.manage.uninstallAddonConfirm", { base: inBase })
+              : t("library.manage.uninstallConfirm")}
             confirmLabel={t("library.manage.uninstallAction")}
             danger
             busy={remove.isPending}

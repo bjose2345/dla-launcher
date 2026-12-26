@@ -8,6 +8,21 @@ export interface TranslationSettings {
   /** Whether the translator chosen has a key saved; the key itself never comes back from the launcher. */
   keySaved: boolean;
   prepareOnlyWhenIdle: boolean;
+  /** The player's speech server, which hears voice works to make subtitles (ADR 0112). */
+  speech?: SpeechServerSettings | null;
+}
+
+/** A server with the OpenAI-compatible transcription API; `model` may be empty. */
+export interface SpeechServerSettings {
+  address: string;
+  model: string;
+}
+
+export type SpeechServerAnswer = "works" | "busy" | "unreachable" | "refused" | "unusable";
+
+export interface SpeechServerTestResult {
+  answer: SpeechServerAnswer;
+  seconds: number;
 }
 
 export interface SaveTranslationSettings {
@@ -99,6 +114,10 @@ export interface TranslationGateway {
   saveSettings(request: SaveTranslationSettings): Promise<TranslationSettings>;
   /** Translates one line with these settings, without saving them. */
   testTranslator(translator: TranslatorSettings, key?: string): Promise<TranslatorTestResult>;
+  /** Saves the speech server; an empty address forgets it. */
+  saveSpeechServer?(address: string, model: string): Promise<TranslationSettings>;
+  /** Sends one second of silence made by the launcher, never the player's audio, to the server given. */
+  testSpeechServer?(address: string, model: string): Promise<SpeechServerTestResult>;
   readGame(installationId: string): Promise<GameTranslationView>;
   /** The installations whose translation is on and shown. */
   shownGames?(): Promise<string[]>;

@@ -4,20 +4,20 @@ import { orderedSessionItems } from "./mediaSession";
 import type { MediaSession, MediaSessionItem } from "./types";
 
 describe("orderedSessionItems", () => {
-  it("sorts by ordinal when shuffle is off", () => {
-    expect(ordinals(orderedSessionItems(session(false)))).toEqual([1, 2, 3, 4, 5]);
+  it("keeps the order of the session, which is not that of the ordinals, when shuffle is off", () => {
+    expect(ordinals(orderedSessionItems(session(false)))).toEqual([5, 3, 1, 4, 2]);
   });
 
   it("shuffles deterministically from the session id", () => {
     const first = ordinals(orderedSessionItems(session(true)));
     const second = ordinals(orderedSessionItems(session(true)));
     expect(first).toEqual(second);
-    expect(first).not.toEqual([1, 2, 3, 4, 5]);
+    expect(first).not.toEqual([5, 3, 1, 4, 2]);
     expect([...first].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5]);
   });
 
   it("lets the caller override the stored shuffle choice", () => {
-    expect(ordinals(orderedSessionItems(session(true), false))).toEqual([1, 2, 3, 4, 5]);
+    expect(ordinals(orderedSessionItems(session(true), false))).toEqual([5, 3, 1, 4, 2]);
   });
 });
 

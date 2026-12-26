@@ -75,6 +75,24 @@ pub struct LibraryLaunchTotals {
     pub last_started_at: String,
 }
 
+/// When something of the work was last started or played.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryLastOpened {
+    pub installation_id: InstallationId,
+    pub opened_at: String,
+}
+
+/// What a work's folder takes on the disk (ADR 0124).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkSize {
+    pub installation_id: InstallationId,
+    pub bytes: u64,
+    pub files: u64,
+    pub measured_at: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryShelves {
@@ -84,4 +102,6 @@ pub struct LibraryShelves {
     pub never_launched: Vec<InstallationId>,
     pub unfinished: Vec<MediaResume>,
     pub launch_totals: Vec<LibraryLaunchTotals>,
+    /// Every work that was ever opened, not only those the shelves have room for.
+    pub last_opened: Vec<LibraryLastOpened>,
 }

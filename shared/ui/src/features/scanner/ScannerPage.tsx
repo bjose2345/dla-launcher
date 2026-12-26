@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { replaceEqualDeep, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -10,7 +10,7 @@ import {
   RefreshCw,
   Square,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 
 import { Notice, type NoticeAction } from "../../app/Notice";
 import { useGatewaySubscription } from "../../app/useGatewaySubscription";
@@ -66,6 +66,7 @@ import {
 import { acceptScanInstallView, useScanInstalls } from "./useScanInstalls";
 
 const SETTLE_POLL_MS = 300;
+const NO_FINDINGS: ScanFinding[] = [];
 
 interface ScannerNotice {
   tone: "success" | "problem";
@@ -165,11 +166,15 @@ export function ScannerPage({
   });
   const installs = useScanInstalls(gateway);
   const progress = usePackagePreparationProgress(libraryGateway);
-  const list = findings.data?.findings ?? [];
-  const rowOutcomes = useMemo<Record<string, RowOutcome>>(
+  const list = findings.data?.findings ?? NO_FINDINGS;
+  const readOutcomes = useMemo<Record<string, RowOutcome>>(
     () => ({ ...listedOutcomes(list, installs.data?.installs ?? [], findings.data?.rootId), ...outcomes }),
     [list, installs.data, findings.data?.rootId, outcomes],
   );
+  // One install moving on leaves the outcomes of the other rows the same objects.
+  const keptOutcomesRef = useRef(readOutcomes);
+  const rowOutcomes = replaceEqualDeep(keptOutcomesRef.current, readOutcomes);
+  keptOutcomesRef.current = rowOutcomes;
   const codes = useMemo(() => [...new Set([
     ...findingWorkCodes(list),
     ...Object.values(rowOutcomes).flatMap((outcome) => (
@@ -457,17 +462,16 @@ export function ScannerPage({
   }, [scanOnOpen, scannedOnOpen, canScanDefault]);
   const requestError = startPreferred.error ?? startSelected.error ?? cancel.error ?? add.error ?? undo.error
     ?? ignore.error ?? (keptUnreadable ? null : findings.error) ?? latest.error;
-  const staying = new Set(Object.keys(rowOutcomes));
-  const groups = groupFindings(
+  const groups = useMemo(() => groupFindings(
     list,
-    staying,
+    new Set(Object.keys(rowOutcomes)),
     new Set(Object.keys(rowOutcomes).filter((key) => rowOutcomes[key]?.kind === "updating")),
-  );
+  ), [list, rowOutcomes]);
   // Of two archives of one work, "Add all" takes the newer release only, and
   // an add-on only with its base, already installed or added with it. An
   // add-on whose base is an archive waits for that install in the queue, so
   // only an add-on that is an archive itself can go with such a base.
-  const readyToAdd = withTheirBases(groups.ready.filter((finding) => (
+  const readyToAdd = useMemo(() => withTheirBases(groups.ready.filter((finding) => (
     !rowOutcomes[finding.key]
       && !finding.inLibrary
       && !groups.ready.some((other) => (
@@ -477,12 +481,21 @@ export function ScannerPage({
       ))
   )), (finding) => finding.workCode, addons.needs, (addon, base) => (
     addon.kind === "archive" || base.kind !== "archive"
-  ));
+  )), [addons.needs, groups, rowOutcomes]);
   // A base found in this scan but not added reads as not installed yet.
-  const listedCodes = new Set(list.flatMap((finding) => finding.workCode?.toLocaleLowerCase() ?? []));
-  const addonBases = new Map([...addons.needs].map(([code, need]) => (
-    [code, addonBaseShown(need, installs.data?.installs, listedCodes)] as const
-  )));
+  const listedCodes = useMemo(
+    () => new Set(list.flatMap((finding) => finding.workCode?.toLocaleLowerCase() ?? [])),
+    [list],
+  );
+  const listedInstalls = installs.data?.installs;
+  const addonBases = useSteadyMap(useMemo(() => new Map([...addons.needs].map(([code, need]) => (
+    [code, addonBaseShown(need, listedInstalls, listedCodes)] as const
+  ))), [addons.needs, listedCodes, listedInstalls]));
+  // The first of an installation is its row's, so it is set last.
+  const installById = useMemo(
+    () => new Map([...(listedInstalls ?? [])].reverse().map((install) => [install.installationId, install])),
+    [listedInstalls],
+  );
   const busy = add.isPending || undo.isPending || ignore.isPending;
   const rootPath = findings.data?.rootPath ?? shown?.root.displayPath ?? "";
   const unseen = useMemo(() => new Set(shownList
@@ -494,51 +507,54 @@ export function ScannerPage({
   // The folder the last scan read is the one the main button scans: again.
   const scannedDefault = Boolean(view && rootPreference.data?.displayPath === view.root.displayPath);
 
+  const rowActions: ScannerRowActions = {
+    add: (item) => add.mutate([item]),
+    update: async (finding, keepOld) => {
+      const inLibrary = finding.inLibrary!;
+      const target = await settledSessionId();
+      if (!target) return;
+      acceptScanInstallView(
+        queryClient,
+        await gateway.updateFromFinding!(target, finding.key, keepOld),
+      );
+      setOutcomes((current) => ({
+        ...current,
+        [finding.key]: {
+          kind: "updating",
+          installationId: inLibrary.installationId,
+          workCode: inLibrary.workCode ?? finding.workCode,
+        },
+      }));
+    },
+    ignore: (finding, ignored) => ignore.mutate({ key: finding.key, ignored }),
+    undo: (finding) => undo.mutate([finding.key]),
+    manage: (installationId, tab) => setManaging({ installationId, tab }),
+    showInLibrary: onShowInLibrary,
+    openWork: (code) => onOpenWork?.(code),
+  };
+  const rowActionsRef = useRef(rowActions);
+  rowActionsRef.current = rowActions;
+
   const row = (finding: ScanFinding) => {
     const outcome = rowOutcomes[finding.key];
     const installationId = outcome && outcome.kind !== "refused" ? outcome.installationId : null;
-    const install = installationId
-      ? installs.data?.installs.find((item) => item.installationId === installationId)
-      : undefined;
     return (
-      <ScanFindingRow
+      <ScannerRow
         finding={finding}
         rootPath={rootPath}
         works={workByCode}
         addonNeeds={addons.needs}
         addonBases={addonBases}
         outcome={outcome}
-        install={install}
+        install={installationId ? installById.get(installationId) : undefined}
         progress={installationId && progress.data?.installationId === installationId ? progress.data : null}
         busy={busy}
         isNew={isNew(finding)}
         catalogGateway={catalogGateway}
         searchGateway={searchGateway}
-        onAdd={(item) => add.mutate([item])}
-        onUpdate={gateway.updateFromFinding && shownId && finding.inLibrary
-          ? async (keepOld) => {
-            const inLibrary = finding.inLibrary!;
-            const target = await settledSessionId();
-            if (!target) return;
-            acceptScanInstallView(
-              queryClient,
-              await gateway.updateFromFinding!(target, finding.key, keepOld),
-            );
-            setOutcomes((current) => ({
-              ...current,
-              [finding.key]: {
-                kind: "updating",
-                installationId: inLibrary.installationId,
-                workCode: inLibrary.workCode ?? finding.workCode,
-              },
-            }));
-          }
-          : undefined}
-        onIgnore={(ignored) => ignore.mutate({ key: finding.key, ignored })}
-        onUndo={() => undo.mutate([finding.key])}
-        onManage={(installationId, tab) => setManaging({ installationId, tab })}
-        onShowInLibrary={onShowInLibrary}
-        onOpenWork={onOpenWork}
+        updates={Boolean(gateway.updateFromFinding && shownId)}
+        opensWorks={onOpenWork !== undefined}
+        actionsRef={rowActionsRef}
         key={finding.key}
       />
     );
@@ -759,6 +775,51 @@ export function ScannerPage({
   );
 }
 
+interface ScannerRowActions {
+  add: (item: AddScanFinding) => void;
+  update: (finding: ScanFinding, keepOld: boolean) => Promise<void>;
+  ignore: (finding: ScanFinding, ignored: boolean) => void;
+  undo: (finding: ScanFinding) => void;
+  manage: (installationId: string, tab: ManageTab) => void;
+  showInLibrary: (installationId: string) => void;
+  openWork: (code: string) => void;
+}
+
+/** Memoised: a scan reports several times a second over hundreds of rows. */
+const ScannerRow = memo(function ScannerRow({ updates, opensWorks, actionsRef, ...row }: Omit<
+  ComponentProps<typeof ScanFindingRow>,
+  "onAdd" | "onUpdate" | "onIgnore" | "onUndo" | "onManage" | "onShowInLibrary" | "onOpenWork"
+> & {
+  /** Whether the page can update a work in the Library from its archive. */
+  updates: boolean;
+  opensWorks: boolean;
+  actionsRef: { readonly current: ScannerRowActions };
+}) {
+  const { finding } = row;
+  return (
+    <ScanFindingRow
+      {...row}
+      onAdd={(item) => actionsRef.current.add(item)}
+      onUpdate={updates && finding.inLibrary
+        ? (keepOld) => actionsRef.current.update(finding, keepOld)
+        : undefined}
+      onIgnore={(ignored) => actionsRef.current.ignore(finding, ignored)}
+      onUndo={() => actionsRef.current.undo(finding)}
+      onManage={(installationId, tab) => actionsRef.current.manage(installationId, tab)}
+      onShowInLibrary={(installationId) => actionsRef.current.showInLibrary(installationId)}
+      onOpenWork={opensWorks ? (code) => actionsRef.current.openWork(code) : undefined}
+    />
+  );
+});
+
+/** The map from before while the new one says the same, for what compares by identity. */
+function useSteadyMap<Key, Value>(next: ReadonlyMap<Key, Value>): ReadonlyMap<Key, Value> {
+  const keptRef = useRef(next);
+  const kept = keptRef.current;
+  if (kept.size !== next.size || [...next].some(([key, value]) => kept.get(key) !== value)) keptRef.current = next;
+  return keptRef.current;
+}
+
 /**
  * A running scan: how far it is once the folder has been counted, and the
  * file it is at. Until then, and where the scanner does not count, the bar
@@ -848,8 +909,9 @@ function listedOutcomes(
 ): Record<string, RowOutcome> {
   const listed: Record<string, RowOutcome> = {};
   if (!rootId) return listed;
+  const newest = new Map(installs.filter((item) => item.rootId === rootId).map((item) => [item.key, item]));
   for (const finding of findings) {
-    const install = installs.filter((item) => item.rootId === rootId && item.key === finding.key).at(-1);
+    const install = newest.get(finding.key);
     if (!install || install.status === "cancelled") continue;
     const library = finding.inLibrary;
     const finished = install.status === "installed" || install.status === "needs_review";

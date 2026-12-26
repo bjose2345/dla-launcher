@@ -6,8 +6,9 @@ import { heldText, requestFailedText } from "./requestFailed";
 const t = (key: MessageKey, values?: Record<string, string | number>) => translate("en-US", key, values);
 
 describe("requestFailedText", () => {
-  it("tells the player to wait for a fix or an update by the code the command answers with", () => {
+  it("tells the player to wait for a fix, an add-on or an update by the code the command answers with", () => {
     expect(requestFailedText(t, "held_by_fix")).toBe("Wait for the fix to finish.");
+    expect(requestFailedText(t, "held_by_addon")).toBe("Wait for the add-on to finish.");
     expect(requestFailedText(t, new Error("held_by_update"))).toBe("Wait for the update to finish.");
   });
 

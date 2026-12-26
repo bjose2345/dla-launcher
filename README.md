@@ -43,6 +43,8 @@ https://github.com/user-attachments/assets/c986dbfb-a035-496b-9a50-90c4514733a6
   in the sidebar, and each one is added with a click. A switch in Settings
   turns this off.
 - Review, prepare, verify, relocate, repair, launch, and remove installations.
+- See the Library as shelves, a grid or a list, with add-ons beside their
+  game and each work's size on the disk. The launcher remembers the view.
 - Install works that come with a setup without running it: an archive that
   holds only a self-extracting installer of a kind the launcher knows is
   unpacked as plain files, and when a game's files come with a setup that
@@ -56,6 +58,18 @@ https://github.com/user-attachments/assets/c986dbfb-a035-496b-9a50-90c4514733a6
 - Open a work with its cover growing from the catalog card, search result,
   Library or Downloads row into the work's page.
 - Play supported local audio and video and read images and PDF documents.
+  Audio and video share one player bar and the same keys.
+- Listen to voice works on a full audio page: the work's pictures, a Sound
+  room with background sounds and a sleep timer, an equalizer with presets,
+  full screen, and the work's own files or the player's list as the queue.
+  On Linux the equalizer works for video too.
+- Show subtitles on the audio page, in Japanese (as written, in romaji, or
+  both) and in English: from files beside the tracks, from the DLA archive
+  with an Elite subscription, or made with a speech server the player runs,
+  where the player's own translator adds the English. A line can be
+  corrected in place, and each work keeps its own word list.
+- Move the audio page's panel into its own window, which can stay on top. On
+  Linux, a mini player can stay on screen while the launcher is minimized.
 - Translate Japanese games into English with the player's own translator
   (DeepL or a local model) or, for Elite subscribers, with translations from
   the DLA archive: RPG Maker MV, MZ, VX Ace, VX and XP, and WOLF RPG Editor
@@ -99,6 +113,15 @@ https://github.com/user-attachments/assets/c986dbfb-a035-496b-9a50-90c4514733a6
   subscription. A fix replaces some of the game's files and keeps the
   originals, so it can be removed at any time; when a newer fix for the
   game's version comes out, the launcher offers it.
+- Install an add-on (DLC, patch) into its base game with a click and take it
+  out again. The game files it replaces are kept, so taking it out puts the
+  game back as it was, and after an update or a repair the launcher puts the
+  add-on back when it still fits. Published [add-on places](#add-on-places)
+  cover add-ons the launcher cannot place by itself.
+- Update the launcher itself from the DLA archive with an Elite subscription:
+  a new version is downloaded and verified, and it is installed when the
+  player agrees. A switch in Settings downloads new versions by themselves.
+  Everyone else gets new versions from this repository's releases.
 - Ask before closing the launcher, and say when a game it started is still
   running; **Close everything** closes the games too. A switch in Settings
   turns the question off.
@@ -169,6 +192,19 @@ another version of the game adds that version's hash, and each change raises
 the work's revision. `check` reads the file as the launcher does and lists
 each work's correction.
 
+## Add-on places
+
+An add-on place says where the files of an add-on go in its base game, for
+the add-ons the launcher cannot place by itself. Each add-on has one file
+under `shared/addon-places/works/` with the checks it passed beside it, and
+all of them are packed into `shared/addon-places/places.json`. Like the cheat
+sheets, the launcher is built with this file and fetches it from this
+repository's `main` branch, so a place merged here reaches installed
+launchers without a new release. A place only says where the add-on's own
+files are copied to; the launcher never runs an add-on's program.
+[Places of add-ons](shared/addon-places/README.md) describes the tool that
+writes and checks an entry.
+
 ## Linux support
 
 Two Linux builds exist, from the same code:
@@ -212,6 +248,7 @@ sh tauri2/scripts/fetch-cloudflared.sh
 sh tauri2/scripts/fetch-7zip.sh
 sh tauri2/scripts/build-gamescope.sh  # Linux builds only; needs Docker
 sh tauri2/scripts/build-gamebar.sh    # Linux builds only
+sh tauri2/scripts/build-miniplayer.sh # Linux builds only; headers in docs/BUILDING.md
 cd tauri2
 cargo tauri dev
 ```
@@ -249,10 +286,10 @@ Windows in the `tools` folder of the install folder; the Linux packages also
 bundle the project's own build of
 [gamescope](https://github.com/ValveSoftware/gamescope) (BSD-2-Clause) as
 `dla-gamescope` and `dla-gamescopereaper`, with the launcher's own hover bar
-`dla-gamebar`. About lists them under Included software, where a License
-button shows each one's full license text. Install from DLA needs an access
-token for the downloads route; see
-[Building](docs/BUILDING.md#bundled-sidecars).
+`dla-gamebar` and mini player `dla-miniplayer`. About lists the third-party
+ones under Included software, where a License button shows each one's full
+license text. Install from DLA needs an access token for the downloads route;
+see [Building](docs/BUILDING.md#bundled-sidecars).
 
 ## Verify a change
 
@@ -285,11 +322,13 @@ shared/contracts/       Versioned interchange and application schemas
 shared/fixtures/        Synthetic, test-only contract and media fixtures
 shared/cheats/          Cheat sheets: one data file a work, and the published file
 shared/start-programs/  Start corrections: the published file
+shared/addon-places/    Add-on places: one data file an add-on, and the published file
 tauri2/crates/          Rust domain, application, and adapter crates
 tauri2/src-tauri/       Tauri composition root and platform configuration
 tauri2/ui/              Thin Tauri frontend gateway and router
 tauri2/scripts/         Sidecar fetch and build, Windows build, and Android verification scripts
 tauri2/patches/         The launcher's patches to the bundled gamescope
+tauri2/sidecars/        The mini player the Linux packages bundle, a Cargo workspace of its own
 tauri2/tests/           Native Android test applications
 tauri3/                 The Chromium build: Tauri 3 manifests, runtime patches and scripts
 tauri3/cef-build/       Scripts that build the project's CEF with the video decoders

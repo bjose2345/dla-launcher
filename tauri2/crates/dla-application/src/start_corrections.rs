@@ -3,19 +3,16 @@
 //! they are published. They are published as one file for every work, so
 //! asking for it names no work a user owns.
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, RwLock},
-};
+use std::sync::Arc;
 
 use dla_domain::{
     fix::{InstalledEntry, InstalledEntryKind},
     installation::RelativePath,
     start_correction::{START_CORRECTION_FORMAT, StartCorrection, usable_start_program},
 };
-use serde::Deserialize;
-use serde_json::Value;
 use thiserror::Error;
+
+use crate::published::{self, Newest, PublishedEntry};
 
 #[derive(Debug, Error)]
 pub enum StartCorrectionError {
@@ -44,80 +41,34 @@ pub trait StartCorrectionCache: Send + Sync {
     fn write(&self, published: &str) -> Result<(), StartCorrectionError>;
 }
 
-#[derive(Deserialize)]
-struct Published {
-    format: u32,
-    starts: Vec<Value>,
+impl PublishedEntry for StartCorrection {
+    const FORMAT: u32 = START_CORRECTION_FORMAT;
+    const LIST: &'static str = "starts";
+    const TWO: &'static str = "start programs";
+
+    fn work(&self) -> &str {
+        &self.work
+    }
+
+    fn revision(&self) -> u32 {
+        self.revision
+    }
+
+    fn check(&self) -> Result<(), String> {
+        self.validate().map_err(|problem| problem.to_string())
+    }
 }
 
 /// The published file for `starts`: one line a work, in the order of the
 /// work codes, so a change to one work changes one line.
 pub fn publish(starts: &[StartCorrection]) -> Result<String, String> {
-    let mut by_work = starts.iter().collect::<Vec<_>>();
-    by_work.sort_by(|a, b| a.work.cmp(&b.work));
-    if let Some(pair) = by_work.windows(2).find(|pair| pair[0].work == pair[1].work) {
-        return Err(format!("{} has two start programs", pair[0].work));
-    }
-    let mut lines = Vec::new();
-    for start in by_work {
-        start
-            .validate()
-            .map_err(|problem| format!("{}: {problem}", start.work))?;
-        lines.push(serde_json::to_string(start).map_err(|error| error.to_string())?);
-    }
-    let list = match lines.is_empty() {
-        true => String::new(),
-        false => format!("\n{}\n", lines.join(",\n")),
-    };
-    Ok(format!(
-        "{{\"format\":{START_CORRECTION_FORMAT},\"starts\":[{list}]}}\n"
-    ))
+    published::publish(starts)
 }
 
 /// Every correction of a published file, each read exactly. For the file
 /// the launcher is built with and for the tool that writes it.
 pub fn read_exact(published: &str) -> Result<Vec<StartCorrection>, String> {
-    let mut starts = Vec::<StartCorrection>::new();
-    for value in parts(published)? {
-        let start =
-            serde_json::from_value::<StartCorrection>(value).map_err(|error| error.to_string())?;
-        start
-            .validate()
-            .map_err(|problem| format!("{}: {problem}", start.work))?;
-        if starts.iter().any(|other| other.work == start.work) {
-            return Err(format!("{} has two start programs", start.work));
-        }
-        starts.push(start);
-    }
-    Ok(starts)
-}
-
-/// The corrections of a fetched file this launcher can use. A newer
-/// launcher's file may hold what this one does not know: such a correction
-/// is left out, so that this launcher keeps its own pick.
-fn read_usable(published: &str) -> Result<HashMap<String, StartCorrection>, String> {
-    let mut starts = HashMap::<String, StartCorrection>::new();
-    for value in parts(published)? {
-        let Ok(start) = serde_json::from_value::<StartCorrection>(value) else {
-            continue;
-        };
-        let newest = starts
-            .get(&start.work)
-            .is_none_or(|other| other.revision < start.revision);
-        if newest && start.validate().is_ok() {
-            starts.insert(start.work.clone(), start);
-        }
-    }
-    Ok(starts)
-}
-
-fn parts(published: &str) -> Result<Vec<Value>, String> {
-    let published =
-        serde_json::from_str::<Published>(published).map_err(|error| error.to_string())?;
-    if published.format != START_CORRECTION_FORMAT {
-        return Err(format!("format {} is not known", published.format));
-    }
-    Ok(published.starts)
+    published::read_exact(published)
 }
 
 /// What a look at the published corrections brought.
@@ -130,8 +81,7 @@ pub struct StartCorrectionsUpdate {
 }
 
 pub struct StartCorrectionShelf {
-    built_in: HashMap<String, StartCorrection>,
-    fetched: RwLock<HashMap<String, StartCorrection>>,
+    starts: Newest<StartCorrection>,
     cache: Arc<dyn StartCorrectionCache>,
     source: Arc<dyn StartCorrectionSource>,
 }
@@ -143,21 +93,8 @@ impl StartCorrectionShelf {
         cache: Arc<dyn StartCorrectionCache>,
         source: Arc<dyn StartCorrectionSource>,
     ) -> Result<Self, String> {
-        let built_in = read_exact(built_in)?
-            .into_iter()
-            .map(|start| (start.work.clone(), start))
-            .collect();
-        // A copy that cannot be read is as good as none: the next look at
-        // the published corrections replaces it.
-        let fetched = cache
-            .read()
-            .ok()
-            .flatten()
-            .and_then(|published| read_usable(&published).ok())
-            .unwrap_or_default();
         Ok(Self {
-            built_in,
-            fetched: RwLock::new(fetched),
+            starts: Newest::new(built_in, cache.read().ok().flatten())?,
             cache,
             source,
         })
@@ -166,49 +103,20 @@ impl StartCorrectionShelf {
     /// Fetches the published corrections and keeps them for the next start.
     pub fn update(&self) -> Result<StartCorrectionsUpdate, StartCorrectionError> {
         let published = self.source.fetch()?;
-        let starts = read_usable(&published).map_err(StartCorrectionError::Published)?;
-        let mut changed = {
-            let fetched = self.fetched.read().expect("start corrections lock");
-            starts
-                .keys()
-                .chain(fetched.keys())
-                .filter(|work| {
-                    self.newest(work, starts.get(*work)) != self.newest(work, fetched.get(*work))
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        changed.sort();
-        changed.dedup();
-        self.cache.write(&published)?;
-        let update = StartCorrectionsUpdate {
-            starts: starts.len(),
-            changed,
-        };
-        *self.fetched.write().expect("start corrections lock") = starts;
-        Ok(update)
+        let look = self
+            .starts
+            .take(&published, StartCorrectionError::Published, |published| {
+                self.cache.write(published)
+            })?;
+        Ok(StartCorrectionsUpdate {
+            starts: look.entries,
+            changed: look.changed,
+        })
     }
 
     /// The correction of `work`'s start program, if there is one.
     pub fn correction(&self, work: &str) -> Option<StartCorrection> {
-        let fetched = self.fetched.read().expect("start corrections lock");
-        self.newest(work, fetched.get(work)).cloned()
-    }
-
-    /// Of the correction built in and a fetched one, the later revision; the
-    /// built-in one when they are the same.
-    fn newest<'a>(
-        &'a self,
-        work: &str,
-        fetched: Option<&'a StartCorrection>,
-    ) -> Option<&'a StartCorrection> {
-        match (self.built_in.get(work), fetched) {
-            (Some(built_in), Some(fetched)) if fetched.revision > built_in.revision => {
-                Some(fetched)
-            }
-            (Some(built_in), _) => Some(built_in),
-            (None, fetched) => fetched,
-        }
+        self.starts.entry(work)
     }
 }
 

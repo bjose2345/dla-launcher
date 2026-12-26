@@ -1,6 +1,7 @@
 import type {
   Installation,
   LaunchActionKind,
+  MediaRepeatMode,
   MediaSession,
   MediaSessionItem,
   PreparedPackageInstallation,
@@ -84,23 +85,46 @@ export function mediaProgressPercent(session: MediaSession): number | null {
   return Math.max(0, Math.min(100, (index / session.items.length) * 100));
 }
 
+/** The items in the order they play: a list of the player's own is not in the order of its ordinals. */
 export function orderedSessionItems(
   session: MediaSession,
   shuffle = session.shuffle,
 ): MediaSessionItem[] {
-  const byOrdinal = [...session.items].sort((left, right) => left.ordinal - right.ordinal);
-  if (!shuffle) return byOrdinal;
+  if (!shuffle) return session.items;
+  const items = [...session.items];
   let state = stableHash(session.id) || 0x9e3779b9;
-  for (let index = byOrdinal.length - 1; index > 0; index -= 1) {
+  for (let index = items.length - 1; index > 0; index -= 1) {
     state ^= state << 13;
     state ^= state >>> 17;
     state ^= state << 5;
     const swapIndex = (state >>> 0) % (index + 1);
-    const current = byOrdinal[index]!;
-    byOrdinal[index] = byOrdinal[swapIndex]!;
-    byOrdinal[swapIndex] = current;
+    const current = items[index]!;
+    items[index] = items[swapIndex]!;
+    items[swapIndex] = current;
   }
-  return byOrdinal;
+  return items;
+}
+
+/** What Previous and Next play; Repeat all goes round. */
+export function stepTarget(
+  items: MediaSessionItem[],
+  currentOrdinal: number | null,
+  direction: -1 | 1,
+  repeatMode: MediaRepeatMode,
+): MediaSessionItem | undefined {
+  const index = items.findIndex((item) => item.ordinal === currentOrdinal);
+  if (index < 0 || items.length <= 1) return undefined;
+  const adjacent = items[index + direction];
+  if (adjacent) return adjacent;
+  if (repeatMode !== "all") return undefined;
+  return direction === 1 ? items[0] : items.at(-1);
+}
+
+/** What pressing Repeat chooses after `mode`. */
+export function nextRepeat(mode: MediaRepeatMode): MediaRepeatMode {
+  if (mode === "off") return "all";
+  if (mode === "all") return "one";
+  return "off";
 }
 
 function stableHash(value: string): number {

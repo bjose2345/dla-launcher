@@ -16,22 +16,25 @@ use dla_application::{
         GameTranslationService, GameTranslationView, PreparationHost, PreparationState, RelayAccess,
     },
     launch::LaunchService,
+    made_subtitles::{MadeSubtitlesService, SpeechError, SpeechToText},
     translation::{
         BatchStyle, SourceText, TranslationError, TranslationService, TranslatorBatch, Urgency,
     },
 };
 use dla_domain::{
     installation::InstallationId,
-    translation::{TextMarkup, TranslatorSettings, UnpackedProgram},
+    translation::{SpeechServerSettings, TextMarkup, TranslatorSettings, UnpackedProgram},
 };
 use dla_translation_relay::{
     NamesRequest, RelayError, RelayHandler, TranslateRequest, TranslationRelay,
 };
-use dla_translator::{ArchivePacks, FolderFiles, SavedTranslator, TranslatorSettingsFile};
+use dla_translator::{
+    ArchivePacks, FolderFiles, SavedTranslator, SpeechServer, TranslatorSettingsFile,
+};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-use crate::commands::{AppState, blocking};
+use crate::commands::{AppState, blocking, blocking_value};
 
 pub const GAME_TRANSLATION_CHANGED_EVENT: &str = "game-translation-changed";
 const TEST_LINE: &str = "オープニングを飛ばしますか？";
@@ -41,6 +44,7 @@ const CHECK_AFTER_START: Duration = Duration::from_secs(20);
 pub struct TranslationController {
     service: Arc<TranslationService>,
     games: Arc<GameTranslationService>,
+    made_subtitles: Arc<MadeSubtitlesService>,
     settings: TranslatorSettingsFile,
     saved: Mutex<SavedTranslator>,
     // Started with the first translated game, so the launcher opens no port
@@ -57,6 +61,7 @@ pub struct TranslationSettingsView {
     /// the launcher.
     pub key_saved: bool,
     pub prepare_only_when_idle: bool,
+    pub speech: Option<SpeechServerSettings>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -67,10 +72,28 @@ pub struct TranslatorTestResult {
     pub seconds: f64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeechServerAnswer {
+    Works,
+    Busy,
+    Unreachable,
+    Refused,
+    Unusable,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeechServerTestResult {
+    pub answer: SpeechServerAnswer,
+    pub seconds: f64,
+}
+
 impl TranslationController {
     pub fn new(
         service: Arc<TranslationService>,
         games: Arc<GameTranslationService>,
+        made_subtitles: Arc<MadeSubtitlesService>,
         settings: TranslatorSettingsFile,
         launch: Arc<LaunchService>,
         app: AppHandle,
@@ -80,6 +103,7 @@ impl TranslationController {
             SavedTranslator::default()
         });
         service.set_translator(saved.translator());
+        made_subtitles.set_speech(saved.speech_to_text());
         let only_when_idle = Arc::new(AtomicBool::new(saved.prepare_only_when_idle));
         let host = TauriPreparationHost {
             app,
@@ -102,6 +126,7 @@ impl TranslationController {
         Self {
             service,
             games,
+            made_subtitles,
             settings,
             saved: Mutex::new(saved),
             relay: Mutex::new(None),
@@ -132,6 +157,7 @@ impl TranslationController {
             deepl_key: saved.deepl_key.clone(),
             model_key: saved.model_key.clone(),
             prepare_only_when_idle: prepare_only_when_idle.unwrap_or(saved.prepare_only_when_idle),
+            speech: saved.speech.clone(),
         };
         if let Some(key) = key {
             next.set_key(&key);
@@ -147,11 +173,72 @@ impl TranslationController {
         *saved = next;
         let view = view(&saved);
         drop(saved);
-        // Games that waited for a translator start now.
-        if ready && let Err(error) = self.games.request_all() {
-            log::warn!(target: "dla::translation", "event=check_failed error={error}");
+        // Games and subtitles that waited for a translator start now.
+        if ready {
+            if let Err(error) = self.games.request_all() {
+                log::warn!(target: "dla::translation", "event=check_failed error={error}");
+            }
+            if let Err(error) = self.made_subtitles.request_all() {
+                log::warn!(target: "dla::subtitles", "event=made_check_failed error={error}");
+            }
         }
         Ok(view)
+    }
+
+    /// The speech server that hears voice works; an empty address forgets it.
+    pub fn save_speech_server(
+        &self,
+        address: String,
+        model: String,
+    ) -> Result<TranslationSettingsView, String> {
+        let mut saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = saved.clone();
+        next.speech = speech_settings(&address, &model);
+        self.settings
+            .save(&next)
+            .map_err(|error| format!("the speech server could not be saved: {error}"))?;
+        let speech = next.speech_to_text();
+        let ready = speech.is_some();
+        self.made_subtitles.set_speech(speech);
+        *saved = next;
+        let view = view(&saved);
+        drop(saved);
+        if ready && let Err(error) = self.made_subtitles.request_all() {
+            log::warn!(target: "dla::subtitles", "event=made_check_failed error={error}");
+        }
+        Ok(view)
+    }
+
+    /// Sends one second of silence made here, never the player's audio, to
+    /// the speech server given, so the player sees that it answers.
+    pub fn test_speech_server(&self, address: String, model: String) -> SpeechServerTestResult {
+        let started = Instant::now();
+        let server = SpeechServer::new(&address, &model);
+        let answer = if address.trim().is_empty() {
+            SpeechServerAnswer::Unreachable
+        } else if server.busy() {
+            SpeechServerAnswer::Busy
+        } else {
+            match server.hear_silence() {
+                Ok(()) => SpeechServerAnswer::Works,
+                Err(SpeechError::Refused(error)) => {
+                    log::info!(target: "dla::subtitles", "event=speech_test_refused error={error}");
+                    SpeechServerAnswer::Refused
+                }
+                Err(SpeechError::UnreadableReply(error)) => {
+                    log::info!(target: "dla::subtitles", "event=speech_test_unusable error={error}");
+                    SpeechServerAnswer::Unusable
+                }
+                Err(SpeechError::Unreachable(error) | SpeechError::Audio(error)) => {
+                    log::info!(target: "dla::subtitles", "event=speech_test_unreachable error={error}");
+                    SpeechServerAnswer::Unreachable
+                }
+            }
+        };
+        SpeechServerTestResult {
+            answer,
+            seconds: started.elapsed().as_secs_f64(),
+        }
     }
 
     /// Translates one line with the given settings, so the player sees that
@@ -324,7 +411,16 @@ fn view(saved: &SavedTranslator) -> TranslationSettingsView {
         translator: saved.translator.clone(),
         key_saved: saved.key_saved(),
         prepare_only_when_idle: saved.prepare_only_when_idle,
+        speech: saved.speech.clone(),
     }
+}
+
+fn speech_settings(address: &str, model: &str) -> Option<SpeechServerSettings> {
+    let address = address.trim();
+    (!address.is_empty()).then(|| SpeechServerSettings {
+        address: address.to_owned(),
+        model: model.trim().to_owned(),
+    })
 }
 
 /// The launcher around the worker that translates games ahead of play.
@@ -439,6 +535,26 @@ pub async fn save_translation_settings(
 ) -> Result<TranslationSettingsView, String> {
     let translation = Arc::clone(&state.translation);
     blocking(move || translation.save_settings(translator, key, prepare_only_when_idle)).await
+}
+
+#[tauri::command]
+pub async fn save_speech_server(
+    state: tauri::State<'_, AppState>,
+    address: String,
+    model: String,
+) -> Result<TranslationSettingsView, String> {
+    let translation = Arc::clone(&state.translation);
+    blocking(move || translation.save_speech_server(address, model)).await
+}
+
+#[tauri::command]
+pub async fn test_speech_server(
+    state: tauri::State<'_, AppState>,
+    address: String,
+    model: String,
+) -> Result<SpeechServerTestResult, String> {
+    let translation = Arc::clone(&state.translation);
+    blocking_value(move || translation.test_speech_server(address, model)).await
 }
 
 #[tauri::command]

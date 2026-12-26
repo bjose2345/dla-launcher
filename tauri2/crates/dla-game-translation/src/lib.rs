@@ -2,11 +2,13 @@
 //! engine, adding the plugin, handing it what it needs before each start,
 //! and putting every file back when translation is removed.
 
+mod addon_places;
 pub mod cheat_scan;
 mod cheat_sheets;
 mod cheats;
 mod enigma;
 pub mod pairing;
+mod published;
 mod rgss;
 mod rgss3a;
 mod rgss_texts;
@@ -32,6 +34,7 @@ use std::{
 };
 
 use dla_application::{
+    addons::PackedGames,
     game_translation::{GameFolder, GameSession, GameTexts, GameTranslationError, RelayAccess},
     translation::WorkTranslations,
 };
@@ -48,6 +51,10 @@ use walkdir::WalkDir;
 use crate::rgss::Generation;
 
 pub use crate::{
+    addon_places::{
+        AddonPlaceFile, BUILT_IN_ADDON_PLACES, PUBLISHED_ADDON_PLACES, PublishedAddonPlaces,
+        note_passed_check, pack_addon_places, read_addon_place,
+    },
     cheat_sheets::{
         BUILT_IN_CHEAT_SHEETS, CheatSheetFile, PUBLISHED_CHEAT_SHEETS, PublishedCheatSheets,
         pack_cheat_sheets,
@@ -107,6 +114,16 @@ impl DesktopGameFolder {
                     .map_err(GameTranslationError::folder)
             }
             engine => Err(GameTranslationError::Unsupported(engine.label())),
+        }
+    }
+}
+
+impl PackedGames for DesktopGameFolder {
+    fn packed(&self, root: &str, program: &RelativePath) -> bool {
+        match enigma::read(&Path::new(root).join(program.as_str())) {
+            Ok(packed) => packed.is_some(),
+            // Such an executable the launcher does not read.
+            Err(error) => error.kind() == io::ErrorKind::InvalidData,
         }
     }
 }
@@ -946,6 +963,8 @@ fn unknown_list() -> GameTranslationError {
     ))
 }
 
+#[cfg(test)]
+mod addon_interplay;
 #[cfg(test)]
 mod fix_interplay;
 

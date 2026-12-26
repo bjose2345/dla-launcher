@@ -18,7 +18,7 @@ pub use text::{
     wolf_code_length,
 };
 
-const DIALOGUE_BATCH: usize = 10;
+pub const DIALOGUE_BATCH: usize = 10;
 const TERM_BATCH: usize = 25;
 const NAME_BATCH: usize = 30;
 const URGENT_POLL: Duration = Duration::from_millis(50);
@@ -433,6 +433,15 @@ pub struct TranslationService {
     urgent_waiting: AtomicUsize,
 }
 
+/// What the batches of one request are told besides their lines.
+struct Told {
+    names: Vec<(String, String)>,
+    note: Option<String>,
+    /// The guide's terms, then the work's own.
+    terms: Vec<(String, String)>,
+    guided: usize,
+}
+
 impl TranslationService {
     pub fn new(store: Arc<dyn TranslationStore>) -> Self {
         Self {
@@ -599,6 +608,20 @@ impl TranslationService {
         markup: TextMarkup,
         urgency: Urgency,
     ) -> Result<Vec<Option<String>>, TranslationError> {
+        self.translate_guided(work, texts, markup, urgency, &Glossary::default())
+    }
+
+    /// As [`Self::translate`], telling the translator the note of `guide` when
+    /// the work's glossary has none, since subtitles are not a game's lines
+    /// (ADR 0112), and its terms before every other spelling (ADR 0119).
+    pub fn translate_guided(
+        &self,
+        work: &str,
+        texts: &[SourceText],
+        markup: TextMarkup,
+        urgency: Urgency,
+        guide: &Glossary,
+    ) -> Result<Vec<Option<String>>, TranslationError> {
         let sources = texts
             .iter()
             .map(|text| text.text.clone())
@@ -608,7 +631,7 @@ impl TranslationService {
             return Ok(results);
         }
         let translator = self.translator().ok_or(TranslationError::NoTranslator)?;
-        for batch in self.plan(work, texts, markup)? {
+        for batch in self.plan_guided(work, texts, markup, guide)? {
             let done = self.translate_batch(translator.as_ref(), work, &batch, urgency)?;
             for (index, text) in texts.iter().enumerate() {
                 if results[index].is_none()
@@ -631,6 +654,16 @@ impl TranslationService {
         texts: &[SourceText],
         markup: TextMarkup,
     ) -> Result<Vec<PlannedBatch>, TranslationError> {
+        self.plan_guided(work, texts, markup, &Glossary::default())
+    }
+
+    fn plan_guided(
+        &self,
+        work: &str,
+        texts: &[SourceText],
+        markup: TextMarkup,
+        guide: &Glossary,
+    ) -> Result<Vec<PlannedBatch>, TranslationError> {
         let sources = texts
             .iter()
             .map(|text| text.text.clone())
@@ -643,8 +676,7 @@ impl TranslationService {
         if missing.is_empty() {
             return Ok(Vec::new());
         }
-        let names = self.store.names(work)?;
-        let glossary = self.store.glossary(work)?;
+        let told = self.told(work, guide)?;
         let mut batches = Vec::new();
         for (style, size) in [
             (BatchStyle::Dialogue, DIALOGUE_BATCH),
@@ -657,31 +689,95 @@ impl TranslationService {
                 .collect::<Vec<_>>();
             for chunk in group.chunks(size) {
                 let chunk = chunk.iter().map(|&index| &texts[index]).collect::<Vec<_>>();
-                let prepared = chunk
-                    .iter()
-                    .map(|text| PreparedText::new(&text.text, markup))
-                    .collect::<Vec<_>>();
-                let terms = glossary
-                    .terms
-                    .iter()
-                    .filter(|(japanese, _)| {
-                        chunk.iter().any(|text| uses_term(&text.text, japanese))
-                    })
-                    .cloned()
-                    .collect();
-                batches.push(PlannedBatch {
-                    style,
-                    lines: prepared.iter().map(|text| text.line.clone()).collect(),
-                    prepared,
-                    readings: self.readings_in(&chunk, &names),
-                    texts: chunk.into_iter().cloned().collect(),
-                    names: names.clone(),
-                    note: glossary.note.clone(),
-                    terms,
-                });
+                batches.push(self.batch_of(style, chunk, markup, &told));
             }
         }
         Ok(batches)
+    }
+
+    /// The work's names and glossary under a guide: a word the guide spells
+    /// is told in no other way.
+    fn told(&self, work: &str, guide: &Glossary) -> Result<Told, TranslationError> {
+        let glossary = self.store.glossary(work)?;
+        let guided = |japanese: &str| guide.terms.iter().any(|(word, _)| word == japanese);
+        let mut names = self.store.names(work)?;
+        names.retain(|(japanese, _)| !guided(japanese));
+        let mut terms = guide.terms.clone();
+        terms.extend(
+            glossary
+                .terms
+                .into_iter()
+                .filter(|(japanese, _)| !guided(japanese)),
+        );
+        Ok(Told {
+            names,
+            note: glossary.note.or_else(|| guide.note.clone()),
+            terms,
+            guided: guide.terms.len(),
+        })
+    }
+
+    fn batch_of(
+        &self,
+        style: BatchStyle,
+        chunk: Vec<&SourceText>,
+        markup: TextMarkup,
+        told: &Told,
+    ) -> PlannedBatch {
+        let prepared = chunk
+            .iter()
+            .map(|text| PreparedText::new(&text.text, markup))
+            .collect::<Vec<_>>();
+        let terms = told
+            .terms
+            .iter()
+            .filter(|(japanese, _)| chunk.iter().any(|text| uses_term(&text.text, japanese)))
+            .cloned()
+            .collect();
+        PlannedBatch {
+            style,
+            lines: prepared.iter().map(|text| text.line.clone()).collect(),
+            prepared,
+            readings: self.readings_in(&chunk, told),
+            texts: chunk.into_iter().cloned().collect(),
+            names: told.names.clone(),
+            note: told.note.clone(),
+            terms,
+        }
+    }
+
+    /// One dialogue line sent alone, as a check on what a batch made of it
+    /// (ADR 0112); nothing is stored. A reply that fails the checks is asked
+    /// for once more, and that one is kept unless it runs away.
+    pub fn translate_alone(
+        &self,
+        work: &str,
+        text: &str,
+        markup: TextMarkup,
+        urgency: Urgency,
+        guide: &Glossary,
+    ) -> Result<Option<String>, TranslationError> {
+        if !has_japanese(text) {
+            return Ok(Some(text.to_owned()));
+        }
+        let translator = self.translator().ok_or(TranslationError::NoTranslator)?;
+        let source = SourceText {
+            text: text.to_owned(),
+            kind: TextKind::Dialogue,
+        };
+        let told = self.told(work, guide)?;
+        let batch = self.batch_of(BatchStyle::Dialogue, vec![&source], markup, &told);
+        let prepared = &batch.prepared[0];
+        for attempt in 0..2 {
+            let replies = self.take_turn(urgency, || translator.translate(&batch.request()))?;
+            if let Some(reply) = replies.into_iter().next().flatten()
+                && !prepared.runs_away(&reply)
+                && (attempt == 1 || prepared.accepts(&reply))
+            {
+                return Ok(Some(prepared.finish(&reply)));
+            }
+        }
+        Ok(None)
     }
 
     /// Keeps the replies to the batch's texts at `positions` that pass the
@@ -802,20 +898,19 @@ impl TranslationService {
         Ok(known)
     }
 
-    /// Names the dictionary finds in the texts that the work's name list
-    /// does not spell already.
-    fn readings_in(
-        &self,
-        texts: &[&SourceText],
-        names: &[(String, String)],
-    ) -> Vec<(String, Vec<String>)> {
+    /// Names the dictionary finds in the texts that neither the work's name
+    /// list nor a word of the guide spells already.
+    fn readings_in(&self, texts: &[&SourceText], told: &Told) -> Vec<(String, Vec<String>)> {
         let Some(dictionary) = &self.name_readings else {
             return Vec::new();
         };
         let mut found: Vec<(String, Vec<String>)> = Vec::new();
         for text in texts {
             for (name, reading) in dictionary.find_in(&text.text) {
-                let known = names.iter().any(|(japanese, _)| *japanese == name)
+                let known = told.names.iter().any(|(japanese, _)| *japanese == name)
+                    || told.terms[..told.guided]
+                        .iter()
+                        .any(|(word, _)| word.contains(&name))
                     || found.iter().any(|(seen, _)| *seen == name);
                 if !known {
                     found.push((name, reading.spellings));
@@ -907,11 +1002,11 @@ fn label_case(name: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[derive(Default)]
-    struct MemoryStore {
+    pub(crate) struct MemoryStore {
         translations: Mutex<HashMap<(String, String), StoredTranslation>>,
         sources: Mutex<HashMap<(String, String), String>>,
         names: Mutex<Vec<(String, String)>>,
@@ -1202,6 +1297,38 @@ mod tests {
                 (Some(note), vec![term("プロンテラ", "Prontera")]),
                 (Some(note), vec![term("ポリン", "Poring")]),
             ]
+        );
+    }
+
+    #[test]
+    fn a_guides_words_come_before_every_other_spelling_of_the_work() {
+        let term = |japanese: &str, english: &str| (japanese.to_owned(), english.to_owned());
+        let (service, store) = service_with(ScriptedTranslator::new(english));
+        *store.glossary.lock().unwrap() = Glossary {
+            note: None,
+            terms: vec![term("鈴", "Bell"), term("茶葉", "tea leaves")],
+        };
+        store
+            .save_names("RJ1", &[term("鈴", "Rin"), term("葵", "Aoi")])
+            .unwrap();
+        let guide = Glossary {
+            note: Some("Subtitles.".to_owned()),
+            terms: vec![term("鈴", "Suzu"), term("星見亭", "Hoshimi Inn")],
+        };
+        let batches = service
+            .plan_guided(
+                "RJ1",
+                &[text("鈴が茶葉を選ぶ", TextKind::Dialogue)],
+                TextMarkup::RpgMaker,
+                &guide,
+            )
+            .unwrap();
+        let request = batches[0].request();
+        assert_eq!(request.note, Some("Subtitles."));
+        assert_eq!(request.names, [term("葵", "Aoi")]);
+        assert_eq!(
+            request.terms,
+            [term("鈴", "Suzu"), term("茶葉", "tea leaves")]
         );
     }
 

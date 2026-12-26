@@ -19,6 +19,7 @@ import {
   manageTabs,
   useLibraryAddRefresh,
   type ManageTab,
+  type MiniPlayerPlayerPage,
 } from "@dla-launcher/shared-ui/library/shell";
 import {
   LauncherUpdateNotice,
@@ -289,6 +290,19 @@ const routeTree = rootRoute.addChildren([
 ]);
 
 export const router = createRouter({ routeTree });
+
+/** The audio player's page of a work, where the mini player's restore goes. */
+export const audioPlayerPage: MiniPlayerPlayerPage = {
+  shows: (installationId) => Boolean(router.matchRoute(
+    { to: "/library/$installationId/media", params: { installationId } },
+    { includeSearch: false },
+  )),
+  open: (installationId) => void router.navigate({
+    to: "/library/$installationId/media",
+    params: { installationId },
+  }),
+};
+
 let readOnlyDeepLinkNavigationPending = false;
 
 export async function navigateReadOnlyDeepLink(target: ReadOnlyDeepLinkTarget) {
@@ -311,6 +325,7 @@ function RootRoute() {
   const { t } = usePresentation();
   const showAndroidPackages = __DLA_TARGET_PLATFORM__ === "android";
   const scannerOnScreen = Boolean(useMatch({ from: "/scanner", shouldThrow: false }));
+  const shownPlayer = useMatch({ from: "/library/$installationId/media", shouldThrow: false })?.params.installationId ?? null;
   const newWorks = useLookForNewWorks({
     gateway: __DLA_TARGET_PLATFORM__ === "android" ? undefined : tauriScannerGateway,
     progressGateway: tauriLibraryGateway,
@@ -338,7 +353,8 @@ function RootRoute() {
       )}
       mediaDock={(
         <MediaDock
-          onExpand={(installationId) => navigate({
+          shownPlayer={shownPlayer}
+          onOpenPlayer={(installationId) => navigate({
             to: "/library/$installationId/media",
             params: { installationId },
           })}

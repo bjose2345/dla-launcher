@@ -27,12 +27,12 @@ afterEach(() => {
 });
 
 describe("LibraryManageDrawer", () => {
-  it("shows General and Installed files and saves a new name as soon as it is typed", async () => {
+  it("shows General and Files and saves a new name as soon as it is typed", async () => {
     const gateway = libraryGateway();
     renderDrawer(gateway);
 
     expect(await screen.findByRole("dialog", { name: "Kumquat Moths" })).toBeTruthy();
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["General", "Installed files"]);
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["General", "Files"]);
     expect(screen.getByText("Changes save as you make them")).toBeTruthy();
 
     const name = screen.getByLabelText("Name");
@@ -64,7 +64,7 @@ describe("LibraryManageDrawer", () => {
     expect(await screen.findByText("Play this game in English")).toBeTruthy();
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "General",
-      "Installed files",
+      "Files",
       "Translation",
     ]);
   });
@@ -132,7 +132,7 @@ describe("LibraryManageDrawer", () => {
     expect(await screen.findByText("Not supported on Linux")).toBeTruthy();
     expect(gateway.readWindowsOnly).toHaveBeenCalledTimes(2);
 
-    fireEvent.click(screen.getByRole("tab", { name: "Installed files" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Files" }));
     fireEvent.click(await screen.findByRole("button", { name: "Verify integrity of files" }));
     await waitFor(() => expect(screen.queryByText("Not supported on Linux")).toBeNull());
     expect(gateway.readWindowsOnly).toHaveBeenCalledTimes(3);
@@ -175,7 +175,7 @@ describe("LibraryManageDrawer", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Fix match…" }));
     fireEvent.change(screen.getByLabelText("Find a work in the catalog"), { target: { value: "RJ01000004" } });
-    fireEvent.click(await screen.findByRole("button", { name: /Her Secret/ }, { timeout: 2_000 }));
+    fireEvent.click(await screen.findByRole("button", { name: /Her Secret/ }));
 
     await waitFor(() => expect(gateway.saveReview).toHaveBeenCalledOnce());
     expect(savedRequest(gateway).catalogIdentity).toEqual({ kind: "catalog_work", workCode: "RJ01000004" });
@@ -943,6 +943,30 @@ describe("LibraryManageDrawer", () => {
     fireEvent.click(within(confirmation).getByRole("button", { name: "Uninstall" }));
     await waitFor(() => expect(gateway.uninstallInstallation).toHaveBeenCalledWith("installation-1"));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
+  });
+
+  it("says that an add-on is taken out of its game first, and why that stopped", async () => {
+    const base = { code: "RJ09000001", title: "本編", titleEnglish: "Sample Base", relationType: "dlc" as const, thumbnailUrls: [] };
+    const gateway: LibraryGateway = {
+      ...libraryGateway(),
+      readLibraryAddons: vi.fn().mockResolvedValue([{ installationId: "installation-1", workCode: "RJ09000002", base }]),
+      readAddonGame: vi.fn().mockResolvedValue({
+        state: "in_game", baseInstallationId: "installation-2", operationId: "layer-1", place: null, adds: 0, replaces: 0, older: false, working: null,
+      }),
+      openAddonPlace: vi.fn(),
+      uninstallInstallation: vi.fn().mockRejectedValue("addon_still_in_game:addon_first:Other Extra"),
+    };
+    const onClose = vi.fn();
+    renderDrawer(gateway, { tab: "files", onClose });
+
+    await waitFor(() => expect(gateway.readAddonGame).toHaveBeenCalledWith("installation-1"));
+    fireEvent.click(await screen.findByRole("button", { name: "Uninstall…" }));
+    const confirmation = await screen.findByRole("alertdialog", {
+      name: "Take it out of Sample Base and delete these files for good?",
+    });
+    fireEvent.click(within(confirmation).getByRole("button", { name: "Uninstall" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("It is still in the game. Remove Other Extra first.");
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("closes with Escape", async () => {

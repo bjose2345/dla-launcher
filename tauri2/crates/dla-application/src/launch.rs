@@ -186,6 +186,8 @@ pub enum LaunchError {
     Supervisor(String),
     #[error("a fix is being applied to or removed from this game")]
     FixChanging,
+    #[error("an add-on is being put into or taken out of this game")]
+    AddonChanging,
     #[error("every program of this game was tried")]
     NoOtherProgram,
     #[error(transparent)]
@@ -282,6 +284,8 @@ pub enum FixAtStart {
     None,
     /// A fix is being applied or undone: nothing may start.
     Changing,
+    /// The same for an add-on (ADR 0120).
+    AddonChanging,
     /// A fix is applied. It wrote these files over or beside the game's,
     /// each with the SHA-256 it wrote.
     Applied {
@@ -625,7 +629,11 @@ impl LaunchService {
         match self.fix_at_start(&installation.id) {
             Ok(again) if again == fix => {}
             changed => {
-                let error = changed.err().unwrap_or(LaunchError::FixChanging);
+                let error = match changed {
+                    Err(error) => error,
+                    Ok(FixAtStart::AddonChanging) => LaunchError::AddonChanging,
+                    Ok(_) => LaunchError::FixChanging,
+                };
                 activity.status = LaunchActivityStatus::Failed;
                 activity.error = Some(error.to_string());
                 activity.ended_at = Some(self.clock.now());
@@ -712,6 +720,18 @@ impl LaunchService {
         };
         self.supervise(activity.clone(), execution.process, on_lasting)?;
         Ok(activity)
+    }
+
+    /// Whether a program of the game runs that this launcher does not watch:
+    /// the game handed over to it, or an earlier launcher started it. It
+    /// looks for a short while.
+    pub fn runs_unwatched(&self, id: &InstallationId) -> Result<bool, LaunchError> {
+        let Some(installation) = self.installations.read(id)? else {
+            return Ok(false);
+        };
+        Ok(self
+            .plan_with_fix(&installation)
+            .is_ok_and(|(plan, _)| self.executor.game_still_running(&plan)))
     }
 
     /// What the notice offers for `activity`, a start of a game that closed
@@ -1029,6 +1049,23 @@ impl LaunchService {
         Ok(self
             .build_plan(&installation)
             .is_ok_and(|plan| self.executor.windows_only(&plan)))
+    }
+
+    /// The installations among `ids` whose game runs only on Windows. One
+    /// the Library no longer has is none of them.
+    pub fn windows_only_among(
+        &self,
+        ids: Vec<InstallationId>,
+    ) -> Result<Vec<InstallationId>, LaunchError> {
+        let mut found = Vec::new();
+        for id in ids {
+            match self.windows_only(&id) {
+                Ok(true) => found.push(id),
+                Ok(false) | Err(LaunchError::NotFound(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(found)
     }
 
     /// Whether a game this launcher started is still running.
@@ -2079,7 +2116,7 @@ mod tests {
         assert_eq!(executor.asked.load(Ordering::Relaxed), 0);
 
         assert!(matches!(
-            service(true, executor).windows_only(&InstallationId("other".to_owned())),
+            service(true, executor.clone()).windows_only(&InstallationId("other".to_owned())),
             Err(LaunchError::NotFound(_))
         ));
 
@@ -2099,6 +2136,12 @@ mod tests {
             Arc::new(TestClock::default()),
         );
         assert!(!cannot_tell.windows_only(&id).unwrap());
+        assert_eq!(
+            service(true, executor)
+                .windows_only_among(vec![InstallationId("other".to_owned()), id.clone()])
+                .unwrap(),
+            [id]
+        );
     }
 
     #[test]

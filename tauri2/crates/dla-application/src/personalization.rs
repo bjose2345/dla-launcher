@@ -24,6 +24,7 @@ use crate::{
 const PERSONALIZATION_LANE_LIMIT: usize = 12;
 const MAXIMUM_ACTIVITY_ANCHORS: usize = 8;
 const MAXIMUM_EXPLANATION_ANCHORS: usize = 2;
+const CATALOG_READ_BATCH: usize = 500;
 pub const BECAUSE_YOU_MINIMUM: usize = 2;
 pub const VOICE_MIX_MINIMUM: usize = 2;
 
@@ -189,16 +190,34 @@ impl LocalPersonalizationService {
         &self,
         preferences: &[WorkPreference],
     ) -> Result<Vec<CatalogWork>, CatalogError> {
-        let mut favorites = Vec::new();
-        for preference in preferences
+        let codes = preferences
             .iter()
             .filter(|preference| preference.preference == WorkPreferenceKind::Favorite)
-        {
-            if let Some(detail) = self.catalog.read(&preference.work_code)? {
-                favorites.push(detail.work);
+            .map(|preference| preference.work_code.as_str())
+            .collect::<Vec<_>>();
+        let works = self.read_catalog_works(&codes)?;
+        Ok(codes
+            .into_iter()
+            .filter_map(|code| works.get(&code.to_ascii_uppercase()).cloned())
+            .collect())
+    }
+
+    /// The catalog's works among `codes`, by their code in upper case.
+    fn read_catalog_works(
+        &self,
+        codes: &[&str],
+    ) -> Result<HashMap<String, CatalogWork>, CatalogError> {
+        let mut works = HashMap::new();
+        for batch in codes.chunks(CATALOG_READ_BATCH) {
+            let batch = batch
+                .iter()
+                .map(|code| (*code).to_owned())
+                .collect::<Vec<_>>();
+            for work in self.catalog.read_works(&batch)? {
+                works.insert(work.code.to_ascii_uppercase(), work);
             }
         }
-        Ok(favorites)
+        Ok(works)
     }
 
     fn read_activity_anchors(
@@ -221,7 +240,7 @@ impl LocalPersonalizationService {
             })
             .collect::<HashMap<_, _>>();
         let mut seen = HashSet::new();
-        let mut anchors = Vec::new();
+        let mut opened = Vec::new();
         for activity in recent {
             let Some(action) = activity.action else {
                 continue;
@@ -232,15 +251,17 @@ impl LocalPersonalizationService {
             if !seen.insert(canonical(work_code)) {
                 continue;
             }
-            let Some(work) = self.catalog.read(work_code)? else {
-                continue;
-            };
-            anchors.push(ActivityAnchor {
-                work: work.work,
-                action,
-            });
+            opened.push((work_code.as_str(), action));
         }
-        Ok(anchors)
+        let codes = opened.iter().map(|(code, _)| *code).collect::<Vec<_>>();
+        let works = self.read_catalog_works(&codes)?;
+        Ok(opened
+            .into_iter()
+            .filter_map(|(code, action)| {
+                let work = works.get(&code.to_ascii_uppercase())?.clone();
+                Some(ActivityAnchor { work, action })
+            })
+            .collect())
     }
 
     fn rank_lane(
@@ -508,6 +529,87 @@ mod tests {
         assert_eq!(result.because_you[0].anchors.len(), 2);
     }
 
+    #[test]
+    fn works_read_together_keep_the_order_of_reading_them_one_by_one() {
+        let catalog = MemoryCatalogReader {
+            works: ["MADE-A", "MADE-B", "MADE-C"]
+                .map(|code| (code.to_owned(), detail(work(code, false))))
+                .into(),
+        };
+        let codes = ["MADE-C", "MADE-GONE", "made-a", "MADE-B", "MADE-C"];
+        let one_by_one = |codes: &[&str]| {
+            codes
+                .iter()
+                .filter_map(|code| catalog.read(code).expect("work"))
+                .map(|detail| detail.work)
+                .collect::<Vec<_>>()
+        };
+        let preferences = codes
+            .map(|code| preference(code, WorkPreferenceKind::Favorite))
+            .to_vec();
+        let ids = ["1", "2", "3", "4", "5"];
+        let installations = ids
+            .into_iter()
+            .zip(codes)
+            .map(|(id, code)| installation(id, code))
+            .collect::<Vec<_>>();
+        let recent = ids
+            .into_iter()
+            .map(|id| activity(id, LaunchActionKind::PlayAudio, "2026-08-09T10:00:00Z"))
+            .collect::<Vec<_>>();
+        let service = service(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            catalog
+                .works
+                .values()
+                .map(|detail| detail.work.clone())
+                .collect(),
+            HashMap::new(),
+        );
+
+        let favorites = service.read_favorites(&preferences).expect("favorites");
+        let anchors = service
+            .read_activity_anchors(&installations, recent)
+            .expect("anchors")
+            .into_iter()
+            .map(|anchor| anchor.work)
+            .collect::<Vec<_>>();
+
+        assert_eq!(favorites, one_by_one(&codes));
+        assert_eq!(favorites.len(), 4);
+        assert_eq!(anchors, one_by_one(&codes[..4]));
+    }
+
+    #[test]
+    fn more_works_than_one_batch_are_all_read() {
+        let codes = (0..=CATALOG_READ_BATCH)
+            .map(|number| format!("MADE-{number:04}"))
+            .collect::<Vec<_>>();
+        let preferences = codes
+            .iter()
+            .map(|code| preference(code, WorkPreferenceKind::Favorite))
+            .collect::<Vec<_>>();
+        let service = service(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            codes.iter().map(|code| work(code, false)).collect(),
+            HashMap::new(),
+        );
+
+        let favorites = service.read_favorites(&preferences).expect("favorites");
+
+        assert_eq!(
+            favorites
+                .into_iter()
+                .map(|work| work.code)
+                .collect::<Vec<_>>(),
+            codes
+        );
+    }
+
     fn service(
         preferences: Vec<WorkPreference>,
         installations: Vec<Installation>,
@@ -642,6 +744,23 @@ mod tests {
 
         fn read(&self, code: &str) -> Result<Option<CatalogWorkDetail>, CatalogError> {
             Ok(self.works.get(&canonical(code)).cloned())
+        }
+
+        /// Like the catalog store: each work once, in an order of its own.
+        fn read_works(&self, codes: &[String]) -> Result<Vec<CatalogWork>, CatalogError> {
+            assert!(codes.len() <= CATALOG_READ_BATCH);
+            let mut works = self
+                .works
+                .values()
+                .map(|detail| detail.work.clone())
+                .filter(|work| {
+                    codes
+                        .iter()
+                        .any(|code| code.eq_ignore_ascii_case(&work.code))
+                })
+                .collect::<Vec<_>>();
+            works.sort_by(|left, right| left.code.cmp(&right.code));
+            Ok(works)
         }
 
         fn read_rom_contents(

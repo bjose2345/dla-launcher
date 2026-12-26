@@ -6,10 +6,13 @@ import { usePresentation } from "../preferences/PresentationProvider";
 export function BackButton({
   closing = false,
   className,
+  label,
   onClick,
 }: {
   closing?: boolean;
   className?: string;
+  /** What it does where it does not leave the page. */
+  label?: string;
   onClick: () => void;
 }) {
   const { t } = usePresentation();
@@ -17,8 +20,8 @@ export function BackButton({
     <button
       className={className ? `app-back-button ${className}` : "app-back-button"}
       type="button"
-      aria-label={t("library.back")}
-      title={t("library.back")}
+      aria-label={label ?? t("library.back")}
+      title={label ?? t("library.back")}
       disabled={closing}
       onClick={onClick}
     >

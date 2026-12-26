@@ -13,7 +13,10 @@ use dla_domain::{
     installation::{InstallationId, MediaType, RelativePath},
     media::MediaSessionId,
 };
-use dla_media::{SidecarSubtitle, ThumbnailCache, find_sidecar_subtitles, subtitle_to_web_vtt};
+use dla_media::{
+    MAX_SUBTITLE_BYTES, SidecarSubtitle, ThumbnailCache, find_sidecar_subtitles,
+    subtitle_to_web_vtt,
+};
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 use tauri::{
@@ -30,8 +33,11 @@ use tauri::{
 use crate::commands::AppState;
 
 const MAX_RANGE_BYTES: u64 = 1024 * 1024;
-const MAX_SUBTITLE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_MATERIALIZED_MEDIA_BYTES: u64 = 256 * 1024 * 1024;
+/// A work's own picture served whole: large artwork PNGs stay well under it,
+/// and no request holds more than this in memory. The page shows the
+/// thumbnail for a larger one.
+const MAX_PICTURE_BYTES: u64 = 64 * 1024 * 1024;
 const THUMBNAIL_QUERY: &str = "thumbnail";
 
 pub fn respond(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
@@ -231,8 +237,8 @@ enum OwnWorkLocator {
         installation_id: InstallationId,
         artwork_id: String,
     },
-    /// `installation/<installation>/<relative path>?thumbnail`: one of the
-    /// work's own images, offered as a cover or sample.
+    /// `installation/<installation>/<relative path>`: one of the work's own
+    /// images as it is, or with `?thumbnail` a small copy of it.
     Image {
         installation_id: InstallationId,
         relative_path: RelativePath,
@@ -275,41 +281,105 @@ fn own_work_response(
     locator: OwnWorkLocator,
 ) -> Result<Response<Vec<u8>>, ProtocolError> {
     let state = app.state::<AppState>();
-    let bytes = match locator {
+    match locator {
         OwnWorkLocator::Artwork {
             installation_id,
             artwork_id,
-        } => state
-            .own_works
-            .read_artwork(&installation_id, &artwork_id)
-            .map_err(map_own_work_error)?,
+        } => {
+            let bytes = state
+                .own_works
+                .read_artwork(&installation_id, &artwork_id)
+                .map_err(map_own_work_error)?;
+            picture_response(request, "image/jpeg", bytes)
+        }
         OwnWorkLocator::Image {
             installation_id,
             relative_path,
-        } => {
-            if request.uri().query() != Some(THUMBNAIL_QUERY) {
-                return Err(ProtocolError::BadRequest);
-            }
-            let root = state
-                .own_works
-                .image_root(&installation_id, &relative_path)
-                .map_err(map_own_work_error)?;
-            let path = resolve_path(&root.to_string_lossy(), relative_path.as_str())?;
-            let cache = app
-                .try_state::<ThumbnailCache>()
-                .ok_or(ProtocolError::Internal)?;
-            cache.thumbnail(&path).map_err(|error| {
-                log::warn!("own work picture thumbnail could not be drawn: {error}");
-                ProtocolError::PictureUnreadable
-            })?
-        }
+        } => installation_image_response(
+            request,
+            || state.own_works.image_root(&installation_id, &relative_path),
+            &relative_path,
+            |path| {
+                let cache = app
+                    .try_state::<ThumbnailCache>()
+                    .ok_or(ProtocolError::Internal)?;
+                cache.thumbnail(path).map_err(|error| {
+                    log::warn!("own work picture thumbnail could not be drawn: {error}");
+                    ProtocolError::PictureUnreadable
+                })
+            },
+        ),
+    }
+}
+
+/// Only a path the work's image list holds is served, and only inside the
+/// folder the list was read from.
+fn installation_image_response(
+    request: &Request<Vec<u8>>,
+    image_root: impl FnOnce() -> Result<PathBuf, OwnWorkError>,
+    relative_path: &RelativePath,
+    thumbnail: impl FnOnce(&Path) -> Result<Vec<u8>, ProtocolError>,
+) -> Result<Response<Vec<u8>>, ProtocolError> {
+    let whole = match request.uri().query() {
+        None => true,
+        Some(THUMBNAIL_QUERY) => false,
+        Some(_) => return Err(ProtocolError::BadRequest),
     };
-    let builder = Response::builder()
-        .header(CONTENT_TYPE, "image/jpeg")
-        .header(CONTENT_LENGTH, bytes.len())
+    let root = image_root().map_err(map_own_work_error)?;
+    let path = resolve_path(&root.to_string_lossy(), relative_path.as_str())?;
+    if whole {
+        return whole_picture_response(request, &path);
+    }
+    picture_response(request, "image/jpeg", thumbnail(&path)?)
+}
+
+fn whole_picture_response(
+    request: &Request<Vec<u8>>,
+    path: &Path,
+) -> Result<Response<Vec<u8>>, ProtocolError> {
+    let content_type = drawable_picture_type(path).ok_or(ProtocolError::PictureNotDrawable)?;
+    let file = File::open(path).map_err(|error| map_asset_io_error(error, path))?;
+    let length = file
+        .metadata()
+        .map_err(|error| map_asset_io_error(error, path))?
+        .len();
+    if length > MAX_PICTURE_BYTES {
+        return Err(ProtocolError::FileTooLarge);
+    }
+    if request.method() == Method::HEAD {
+        return picture_headers(content_type, length)
+            .body(Vec::new())
+            .map_err(ProtocolError::response);
+    }
+    let bytes =
+        read_materialized_media(file, length, MAX_PICTURE_BYTES).map_err(|error| match error {
+            MaterializedMediaError::TooLarge => ProtocolError::FileTooLarge,
+            MaterializedMediaError::Read(error) => map_asset_io_error(error, path),
+        })?;
+    picture_response(request, content_type, bytes)
+}
+
+/// The image viewer's types; a kind outside them is not handed to the page
+/// as a picture.
+fn drawable_picture_type(path: &Path) -> Option<&'static str> {
+    Some(media_content_type(MediaType::Image, path)).filter(|kind| kind.starts_with("image/"))
+}
+
+fn picture_headers(content_type: &'static str, length: u64) -> tauri::http::response::Builder {
+    Response::builder()
+        .header(CONTENT_TYPE, content_type)
+        .header(CONTENT_LENGTH, length)
         .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(CACHE_CONTROL, "private, max-age=3600")
-        .header("X-Content-Type-Options", "nosniff");
+        .header("X-Content-Type-Options", "nosniff")
+}
+
+fn picture_response(
+    request: &Request<Vec<u8>>,
+    content_type: &'static str,
+    bytes: Vec<u8>,
+) -> Result<Response<Vec<u8>>, ProtocolError> {
+    let builder = picture_headers(content_type, bytes.len() as u64);
     let body = if request.method() == Method::HEAD {
         Vec::new()
     } else {
@@ -582,7 +652,7 @@ video::cue{color:var(--cue-color,#fff);background:var(--cue-background,rgba(0,0,
 #playlistToggle{width:44px;padding:0!important}
 #back{width:40px;min-height:36px!important;padding:0!important;border:0!important;border-radius:0;background:rgba(62,57,70,.9);clip-path:polygon(5px 0,100% 0,calc(100% - 5px) 100%,0 100%)}#back svg{width:18px;height:18px}
 body[data-fullscreen="true"] #chrome,body[data-fullscreen="true"] #chromeShade{display:none}
-#exitFullscreen{position:fixed;z-index:20;top:16px;right:16px;display:none;width:36px;height:36px;place-items:center;padding:0;border:0;border-radius:999px;background:rgba(0,0,0,.58);color:rgba(255,255,255,.86);cursor:pointer;transition:opacity .2s ease-out,background .15s ease-out}#exitFullscreen svg{width:16px;height:16px}#exitFullscreen:hover{background:rgba(0,0,0,.78);color:#fff}body[data-fullscreen="true"] #exitFullscreen{display:grid}body[data-chrome="hidden"] #exitFullscreen{opacity:0;pointer-events:none}
+#exitFullscreen{position:fixed;z-index:20;top:16px;left:16px;display:none;width:40px;height:36px;place-items:center;padding:0;border:0;border-radius:0;background:rgba(62,57,70,.9);color:#f5f0ed;clip-path:polygon(5px 0,100% 0,calc(100% - 5px) 100%,0 100%);cursor:pointer;transition:opacity .2s ease-out,background .15s ease-out}#exitFullscreen svg{width:18px;height:18px}#exitFullscreen:hover{background:rgba(96,91,103,.95)}body[data-fullscreen="true"] #exitFullscreen{display:grid}body[data-chrome="hidden"] #exitFullscreen{opacity:0;pointer-events:none}
 #playlistPanel{position:absolute;inset:0;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;background:rgba(20,18,27,.97);opacity:0;pointer-events:none;transform:translateX(32px);transition:opacity .18s ease-out,transform .24s cubic-bezier(.2,.8,.2,1)}
 #playlistPanel header{display:flex;height:100%;align-items:center;gap:10px;padding:8px 10px;border-right:1px solid rgba(255,255,255,.14)}#playlistPanel header strong{font-size:14px}#playlistCount{display:grid;min-width:24px;height:22px;place-items:center;padding:0 6px;border-radius:999px;background:rgba(241,80,121,.14);color:#ff648b;font-size:10px}#playlistClose{width:44px;min-height:44px!important;margin-right:10px;padding:0!important;border-color:rgba(241,80,121,.42)!important;color:#ff648b!important}
 #playlist{display:flex;min-width:0;align-items:center;gap:6px;margin:0;padding:7px 10px;overflow-x:auto;overflow-y:hidden;list-style:none;scrollbar-width:thin}#playlist li{min-width:min(300px,32vw)}#playlist button{display:grid;width:100%;min-height:48px;grid-template-columns:26px minmax(0,1fr) auto;gap:9px;padding:8px 10px;text-align:left}#playlist button.is-active{border-color:rgba(241,80,121,.5);background:rgba(241,80,121,.12)}#playlist button span{color:#88818c;font-size:10px;font-variant-numeric:tabular-nums}#playlist button strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}#playlist button i{color:#ff648b;font-size:10px;font-style:normal;text-transform:uppercase}
@@ -610,7 +680,7 @@ body[data-chrome="hidden"]{cursor:none}body[data-chrome="hidden"] #chrome{opacit
 <video id="video" preload="metadata" playsinline></video>
 <div id="badge" aria-hidden="true"><svg class="play" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg><svg class="pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg></div>
 <div id="chromeShade"></div>
-<button id="exitFullscreen" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+<button id="exitFullscreen" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
 <section id="chrome" data-drawer="closed">
   <div id="chromeMain">
     <button id="back" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
@@ -1077,8 +1147,8 @@ fn map_media_error(session_id: &MediaSessionId, ordinal: u32, error: MediaError)
         | MediaError::NeedsReview
         | MediaError::NotReviewed
         | MediaError::FixChanging
+        | MediaError::AddonChanging
         | MediaError::MissingAction
-        | MediaError::MissingContentTarget
         | MediaError::UnsupportedAction
         | MediaError::IgnoredTarget
         | MediaError::EmptyInventory
@@ -1086,6 +1156,7 @@ fn map_media_error(session_id: &MediaSessionId, ordinal: u32, error: MediaError)
         | MediaError::InvalidProgressState
         | MediaError::Inventory(_)
         | MediaError::Waveform(_)
+        | MediaError::Subtitles(_)
         | MediaError::Persistence(_)
         | MediaError::Preference(_)
         | MediaError::Activity(_)
@@ -1127,6 +1198,7 @@ enum ProtocolError {
     FileTooLarge,
     SubtitleInvalid,
     PictureUnreadable,
+    PictureNotDrawable,
     Internal,
 }
 
@@ -1146,6 +1218,7 @@ impl ProtocolError {
             Self::RangeNotSatisfiable(_) => StatusCode::RANGE_NOT_SATISFIABLE,
             Self::FileTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::SubtitleInvalid | Self::PictureUnreadable => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::PictureNotDrawable => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -1162,6 +1235,7 @@ fn protocol_error_message(error: ProtocolError) -> String {
         ProtocolError::FileTooLarge => "the media item is too large to materialize",
         ProtocolError::SubtitleInvalid => "the subtitle could not be converted",
         ProtocolError::PictureUnreadable => "the picture could not be read",
+        ProtocolError::PictureNotDrawable => "the picture is of a kind the page cannot show",
         ProtocolError::Internal => "the video could not be resolved",
     }
     .to_owned()
@@ -1224,6 +1298,169 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    fn picture_request(method: Method, query: Option<&str>) -> Request<Vec<u8>> {
+        let query = query.map(|query| format!("?{query}")).unwrap_or_default();
+        Request::builder()
+            .method(method)
+            .uri(format!(
+                "dla-media://localhost/installation%2Finstallation-1%2Fcg%2F01.png{query}"
+            ))
+            .body(Vec::new())
+            .expect("request")
+    }
+
+    fn work_folder(files: &[(&str, &[u8])]) -> tempfile::TempDir {
+        let folder = tempfile::tempdir().expect("work folder");
+        for (path, bytes) in files {
+            let path = folder.path().join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("folders");
+            std::fs::write(path, bytes).expect("picture");
+        }
+        folder
+    }
+
+    fn listed(
+        folder: &tempfile::TempDir,
+        relative_path: &str,
+        method: Method,
+        query: Option<&str>,
+    ) -> Result<Response<Vec<u8>>, ProtocolError> {
+        let root = folder.path().to_path_buf();
+        installation_image_response(
+            &picture_request(method, query),
+            || Ok(root),
+            &RelativePath::parse(relative_path).expect("path"),
+            |_| panic!("the whole picture never reads a thumbnail"),
+        )
+    }
+
+    fn header<'a>(response: &'a Response<Vec<u8>>, name: &str) -> &'a str {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_listed_picture_is_served_whole_with_the_image_viewers_type() {
+        let folder = work_folder(&[("cg/01.png", b"png bytes"), ("cg/02.JPG", b"jpeg bytes")]);
+
+        let png = listed(&folder, "cg/01.png", Method::GET, None).expect("picture");
+        assert_eq!(png.status(), StatusCode::OK);
+        assert_eq!(png.body(), b"png bytes");
+        assert_eq!(header(&png, "content-type"), "image/png");
+        assert_eq!(header(&png, "content-length"), "9");
+        assert_eq!(header(&png, "access-control-allow-origin"), "*");
+        assert_eq!(header(&png, "x-content-type-options"), "nosniff");
+        assert_eq!(header(&png, "cache-control"), "private, max-age=3600");
+
+        let jpeg = listed(&folder, "cg/02.JPG", Method::GET, None).expect("picture");
+        assert_eq!(header(&jpeg, "content-type"), "image/jpeg");
+
+        let head = listed(&folder, "cg/01.png", Method::HEAD, None).expect("head");
+        assert!(head.body().is_empty());
+        assert_eq!(header(&head, "content-length"), "9");
+    }
+
+    #[test]
+    fn a_picture_outside_the_image_list_is_refused_before_any_file_is_read() {
+        for query in [None, Some(THUMBNAIL_QUERY)] {
+            let refused = installation_image_response(
+                &picture_request(Method::GET, query),
+                || Err(OwnWorkError::UnknownImage),
+                &RelativePath::parse("cg/01.png").expect("path"),
+                |_| panic!("an unlisted picture is never drawn"),
+            );
+            assert_eq!(refused.err(), Some(ProtocolError::NotFound));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_listed_link_that_leaves_the_work_is_refused() {
+        let outside = work_folder(&[("secret.png", b"private")]);
+        let folder = work_folder(&[]);
+        std::fs::create_dir_all(folder.path().join("cg")).expect("folder");
+        std::os::unix::fs::symlink(
+            outside.path().join("secret.png"),
+            folder.path().join("cg/01.png"),
+        )
+        .expect("link");
+
+        assert_eq!(
+            listed(&folder, "cg/01.png", Method::GET, None).err(),
+            Some(ProtocolError::Forbidden)
+        );
+    }
+
+    #[test]
+    fn a_picture_over_the_cap_is_refused_unread() {
+        let folder = work_folder(&[]);
+        std::fs::create_dir_all(folder.path().join("cg")).expect("folder");
+        File::create(folder.path().join("cg/huge.png"))
+            .expect("picture")
+            .set_len(MAX_PICTURE_BYTES + 1)
+            .expect("sparse size");
+
+        let refused = listed(&folder, "cg/huge.png", Method::GET, None).err();
+        assert_eq!(refused, Some(ProtocolError::FileTooLarge));
+        assert_eq!(
+            ProtocolError::FileTooLarge.status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+
+    #[test]
+    fn a_kind_the_page_cannot_draw_is_not_served_as_a_picture() {
+        let folder = work_folder(&[("cg/scan.tif", b"tiff bytes"), ("cg/layers.psd", b"psd")]);
+
+        for path in ["cg/scan.tif", "cg/layers.psd"] {
+            let refused = listed(&folder, path, Method::GET, None).err();
+            assert_eq!(refused, Some(ProtocolError::PictureNotDrawable), "{path}");
+        }
+        assert_eq!(
+            ProtocolError::PictureNotDrawable.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+        for kind in ["avif", "bmp", "gif", "jpeg", "jpg", "png", "webp"] {
+            assert!(
+                drawable_picture_type(Path::new(&format!("cg/01.{kind}"))).is_some(),
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_thumbnail_query_still_answers_with_the_small_copy() {
+        let folder = work_folder(&[("cg/01.png", b"png bytes")]);
+        let root = folder.path().to_path_buf();
+        let expected = folder
+            .path()
+            .join("cg/01.png")
+            .canonicalize()
+            .expect("path");
+
+        let response = installation_image_response(
+            &picture_request(Method::GET, Some(THUMBNAIL_QUERY)),
+            || Ok(root),
+            &RelativePath::parse("cg/01.png").expect("path"),
+            |path| {
+                assert_eq!(path, expected);
+                Ok(b"small jpeg".to_vec())
+            },
+        )
+        .expect("thumbnail");
+
+        assert_eq!(response.body(), b"small jpeg");
+        assert_eq!(header(&response, "content-type"), "image/jpeg");
+        assert_eq!(header(&response, "access-control-allow-origin"), "*");
+        assert_eq!(
+            listed(&folder, "cg/01.png", Method::GET, Some("full")).err(),
+            Some(ProtocolError::BadRequest)
+        );
     }
 
     #[test]

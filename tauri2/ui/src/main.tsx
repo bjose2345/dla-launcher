@@ -9,9 +9,17 @@ import {
   installVideoCapabilities,
   TextFieldMenu,
 } from "@dla-launcher/shared-ui/app";
-import { ReaderProvider, MediaPlaybackProvider } from "@dla-launcher/shared-ui/library/shell";
+import {
+  AudioPanelWindow,
+  AudioPlayerStateProvider,
+  MediaPlaybackProvider,
+  MiniPlayerProvider,
+  ReaderProvider,
+} from "@dla-launcher/shared-ui/library/shell";
 import { tauriCatalogGateway } from "./gateways/tauriCatalogGateway";
+import { isAudioPanelWindow, tauriAudioPanelClient, tauriAudioPanelHost } from "./gateways/tauriAudioPanelGateway";
 import { tauriLibraryGateway } from "./gateways/tauriLibraryGateway";
+import { tauriMiniPlayerHost } from "./gateways/tauriMiniPlayerGateway";
 import { invoke } from "@tauri-apps/api/core";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { StrictMode, useEffect } from "react";
@@ -26,12 +34,13 @@ import {
 } from "@dla-launcher/shared-ui/preferences/shell";
 import { ApplicationErrorBoundary, installGlobalFaultCapture } from "@dla-launcher/shared-ui/support/shell";
 
-import { navigateReadOnlyDeepLink, router } from "./router";
+import { audioPlayerPage, navigateReadOnlyDeepLink, router } from "./router";
 import { tauriDeepLinkGateway } from "./gateways/tauriDeepLinkGateway";
 import { recoverWebviewRendering } from "./gateways/tauriRenderGateway";
 import { chromiumWebview } from "./gateways/webview";
 import { tauriSupportGateway } from "./gateways/tauriSupportGateway";
 
+const panelWindow = isAudioPanelWindow();
 const presentation = initializePresentationPreferences();
 // The webview's own context menu (reload, inspect) stays a development tool;
 // text fields get the launcher's own menu (TextFieldMenu).
@@ -41,7 +50,10 @@ if (!import.meta.env.DEV) {
 installGlobalFaultCapture(tauriSupportGateway);
 if (recoverWebviewRendering) installRenderWatchdog(recoverWebviewRendering);
 installRenderingCapabilities({ cssBlur: chromiumWebview });
-installVideoCapabilities({ nativeVideo: (await invoke<string>("read_video_backend")) === "native" });
+if (!panelWindow) {
+  const playsH264 = document.createElement("video").canPlayType('video/mp4; codecs="avc1.4d4032, mp4a.40.2"') !== "";
+  installVideoCapabilities({ nativeVideo: (await invoke<string>("read_video_backend", { playsH264 })) === "native" });
+}
 installClipboardWriter(writeText);
 installClipboardReader(readText);
 await loadLocaleCatalog(presentation.locale);
@@ -80,13 +92,25 @@ createRoot(root).render(
       <PresentationProvider>
         <KeyBindingsProvider>
           <QueryClientProvider client={queryClient}>
-            <MediaPlaybackProvider gateway={tauriLibraryGateway}>
-              <ReaderProvider gateway={tauriLibraryGateway} catalog={tauriCatalogGateway}>
-                <TextFieldMenu />
-                <RouterProvider router={router} />
-                <RouterReady />
-              </ReaderProvider>
-            </MediaPlaybackProvider>
+            {panelWindow ? (
+              <AudioPanelWindow client={tauriAudioPanelClient} />
+            ) : (
+              <MediaPlaybackProvider gateway={tauriLibraryGateway}>
+                <AudioPlayerStateProvider gateway={tauriLibraryGateway} panel={tauriAudioPanelHost}>
+                  <MiniPlayerProvider
+                    host={tauriMiniPlayerHost}
+                    gateway={tauriLibraryGateway}
+                    playerPage={audioPlayerPage}
+                  >
+                    <ReaderProvider gateway={tauriLibraryGateway} catalog={tauriCatalogGateway}>
+                      <TextFieldMenu />
+                      <RouterProvider router={router} />
+                      <RouterReady />
+                    </ReaderProvider>
+                  </MiniPlayerProvider>
+                </AudioPlayerStateProvider>
+              </MediaPlaybackProvider>
+            )}
           </QueryClientProvider>
         </KeyBindingsProvider>
       </PresentationProvider>

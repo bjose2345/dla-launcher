@@ -210,7 +210,7 @@ describe("SettingsPage", () => {
     fireEvent.keyDown(window, { key: "ArrowLeft" });
 
     const status = await screen.findByRole("status");
-    expect(status.textContent).toContain("Skip back 10s");
+    expect(status.textContent).toContain("Skip back 15s");
     expect(status.textContent).toContain("Previous page");
   });
 

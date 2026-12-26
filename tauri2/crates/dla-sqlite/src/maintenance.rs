@@ -3,22 +3,24 @@ use dla_domain::{
     installation::{InstallationId, InstallationOverrides},
     maintenance::{InstallationHealthIssue, InstallationHealthReport, InstallationHealthState},
 };
-use rusqlite::{OptionalExtension, Row, params, params_from_iter, types::Type};
+use rusqlite::{OptionalExtension, Row, params, params_from_iter};
 
 use crate::{
     SqliteLibraryStore,
     applied_fix::{FIX_CHANGING, IN_PLAY},
+    database::conversion_error,
     installation::read_full_installation,
 };
 
-/// The tables a scan writes for an installation, and the health report the
-/// launcher writes for it: none of them holds anything of the player's.
-const READING_TABLES: [&str; 5] = [
+/// The tables a scan writes for an installation, and the health report
+/// and the size the launcher writes for it: none of them holds anything of the player's.
+const READING_TABLES: [&str; 6] = [
     "library_content_item",
     "library_launch_candidate",
     "library_package_inspection",
     "library_installation_override",
     "library_installation_health",
+    "library_installation_size",
 ];
 
 impl LibraryMaintenanceStore for SqliteLibraryStore {
@@ -303,13 +305,6 @@ fn to_sqlite_u64(value: u64) -> rusqlite::Result<i64> {
 
 fn sqlite_u64(column: usize, value: i64) -> rusqlite::Result<u64> {
     u64::try_from(value).map_err(|error| conversion_error(column, error))
-}
-
-fn conversion_error(
-    column: usize,
-    error: impl std::error::Error + Send + Sync + 'static,
-) -> rusqlite::Error {
-    rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error))
 }
 
 #[cfg(test)]

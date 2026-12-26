@@ -1,7 +1,9 @@
 import { Copy, ExternalLink, FileArchive, ShieldAlert, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { copyText } from "../app/clipboard";
+import { noticeHost } from "../app/Notice";
 import { usePresentation } from "../preferences/PresentationProvider";
 import type { SupportGateway, SupportStatus } from "./types";
 
@@ -54,7 +56,7 @@ export function SupportRecoveryNotice({
     }
   };
 
-  return (
+  return createPortal(
     <aside className="support-recovery" aria-labelledby="support-recovery-title">
       <ShieldAlert aria-hidden="true" />
       <div className="support-recovery-copy">
@@ -79,6 +81,7 @@ export function SupportRecoveryNotice({
       <button className="support-recovery-dismiss" type="button" aria-label={t("support.dismiss")} onClick={() => void dismiss()}>
         <X aria-hidden="true" />
       </button>
-    </aside>
+    </aside>,
+    noticeHost(),
   );
 }

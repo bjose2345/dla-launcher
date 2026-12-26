@@ -6,8 +6,6 @@ import {
   ChevronRight,
   Keyboard,
   LoaderCircle,
-  Maximize,
-  Minimize,
   Minus,
   Plus,
   RefreshCw,
@@ -30,13 +28,14 @@ import { usePresentation } from "../../preferences/PresentationProvider";
 import type { ImageSetViewer } from "./imageViewerModel";
 import { mediaItemName } from "./mediaSession";
 import { openPdfDocument, type PdfDocument } from "./pdfDocument";
+import type { PageFullscreen } from "./playerFullscreen";
 import {
+  ReaderFullscreenButton,
   ReaderShortcuts,
   guardKeys,
   scrollBehavior,
   useElementSize,
   useEscapeClosesPanel,
-  useFullscreen,
   usePreloadedImages,
   useResumeNotice,
   useStageGestures,
@@ -85,9 +84,11 @@ const READER_ACTIONS: ReadonlySet<string> = new Set([
 
 export function Reader({
   gateway,
+  fullscreen,
   onOpenIn,
 }: {
   gateway: Pick<LibraryGateway, "mediaAssetUrl" | "mediaThumbnailUrl" | "documentDelivery">;
+  fullscreen: PageFullscreen;
   /** Offered for image sets, which open in the CG viewer unless moved here. */
   onOpenIn?: (viewer: ImageSetViewer, position: ReaderPosition) => void;
 }) {
@@ -99,7 +100,6 @@ export function Reader({
   const title = reader.title(preferEnglish);
   const creator = reader.creator(preferEnglish);
   const isPdf = session.action === "open_document";
-  const rootRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
 
   const [preferences, setPreferences] = useState<ReaderPreferences>(() => (
@@ -114,7 +114,6 @@ export function Reader({
   const [endCard, setEndCard] = useState(false);
   const [sizes, setSizes] = useState<ReadonlyMap<number, PageBox>>(new Map());
   const stage = useElementSize(stageRef);
-  const fullscreen = useFullscreen(rootRef);
 
   const itemIndex = Math.max(0, items.findIndex((item) => item.ordinal === position.ordinal));
   const pdfItem = isPdf ? items[itemIndex] : undefined;
@@ -241,7 +240,7 @@ export function Reader({
     readerZoomOut: () => keyActions.current.changeZoom(-ZOOM_STEP),
     readerResetZoom: () => keyActions.current.update("zoom", 1),
     readerLayout: () => keyActions.current.update("layout", nextReaderLayout(keyActions.current.layout)),
-    readerFullscreen: () => keyActions.current.fullscreen.toggle(),
+    readerFullscreen: () => void keyActions.current.fullscreen.toggle(),
   }), []);
   useBoundKeys("reader", readerKeys, { ignoreInteractive: false });
 
@@ -311,7 +310,6 @@ export function Reader({
     <main
       className={`reader is-${layout}${chrome ? " has-chrome" : ""}`}
       data-background={preferences.background}
-      ref={rootRef}
       tabIndex={-1}
       onWheel={onWheel}
       onPointerDown={onPointerDown}
@@ -421,17 +419,7 @@ export function Reader({
           >
             <Keyboard aria-hidden="true" />
           </button>
-          {fullscreen.supported ? (
-            <button
-              className="reader-icon-button"
-              type="button"
-              aria-label={t(fullscreen.active ? "media.video.exitFullscreen" : "settings.action.fullscreen")}
-              title={t(fullscreen.active ? "media.video.exitFullscreen" : "settings.action.fullscreen")}
-              onClick={fullscreen.toggle}
-            >
-              {fullscreen.active ? <Minimize aria-hidden="true" /> : <Maximize aria-hidden="true" />}
-            </button>
-          ) : null}
+          <ReaderFullscreenButton fullscreen={fullscreen} />
           <button
             className={`reader-chip-button${panel === "settings" ? " is-primary" : ""}`}
             type="button"

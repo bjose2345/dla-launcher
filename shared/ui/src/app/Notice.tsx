@@ -83,7 +83,7 @@ export function Notice({
 }
 
 /** One stack for every notice, so two at once never cover each other. */
-function noticeHost(): HTMLElement {
+export function noticeHost(): HTMLElement {
   const existing = document.getElementById("app-notices");
   if (existing) return existing;
   const host = document.createElement("div");

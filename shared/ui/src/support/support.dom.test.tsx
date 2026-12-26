@@ -4,12 +4,22 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { Notice } from "../app/Notice";
 import { PresentationProvider } from "../preferences/PresentationProvider";
 import { ApplicationErrorBoundary, type ApplicationErrorLabels } from "./ApplicationErrorBoundary";
 import { installGlobalFaultCapture } from "./globalFaultCapture";
 import { SupportRecoveryNotice } from "./SupportRecoveryNotice";
 import { SupportPage } from "./SupportPage";
 import type { SupportGateway, SupportStatus } from "./types";
+
+declare const process: {
+  getBuiltinModule(name: "fs"): { readFileSync(path: string, encoding: "utf8"): string };
+};
+
+const { readFileSync } = process.getBuiltinModule("fs");
+// Vite rewrites a literal path given to `new URL` beside `import.meta.url`.
+const testFile = import.meta.url;
+const noticeStyles = new URL("../styles/notice.css", testFile).pathname;
 
 afterEach(() => {
   cleanup();
@@ -66,6 +76,47 @@ describe("diagnostic recovery", () => {
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     await waitFor(() => expect(screen.queryByText("DLA Launcher did not shut down normally")).toBeNull());
     expect(gateway.acknowledgeUncleanShutdown).toHaveBeenCalledOnce();
+  });
+
+  it("shows its notice in one stack with the short ones, above the player bar and never over a full screen page", async () => {
+    const style = document.createElement("style");
+    style.textContent = readFileSync(noticeStyles, "utf8");
+    document.head.append(style);
+    try {
+      const screenWith = (bar: boolean) => (
+        <PresentationProvider>
+          <div className="app-frame">
+            <div className="video-player-page" />
+            {bar ? <footer className="media-dock" /> : null}
+          </div>
+          <SupportRecoveryNotice gateway={gateway} onOpenSupport={vi.fn()} />
+          <Notice title="Added to the Library" onClose={vi.fn()} />
+        </PresentationProvider>
+      );
+      const gateway = supportGateway();
+      const { container, rerender } = render(screenWith(false));
+      const notices = [await screen.findByRole("complementary"), screen.getByText("Added to the Library")];
+      const host = document.getElementById("app-notices")!;
+      expect(notices.map((notice) => host.contains(notice))).toEqual([true, true]);
+      expect(getComputedStyle(host).bottom).toBe("18px");
+      rerender(screenWith(true));
+      expect(getComputedStyle(host).bottom).toBe("88px");
+
+      const frame = container.querySelector<HTMLElement>(".app-frame")!;
+      const page = container.querySelector<HTMLElement>(".video-player-page")!;
+      const shown = () => notices.map((notice) => getComputedStyle(notice).visibility !== "hidden");
+      expect(shown()).toEqual([true, true]);
+      for (const element of [frame, page]) {
+        element.dataset.fullscreen = "";
+        expect(shown()).toEqual([false, false]);
+        delete element.dataset.fullscreen;
+        expect(shown()).toEqual([true, true]);
+      }
+      page.classList.add("is-fullscreen");
+      expect(shown()).toEqual([false, false]);
+    } finally {
+      style.remove();
+    }
   });
 
   it("does not show a recovery notice after a clean shutdown", async () => {

@@ -8,8 +8,6 @@ import {
   Image as ImageIcon,
   Keyboard,
   LayoutGrid,
-  Maximize,
-  Minimize,
   Pause,
   Play,
   SlidersHorizontal,
@@ -57,13 +55,14 @@ import {
   type ViewerFit,
 } from "./imageViewerModel";
 import { mediaItemName } from "./mediaSession";
+import type { PageFullscreen } from "./playerFullscreen";
 import {
+  ReaderFullscreenButton,
   ReaderShortcuts,
   guardKeys,
   scrollBehavior,
   useElementSize,
   useEscapeClosesPanel,
-  useFullscreen,
   usePreloadedImages,
   useResumeNotice,
   useStageGestures,
@@ -113,9 +112,11 @@ interface Point {
 /** The CG viewer: one image at a time, a gallery of the whole set, and slideshows. */
 export function ImageViewer({
   gateway,
+  fullscreen,
   onOpenIn,
 }: {
   gateway: ImageViewerGateway;
+  fullscreen: PageFullscreen;
   onOpenIn: (viewer: ImageSetViewer, position: ReaderPosition) => void;
 }) {
   const reader = useReader();
@@ -126,7 +127,6 @@ export function ImageViewer({
   const title = reader.title(preferEnglish);
   const creator = reader.creator(preferEnglish);
   const count = items.length;
-  const rootRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const imageRef = useRef<HTMLDivElement>(null);
   const focusRef = useRef<ZoomFocus | null>(null);
@@ -145,7 +145,6 @@ export function ImageViewer({
   const [zoom, setZoom] = useState<number | null>(null);
   const [sizes, setSizes] = useState<ReadonlyMap<number, PageBox>>(new Map());
   const stage = useElementSize(stageRef);
-  const fullscreen = useFullscreen(rootRef);
 
   const folders = useMemo(() => imageFolders(items), [items]);
   const folderOf = useMemo(() => {
@@ -349,7 +348,7 @@ export function ImageViewer({
       readerActualSize: inViewer((actions) => actions.toggleActualSize()),
       readerGallery: () => keyActions.current.toggleGallery(),
       readerSlideshow: () => keyActions.current.togglePlay(),
-      readerFullscreen: () => keyActions.current.fullscreen.toggle(),
+      readerFullscreen: () => void keyActions.current.fullscreen.toggle(),
     });
   }, []);
   useBoundKeys("reader", viewerKeys, { ignoreInteractive: false });
@@ -411,7 +410,6 @@ export function ImageViewer({
     <main
       className={`reader image-viewer is-${view}${chrome ? " has-chrome" : ""}`}
       data-background={preferences.background}
-      ref={rootRef}
       tabIndex={-1}
       onWheel={onWheel}
       onPointerDown={onPointerDown}
@@ -425,6 +423,7 @@ export function ImageViewer({
             {libraryButton}
             {titleBlock}
             <GallerySizes size={preferences.gallerySize} onChange={(size) => update("gallerySize", size)} />
+            <ReaderFullscreenButton fullscreen={fullscreen} />
             <button className="reader-chip-button" type="button" onClick={togglePlay}>
               <Play aria-hidden="true" />{t("viewer.slideshow")}
             </button>
@@ -584,17 +583,7 @@ export function ImageViewer({
               >
                 <Keyboard aria-hidden="true" />
               </button>
-              {fullscreen.supported ? (
-                <button
-                  className="reader-icon-button"
-                  type="button"
-                  aria-label={t(fullscreen.active ? "media.video.exitFullscreen" : "settings.action.fullscreen")}
-                  title={t(fullscreen.active ? "media.video.exitFullscreen" : "settings.action.fullscreen")}
-                  onClick={fullscreen.toggle}
-                >
-                  {fullscreen.active ? <Minimize aria-hidden="true" /> : <Maximize aria-hidden="true" />}
-                </button>
-              ) : null}
+              <ReaderFullscreenButton fullscreen={fullscreen} />
               <button
                 className={`reader-chip-button${panel === "settings" ? " is-primary" : ""}`}
                 type="button"

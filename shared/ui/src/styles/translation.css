@@ -397,6 +397,27 @@
   color: var(--color-warning);
 }
 
+.translation-settings-speech {
+  margin: 14px 0 0;
+  padding: 14px 0 0;
+  border: 0;
+  border-top: 1px solid var(--app-border);
+}
+
+.translation-settings-speech legend {
+  float: left;
+  width: 100%;
+  margin-bottom: 4px;
+  padding: 0;
+  font-size: 0.84rem;
+  font-weight: 800;
+}
+
+.translation-settings-speech > .settings-note {
+  clear: both;
+  margin: 0 0 12px;
+}
+
 .translation-settings-foot {
   display: flex;
   flex-wrap: wrap;

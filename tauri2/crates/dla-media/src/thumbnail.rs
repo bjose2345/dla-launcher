@@ -162,8 +162,28 @@ fn mark_shown(cached: &Path) {
 
 fn draw(source: &Path) -> Result<Vec<u8>, ThumbnailError> {
     let image = ImageReader::open(source)?.with_guessed_format()?.decode()?;
-    let image = if image.width() > THUMBNAIL_EDGE || image.height() > THUMBNAIL_EDGE {
-        image.thumbnail(THUMBNAIL_EDGE, THUMBNAIL_EDGE)
+    encode(image, THUMBNAIL_EDGE)
+}
+
+/// A square JPEG copy of an image held in memory, at most `edge` a side:
+/// the middle of a picture of another shape, never the whole one squeezed.
+pub fn small_square_jpeg(bytes: &[u8], edge: u32) -> Result<Vec<u8>, ThumbnailError> {
+    let image = ImageReader::new(io::Cursor::new(bytes))
+        .with_guessed_format()?
+        .decode()?;
+    let side = image.width().min(image.height());
+    let square = image.crop_imm(
+        (image.width() - side) / 2,
+        (image.height() - side) / 2,
+        side,
+        side,
+    );
+    encode(square, edge)
+}
+
+fn encode(image: image::DynamicImage, edge: u32) -> Result<Vec<u8>, ThumbnailError> {
+    let image = if image.width() > edge || image.height() > edge {
+        image.thumbnail(edge, edge)
     } else {
         image
     };
@@ -209,6 +229,43 @@ mod tests {
             cache.thumbnail(&source).expect("cached thumbnail"),
             b"cached"
         );
+    }
+
+    /// A picture in three bands, red, green and blue, across its long side.
+    fn bands(width: u32, height: u32) -> Vec<u8> {
+        let long = width.max(height);
+        let mut png = Vec::new();
+        RgbImage::from_fn(width, height, |x, y| {
+            let along = if width >= height { x } else { y };
+            match along * 4 / long {
+                0 => image::Rgb([220, 0, 0]),
+                1 | 2 => image::Rgb([0, 200, 0]),
+                _ => image::Rgb([0, 0, 220]),
+            }
+        })
+        .write_to(&mut io::Cursor::new(&mut png), ImageFormat::Png)
+        .expect("source image");
+        png
+    }
+
+    #[test]
+    fn draws_the_middle_of_a_picture_as_a_small_square_jpeg() {
+        for (width, height, side) in [(800, 400, 256), (400, 800, 256), (120, 60, 60)] {
+            let bytes = small_square_jpeg(&bands(width, height), 256).expect("small copy");
+
+            let drawn = image::load_from_memory_with_format(&bytes, ImageFormat::Jpeg)
+                .expect("a JPEG copy")
+                .to_rgb8();
+            assert_eq!(drawn.dimensions(), (side, side), "{width} by {height}");
+            for (x, y) in [(2, 2), (side - 3, side - 3), (side / 2, side / 2)] {
+                let [red, green, blue] = drawn.get_pixel(x, y).0;
+                assert!(
+                    green > 150 && red < 60 && blue < 60,
+                    "{width} by {height} at {x},{y}: {red},{green},{blue}"
+                );
+            }
+        }
+        assert!(small_square_jpeg(b"not a picture", 256).is_err());
     }
 
     #[test]

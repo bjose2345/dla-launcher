@@ -38,7 +38,7 @@ describe("ImageViewer", () => {
       durationMs: 6,
       completed: false,
       status: "active",
-    }), { timeout: 2_000 });
+    }));
 
     // Stepping hid the bars; a click in the middle brings them back.
     expect(screen.queryByText("3 / 6")).toBeNull();

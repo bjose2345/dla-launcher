@@ -418,6 +418,23 @@ impl Installation {
         self.status == InstallationStatus::Ready && self.overrides.reviewed_at.is_some()
     }
 
+    /// For a work added from a folder: the folder that holds it and nothing
+    /// else, from its root (`""` for the root itself). None for a single
+    /// file in a folder of other works.
+    pub fn added_folder(&self) -> Option<&str> {
+        let mut paths = self
+            .detection
+            .content_items
+            .iter()
+            .map(|item| item.relative_path.as_str());
+        let first = paths.next()?;
+        let Some((top, _)) = first.split_once('/') else {
+            return paths.next().map(|_| "");
+        };
+        let shared = paths.all(|path| path.split_once('/').is_some_and(|(other, _)| other == top));
+        Some(if shared { top } else { "" })
+    }
+
     pub fn effective_catalog_work_code(&self) -> Option<&str> {
         match &self.overrides.catalog_identity {
             Some(ManualCatalogIdentity::CatalogWork { work_code }) => Some(work_code),

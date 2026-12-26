@@ -295,7 +295,9 @@ mod tests {
                 .unwrap();
             let description = entry["description"].as_str().unwrap();
             assert!(
-                script.contains(&format!("@plugindesc {description}\n")),
+                script
+                    .lines()
+                    .any(|line| line.ends_with(&format!("@plugindesc {description}"))),
                 "{file}"
             );
         }

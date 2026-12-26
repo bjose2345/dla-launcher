@@ -15,11 +15,13 @@ export function ActionMenu({
   label,
   items,
   className,
+  disabled = false,
 }: {
   /** Names the item, such as "More for KUMQUAT MOTHS". */
   label: string;
   items: ActionMenuItem[];
   className?: string;
+  disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -38,6 +40,7 @@ export function ActionMenu({
         aria-expanded={open}
         aria-label={label}
         title={label}
+        disabled={disabled}
         onClick={toggle}
       >
         <MoreHorizontal aria-hidden="true" />

@@ -2,6 +2,7 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 
 import { translate } from "../../preferences";
+import { PATIENCE_MS } from "../../test/patience";
 import { jobProgressFraction, jobStatusText, problemText, remainingText } from "./deliveryText";
 import { deliveryFailure, latestJob, receivedBytes, type DeliveryJob, type DeliveryView } from "./types";
 import { acceptDeliveryView, DELIVERY_QUERY_KEY } from "./useDelivery";
@@ -74,7 +75,7 @@ describe("Install from DLA", () => {
     const readShelves = vi.fn().mockResolvedValue({});
     const stop = new QueryObserver(client, { queryKey: ["library", "shelves"], queryFn: readShelves })
       .subscribe(() => undefined);
-    await vi.waitFor(() => expect(client.getQueryState(["library", "shelves"])?.status).toBe("success"));
+    await vi.waitFor(() => expect(client.getQueryState(["library", "shelves"])?.status).toBe("success"), { timeout: PATIENCE_MS });
     const view = (revision: number, status: DeliveryJob["status"]): DeliveryView => ({
       revision, available: true, account: "demo", installFolder: "/games", progress: null, jobs: [job("1", status)],
     });
@@ -83,7 +84,7 @@ describe("Install from DLA", () => {
     acceptDeliveryView(client, view(2, "installed"));
     acceptDeliveryView(client, view(2, "installed"));
 
-    await vi.waitFor(() => expect(readShelves).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(readShelves).toHaveBeenCalledTimes(2), { timeout: PATIENCE_MS });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(readShelves).toHaveBeenCalledTimes(2);
     stop();

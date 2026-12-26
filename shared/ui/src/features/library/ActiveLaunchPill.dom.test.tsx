@@ -38,7 +38,7 @@ describe("ActiveLaunchPill", () => {
     await waitFor(() => expect(gateway.listRecentLaunches).toHaveBeenCalledOnce());
     await client.invalidateQueries({ queryKey: ["library", "launches"] });
 
-    expect(await screen.findByText("Yukina closed 5 seconds after it started.", {}, { timeout: 3_000 })).toBeTruthy();
+    expect(await screen.findByText("Yukina closed 5 seconds after it started.")).toBeTruthy();
     expect(screen.getByText("If no window opened, the game may not run on this PC.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
@@ -95,7 +95,7 @@ describe("ActiveLaunchPill offering another program", () => {
     fireEvent.click(screen.getByRole("button", { name: "Start Start.exe" }));
 
     await waitFor(() => expect(gateway.tryNextProgram).toHaveBeenCalledWith("installation-1"));
-    expect(await screen.findByText("Yukina now starts with Start.exe.", {}, { timeout: 3_000 })).toBeTruthy();
+    expect(await screen.findByText("Yukina now starts with Start.exe.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(gateway.undoRememberedStart).toHaveBeenCalledWith("installation-1"));
     expect(gateway.launchInstallation).not.toHaveBeenCalled();

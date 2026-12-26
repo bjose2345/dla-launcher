@@ -40,7 +40,7 @@ function problemKey(progress: GameFixProgress): MessageKey | null {
   }
 }
 
-const turnedOffKeys = {
+export const turnedOffKeys = {
   translation: "library.fix.turnedOff.translation",
   cheats: "library.fix.turnedOff.cheats",
 } as const satisfies Record<string, MessageKey>;

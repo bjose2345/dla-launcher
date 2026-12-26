@@ -108,19 +108,6 @@ pub fn all_fields() -> Vec<&'static str> {
         .collect()
 }
 
-pub fn fields_for_profile(profile: CatalogPackageProfile) -> Vec<&'static str> {
-    match profile {
-        CatalogPackageProfile::Compact => COMPACT_FIELDS.to_vec(),
-        CatalogPackageProfile::LegacyComplete => COMPACT_FIELDS
-            .iter()
-            .chain(CONTENT_FIELDS)
-            .copied()
-            .collect(),
-        CatalogPackageProfile::Full | CatalogPackageProfile::LegacyEnriched => all_fields(),
-        CatalogPackageProfile::Custom => MINIMUM_FIELDS.to_vec(),
-    }
-}
-
 pub fn omitted_fields(fields: &[String]) -> Vec<String> {
     let included = fields.iter().map(String::as_str).collect::<HashSet<_>>();
     all_fields()

@@ -259,7 +259,7 @@ fn kind_name(kind: CatalogGenerationKind) -> &'static str {
     }
 }
 
-fn profile_name(profile: CatalogPackageProfile) -> &'static str {
+pub(crate) fn profile_name(profile: CatalogPackageProfile) -> &'static str {
     match profile {
         CatalogPackageProfile::Compact => "compact",
         CatalogPackageProfile::Full

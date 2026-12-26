@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use dla_detection::natural_cmp;
 use dla_domain::{
     installation::{InstallationId, MediaType, RelativePath},
     own_work::{
@@ -15,7 +16,7 @@ use thiserror::Error;
 
 use crate::{
     installation::{InstallationLibraryError, InstallationStore},
-    media::{MediaError, MediaInventoryReader, direct_inventory, natural_cmp},
+    media::{MediaError, MediaInventoryReader, direct_inventory},
     package_preparation::{PackagePreparationError, PackagePreparationStore},
 };
 

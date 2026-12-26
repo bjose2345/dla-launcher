@@ -25,12 +25,12 @@ use dla_application::{
     library_shelves::LibraryShelvesService,
     maintenance::LibraryMaintenanceService,
     media::{
-        AudioWaveform, MediaError, MediaService, OpenMediaSessionRequest,
-        OpenPersonalizedVoiceQueueRequest, PersonalizedVoiceQueueService,
-        UpdateMediaProgressRequest, UpdateMediaQueueSettingsRequest,
+        AudioFiles, AudioSubtitles, AudioWaveform, MediaError, MediaService,
+        OpenMediaSessionRequest, OpenPersonalizedVoiceQueueRequest, PersonalizedVoiceQueueService,
+        SavedAudioList, UpdateMediaProgressRequest, UpdateMediaQueueSettingsRequest,
     },
     own_work::OwnWorkService,
-    package_preparation::{PackageDestinationConflictPolicy, PackageDestinationPreview},
+    package_preparation::PackageDestinationConflictPolicy,
     personalization::{LocalPersonalizationService, WorkPreferenceService},
     scan_findings::{AddScanFindingsRequest, ScanFindingList, ScanFindingService, WorkOnThisPc},
     scanner::{ScanIssuePage, ScanIssueRequest, ScanRootPreference, ScanSessionView},
@@ -38,23 +38,28 @@ use dla_application::{
         CatalogSearchService, SearchCacheCleanupReport, SearchIndexStatus, SearchRebuildProgress,
         SearchRequest, SearchResponse, SearchSuggestion, SearchSuggestionRequest,
     },
+    subtitle_corrections::{CorrectionsAnswer, SubtitleLineChange},
+    subtitle_packs::{AudioSubtitlePack, AudioSubtitlePackFetch},
 };
 #[cfg(desktop)]
 use dla_catalog_import::CATALOG_PACKAGE_FILE_EXTENSIONS;
 use dla_domain::{
     CatalogRomContents, CatalogWork, CatalogWorkDetail,
     android_app::{AndroidAppAssociationId, AndroidAppView},
-    installation::{Installation, InstallationId},
+    installation::{Installation, InstallationId, RelativePath},
     launch::{LaunchActivity, LaunchActivityId, PictureFilter, WindowScale},
-    library::{LibraryShelves, LocalPersonalization, WorkPreference, WorkPreferenceKind},
+    library::{LibraryShelves, LocalPersonalization, WorkPreference, WorkPreferenceKind, WorkSize},
     maintenance::{
         FileNameReport, InstallationHealthReport, LibraryFileNameReport, MaintenanceCleanupReport,
     },
-    media::{MediaRepeatMode, MediaSession, MediaSessionId, MediaSessionItem, MediaSessionStatus},
+    media::{
+        AudioListEntry, AudioSource, MediaRepeatMode, MediaSession, MediaSessionId,
+        MediaSessionItem, MediaSessionStatus,
+    },
     own_work::{
         ImportOwnWorkArtworkRequest, InstallationImage, OwnWorkDetails, SaveOwnWorkDetailsRequest,
     },
-    package::{ArchiveRetentionPolicy, PackagePreparationProgress, PreparedPackageInstallation},
+    package::{PackagePreparationProgress, PreparedPackageInstallation},
     scanner::{ScanRootId, ScanSessionId},
 };
 #[cfg(desktop)]
@@ -182,9 +187,11 @@ pub struct AppState {
     pub locale_remulator: dla_launch::LocaleRemulator,
     pub magpie: dla_launch::Magpie,
     pub translation: Arc<crate::translation::TranslationController>,
+    pub made_subtitles: Arc<dla_application::made_subtitles::MadeSubtitlesService>,
     pub cheats: Arc<dla_application::cheats::CheatService>,
     pub cheat_sheets: Arc<dla_application::cheat_sheets::CheatSheetShelf>,
     pub fixes: Arc<crate::fixes::GameFixController>,
+    pub addon_games: Arc<crate::addon_games::AddonGameController>,
     pub file_jobs: Arc<crate::file_jobs::FileJobs>,
     pub saves: Arc<dla_application::save_backups::SaveBackupService>,
     pub save_backups_under_way: crate::launch::SaveBackupsUnderWay,
@@ -197,6 +204,8 @@ pub struct AppState {
     pub delivery: Arc<crate::delivery::DeliveryController>,
     #[cfg(desktop)]
     pub launcher_update: Arc<crate::launcher_update::LauncherUpdater>,
+    #[cfg(desktop)]
+    pub work_sizes: Arc<crate::work_sizes::WorkSizeController>,
 }
 
 #[tauri::command]
@@ -318,24 +327,6 @@ pub struct SelectedInstallationDestination {
 
 #[cfg(desktop)]
 #[tauri::command]
-pub async fn select_installation_destination(
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<Option<SelectedInstallationDestination>, String> {
-    let Some(path) = pick_folder(
-        app,
-        "Choose where this work will be installed",
-        default_install_root(),
-    )
-    .await?
-    else {
-        return Ok(None);
-    };
-    approved_destination(&state, &path).map(Some)
-}
-
-#[cfg(desktop)]
-#[tauri::command]
 pub async fn select_installation_location(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
@@ -441,6 +432,8 @@ pub async fn rescan_library_installation(
     state.file_jobs.refuse_during_fix(&installation_id)?;
     let installation_id = InstallationId(installation_id);
     ensure_not_preparing(&state.package_preparation, &installation_id)?;
+    #[cfg(desktop)]
+    state.work_sizes.changing(&installation_id);
     let service = Arc::clone(&state.maintenance);
     blocking(move || service.rescan(&installation_id, dla_sqlite::current_timestamp())).await
 }
@@ -454,14 +447,31 @@ pub async fn repair_library_installation(
     let installation_id = InstallationId(installation_id);
     ensure_not_preparing(&state.package_preparation, &installation_id)?;
     let service = Arc::clone(&state.maintenance);
-    blocking(move || {
-        let _hold = hold;
-        service.repair(
-            &installation_id,
-            Uuid::new_v4().to_string(),
-            dla_sqlite::current_timestamp(),
-        )
-    })
+    let addon_games = Arc::clone(&state.addon_games);
+    let jobs = Arc::clone(&state.file_jobs);
+    blocking(
+        move || -> Result<_, dla_application::maintenance::LibraryMaintenanceError> {
+            let addons = addon_games.remember(&installation_id);
+            let report = service.repair(
+                &installation_id,
+                Uuid::new_v4().to_string(),
+                dla_sqlite::current_timestamp(),
+            )?;
+            addon_games.addon_unpacked_again(&installation_id);
+            if addons.is_empty() {
+                return Ok(report);
+            }
+            // Nothing may write to the game beside the add-ons, as a command's
+            // hold allows. When something else took it first, they stay out and
+            // the game's card offers them.
+            drop(hold);
+            let Some(_alone) = jobs.hold(&installation_id, crate::file_jobs::FileJob::Addon) else {
+                return Ok(report);
+            };
+            addon_games.put_back(&installation_id, addons);
+            service.verify(&installation_id, dla_sqlite::current_timestamp())
+        },
+    )
     .await
 }
 
@@ -495,9 +505,15 @@ pub async fn uninstall_library_installation(
     let installation_id = InstallationId(installation_id);
     ensure_not_preparing(&state.package_preparation, &installation_id)?;
     let service = Arc::clone(&state.maintenance);
+    let addon_games = Arc::clone(&state.addon_games);
     blocking(move || {
         let _hold = hold;
-        service.uninstall(&installation_id)
+        // An add-on in a game comes out of it first; while it cannot, its
+        // own files stay too.
+        addon_games.take_out_of_games(&installation_id)?;
+        service
+            .uninstall(&installation_id)
+            .map_err(|error| error.to_string())
     })
     .await
 }
@@ -777,7 +793,7 @@ pub async fn play_in_player(
         };
         let player = player.ok_or_else(|| "this work has no player chosen".to_owned())?;
         let (root, items) = media
-            .list_items_in_root(&installation_id, &dla_sqlite::current_timestamp())
+            .list_items_in_root(&installation_id)
             .map_err(display_error)?;
         let root = std::path::Path::new(&root);
         let mut files: Vec<std::path::PathBuf> = items
@@ -868,9 +884,7 @@ pub async fn fix_all_library_file_names(
     state: tauri::State<'_, AppState>,
 ) -> Result<LibraryFileNameReport, String> {
     ensure_nothing_preparing(&state.package_preparation)?;
-    if state.file_jobs.any_fix() {
-        return Err(crate::file_jobs::HELD_BY_FIX.to_owned());
-    }
+    state.file_jobs.refuse_during_any_fix()?;
     let service = Arc::clone(&state.maintenance);
     blocking(move || service.fix_all_file_names(dla_sqlite::current_timestamp())).await
 }
@@ -892,15 +906,6 @@ fn ensure_nothing_preparing(controller: &PackagePreparationController) -> Result
     } else {
         Ok(())
     }
-}
-
-#[cfg(mobile)]
-#[tauri::command]
-pub async fn select_installation_destination(
-    _app: AppHandle,
-    _state: tauri::State<'_, AppState>,
-) -> Result<Option<SelectedInstallationDestination>, String> {
-    Err("package preparation is not available on this platform yet".to_owned())
 }
 
 #[tauri::command]
@@ -926,47 +931,6 @@ pub async fn read_prepared_packages(
         service.read_prepared_packages(&installation_ids)
     })
     .await
-}
-
-#[tauri::command]
-pub async fn start_package_preparation(
-    state: tauri::State<'_, AppState>,
-    installation_id: String,
-    destination_access_handle: String,
-    destination_conflict_policy: PackageDestinationConflictPolicy,
-    archive_retention: ArchiveRetentionPolicy,
-) -> Result<PackagePreparationProgress, String> {
-    let controller = Arc::clone(&state.package_preparation);
-    blocking(move || {
-        controller.start(
-            InstallationId(installation_id),
-            destination_access_handle,
-            destination_conflict_policy,
-            archive_retention,
-        )
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn inspect_package_destination(
-    state: tauri::State<'_, AppState>,
-    installation_id: String,
-    destination_access_handle: String,
-) -> Result<PackageDestinationPreview, String> {
-    let controller = Arc::clone(&state.package_preparation);
-    blocking(move || {
-        controller.inspect_destination(&InstallationId(installation_id), &destination_access_handle)
-    })
-    .await
-}
-
-#[tauri::command]
-pub fn cancel_package_preparation(
-    state: tauri::State<'_, AppState>,
-    operation_id: String,
-) -> Result<bool, String> {
-    Ok(state.package_preparation.cancel(&operation_id))
 }
 
 #[tauri::command]
@@ -1016,6 +980,36 @@ pub async fn read_windows_only(
 ) -> Result<bool, String> {
     let service = Arc::clone(&state.launch);
     blocking(move || service.windows_only(&InstallationId(installation_id))).await
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn read_work_sizes(state: tauri::State<'_, AppState>) -> Result<Vec<WorkSize>, String> {
+    let sizes = Arc::clone(&state.work_sizes);
+    blocking(move || sizes.read()).await
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub fn read_work_sizes() -> Vec<WorkSize> {
+    Vec::new()
+}
+
+/// Those of the installations whose game runs only on Windows; none where
+/// the system is not one that starts Windows games through Wine.
+#[tauri::command]
+pub async fn read_windows_only_works(
+    state: tauri::State<'_, AppState>,
+    installation_ids: Vec<String>,
+) -> Result<Vec<InstallationId>, String> {
+    if cfg!(not(target_os = "linux")) {
+        return Ok(Vec::new());
+    }
+    let service = Arc::clone(&state.launch);
+    blocking(move || {
+        service.windows_only_among(installation_ids.into_iter().map(InstallationId).collect())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1074,12 +1068,12 @@ async fn start_library_installation(
 ) -> Result<LaunchActivity, String> {
     // Held until the launch is recorded, so a fix job finds the game
     // starting rather than its files being brought up to date.
-    let hold = state.file_jobs.hold_command(&installation_id)?;
+    let jobs = Arc::clone(&state.file_jobs);
     let service = Arc::clone(&state.launch);
     let translation = Arc::clone(&state.translation);
     let cheats = Arc::clone(&state.cheats);
     blocking(move || {
-        let _hold = hold;
+        let _hold = jobs.hold_start(&installation_id)?;
         let installation_id = InstallationId(installation_id);
         // Before the translation plugins record the plugin list: the cheat
         // script's entry is in it. A problem with cheats never keeps a game
@@ -1109,6 +1103,7 @@ async fn start_library_installation(
         }
         result.map_err(|error| match error {
             LaunchError::FixChanging => crate::file_jobs::HELD_BY_FIX.to_owned(),
+            LaunchError::AddonChanging => crate::file_jobs::HELD_BY_ADDON.to_owned(),
             error => error.to_string(),
         })
     })
@@ -1215,12 +1210,101 @@ pub async fn open_library_media_session(
                 session_id: MediaSessionId(format!("media-{}", Uuid::new_v4())),
                 opened_at: dla_sqlite::current_timestamp(),
             })
+            .map_err(media_opening_error)
+    })
+    .await
+}
+
+/// What of a work's audio plays (ADR 0116).
+#[tauri::command]
+pub async fn read_library_audio_source(
+    state: tauri::State<'_, AppState>,
+    installation_id: String,
+) -> Result<AudioSource, String> {
+    let service = Arc::clone(&state.media);
+    blocking(move || service.playing_audio(&InstallationId(installation_id))).await
+}
+
+/// The player's own list of a work's tracks (ADR 0117).
+#[tauri::command]
+pub async fn read_library_audio_list(
+    state: tauri::State<'_, AppState>,
+    installation_id: String,
+) -> Result<Vec<AudioListEntry>, String> {
+    let service = Arc::clone(&state.media);
+    blocking(move || service.audio_list(&InstallationId(installation_id))).await
+}
+
+/// Replaces the player's own list of a work's tracks. `playing` is the track
+/// that plays, for a session that plays the list.
+#[tauri::command]
+pub async fn save_library_audio_list(
+    state: tauri::State<'_, AppState>,
+    installation_id: String,
+    paths: Vec<RelativePath>,
+    playing: Option<RelativePath>,
+) -> Result<SavedAudioList, String> {
+    let service = Arc::clone(&state.media);
+    blocking(move || {
+        service.save_audio_list(&InstallationId(installation_id), paths, playing.as_ref())
+    })
+    .await
+}
+
+/// How long tracks of a work are, for the rows in sight (ADR 0117).
+#[tauri::command]
+pub async fn read_library_audio_lengths(
+    state: tauri::State<'_, AppState>,
+    installation_id: String,
+    paths: Vec<RelativePath>,
+) -> Result<Vec<Option<u64>>, String> {
+    let service = Arc::clone(&state.media);
+    blocking(move || service.audio_lengths(&InstallationId(installation_id), &paths)).await
+}
+
+/// The folders and files of an audio work, to pick what plays from (ADR 0116).
+#[tauri::command]
+pub async fn read_library_audio_files(
+    state: tauri::State<'_, AppState>,
+    installation_id: String,
+) -> Result<AudioFiles, String> {
+    let service = Arc::clone(&state.media);
+    blocking(move || service.audio_files(&InstallationId(installation_id))).await
+}
+
+/// Plays what the player chose of a work's audio, and remembers it.
+#[tauri::command]
+pub async fn open_library_audio_source(
+    state: tauri::State<'_, AppState>,
+    installation_id: String,
+    source: AudioSource,
+) -> Result<MediaSession, String> {
+    state.file_jobs.refuse_during_fix(&installation_id)?;
+    let service = Arc::clone(&state.media);
+    blocking(move || {
+        service
+            .open_audio_source(
+                OpenMediaSessionRequest {
+                    installation_id: InstallationId(installation_id),
+                    session_id: MediaSessionId(format!("media-{}", Uuid::new_v4())),
+                    opened_at: dla_sqlite::current_timestamp(),
+                },
+                source,
+            )
             .map_err(|error| match error {
-                MediaError::FixChanging => crate::file_jobs::HELD_BY_FIX.to_owned(),
-                error => error.to_string(),
+                MediaError::EmptyInventory => "These files are no longer there.".to_owned(),
+                error => media_opening_error(error),
             })
     })
     .await
+}
+
+fn media_opening_error(error: MediaError) -> String {
+    match error {
+        MediaError::FixChanging => crate::file_jobs::HELD_BY_FIX.to_owned(),
+        MediaError::AddonChanging => crate::file_jobs::HELD_BY_ADDON.to_owned(),
+        error => error.to_string(),
+    }
 }
 
 #[tauri::command]
@@ -1229,32 +1313,86 @@ pub async fn list_library_media_items(
     installation_id: String,
 ) -> Result<Vec<MediaSessionItem>, String> {
     let service = Arc::clone(&state.media);
-    blocking(move || {
-        service.list_items(
-            &InstallationId(installation_id),
-            &dla_sqlite::current_timestamp(),
-        )
-    })
-    .await
+    blocking(move || service.list_items(&InstallationId(installation_id))).await
 }
 
 #[tauri::command]
 pub async fn read_library_audio_waveform(
     state: tauri::State<'_, AppState>,
-    installation_id: String,
+    session_id: String,
     ordinal: u32,
     bucket_count: u32,
 ) -> Result<AudioWaveform, String> {
     let service = Arc::clone(&state.media);
     blocking(move || {
-        service.read_audio_waveform(
-            &InstallationId(installation_id),
-            ordinal,
-            bucket_count,
-            &dla_sqlite::current_timestamp(),
-        )
+        service.read_audio_waveform(&MediaSessionId(session_id), ordinal, bucket_count)
     })
     .await
+}
+
+/// The subtitles of one track of the open audio session (ADR 0110).
+#[tauri::command]
+pub async fn read_library_audio_subtitles(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    ordinal: u32,
+) -> Result<AudioSubtitles, String> {
+    let service = Arc::clone(&state.media);
+    blocking(move || service.read_audio_subtitles(&MediaSessionId(session_id), ordinal)).await
+}
+
+/// What the Text tab offers for the subtitle pack of the work of a track of
+/// the open audio session (ADR 0111).
+#[tauri::command]
+pub async fn read_library_audio_subtitle_pack(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    ordinal: u32,
+) -> Result<AudioSubtitlePack, String> {
+    let service = Arc::clone(&state.media);
+    blocking(move || service.audio_subtitle_pack(&MediaSessionId(session_id), ordinal)).await
+}
+
+#[tauri::command]
+pub async fn fetch_library_audio_subtitle_pack(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    ordinal: u32,
+    corrections: Option<CorrectionsAnswer>,
+) -> Result<AudioSubtitlePackFetch, String> {
+    let service = Arc::clone(&state.media);
+    blocking(move || {
+        service.fetch_audio_subtitle_pack(&MediaSessionId(session_id), ordinal, corrections)
+    })
+    .await
+}
+
+/// Changes texts of one subtitle line of a track, or brings their originals
+/// back (ADR 0118).
+#[tauri::command]
+pub async fn correct_library_audio_subtitles(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    ordinal: u32,
+    changes: Vec<SubtitleLineChange>,
+) -> Result<AudioSubtitles, String> {
+    let service = Arc::clone(&state.media);
+    blocking(move || {
+        service.correct_audio_subtitles(&MediaSessionId(session_id), ordinal, &changes)
+    })
+    .await
+}
+
+/// Puts the corrections the player keeps on the work's new subtitles and
+/// answers how many lines lost theirs.
+#[tauri::command]
+pub async fn settle_library_subtitle_corrections(
+    state: tauri::State<'_, AppState>,
+    session_id: String,
+    ordinal: u32,
+) -> Result<u32, String> {
+    let service = Arc::clone(&state.media);
+    blocking(move || service.settle_corrections(&MediaSessionId(session_id), ordinal)).await
 }
 
 #[tauri::command]
@@ -1269,15 +1407,6 @@ pub async fn open_personalized_voice_queue(
         })
     })
     .await
-}
-
-#[tauri::command]
-pub async fn read_library_media_session(
-    state: tauri::State<'_, AppState>,
-    session_id: String,
-) -> Result<MediaSession, String> {
-    let service = Arc::clone(&state.media);
-    blocking(move || service.read(&MediaSessionId(session_id))).await
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1447,9 +1576,14 @@ pub fn close_native_video(
 /// Which picture this build plays video on: its own native one (a webview
 /// window, or GStreamer over the page) or the page's `<video>` element. The
 /// page asks once at startup and only opens a native surface when told to.
+/// `plays_h264` is what the page's engine says of H.264 and AAC: a Chromium
+/// without them fails every MP4 with nothing else in the log.
 #[tauri::command]
-pub fn read_video_backend() -> &'static str {
+pub fn read_video_backend(plays_h264: bool) -> &'static str {
     if cfg!(any(mobile, native_video_backend = "none")) {
+        if !plays_h264 {
+            log::warn!(target: "dla::media", "event=video_decoders_missing codecs=h264,aac");
+        }
         "page"
     } else {
         "native"
@@ -2172,14 +2306,6 @@ pub fn dismiss_library_add(
 #[tauri::command]
 pub fn dismiss_library_add(_batch_id: String) -> Result<(), String> {
     Err("adding works from folders is not available on this device".to_owned())
-}
-
-#[tauri::command]
-pub async fn list_library_installations(
-    state: tauri::State<'_, AppState>,
-) -> Result<Vec<Installation>, String> {
-    let service = Arc::clone(&state.installation_review);
-    blocking(move || service.list()).await
 }
 
 #[tauri::command]

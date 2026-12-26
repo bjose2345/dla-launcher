@@ -1,6 +1,7 @@
 import { Trophy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { animateInView } from "../../app/inView";
 import { numberFormatter } from "../../i18n/formatters";
 import { usePresentation } from "../../preferences/PresentationProvider";
 import type { CatalogRating } from "./types";
@@ -178,28 +179,7 @@ function RatingEmblem({ score }: { score: number | null }) {
       return;
     }
 
-    let frameId = 0;
-    const frame = (time: number) => {
-      draw(time);
-      frameId = window.requestAnimationFrame(frame);
-    };
-    const start = () => {
-      if (!frameId) frameId = window.requestAnimationFrame(frame);
-    };
-    const stop = () => {
-      if (frameId) window.cancelAnimationFrame(frameId);
-      frameId = 0;
-    };
-    const visibility = () => {
-      if (document.hidden) stop();
-      else start();
-    };
-    document.addEventListener("visibilitychange", visibility);
-    start();
-    return () => {
-      document.removeEventListener("visibilitychange", visibility);
-      stop();
-    };
+    return animateInView(canvas, draw);
   }, [score]);
 
   return <canvas className="work-rating-emblem" ref={canvasRef} width="112" height="112" aria-hidden="true" />;

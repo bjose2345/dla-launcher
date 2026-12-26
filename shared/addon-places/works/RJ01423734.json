@@ -1,0 +1,16 @@
+{
+  "addon": "RJ01423734",
+  "base": "RJ01117570",
+  "revision": 1,
+  "days": [
+    "2026-05-27"
+  ],
+  "put": [
+    {
+      "files": "f39b7a48cdaee9e8fb6a830b75a492528a98cb115b37eefcd0ada3a989961467",
+      "count": 8,
+      "bytes": 20308852,
+      "into": "{data}/StreamingAssets/dynamic_assets/DLCPackage"
+    }
+  ]
+}

@@ -6,7 +6,11 @@ mod local_model;
 mod names;
 mod pack;
 mod reply;
+mod romaji;
 mod settings;
+mod speech_server;
+mod subtitle_packs;
+mod word_starts;
 
 use std::time::Duration;
 
@@ -18,6 +22,8 @@ pub use local_model::{LocalModelTranslator, TEMPERATURE, TOP_P, batch_request, r
 pub use names::NameList;
 pub use pack::{ArchiveFiles, ArchivePacks, FileError, FolderFiles, INDEX, OVERLAYS};
 pub use settings::{SavedTranslator, TranslatorSettingsFile};
+pub use speech_server::SpeechServer;
+pub use subtitle_packs::SubtitlePackFolder;
 
 // A local model on a CPU can take minutes for a full batch.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);

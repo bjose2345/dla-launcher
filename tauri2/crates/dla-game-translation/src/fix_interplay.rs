@@ -49,14 +49,14 @@ use crate::{
     wolf::tests::{fixed_basic_data, game_on_disk},
 };
 
-const WORK: &str = "RJ000001";
+pub(crate) const WORK: &str = "RJ000001";
 const DAY: &str = "2024-05-01";
-const NOW: &str = "2026-12-10T00:00:00Z";
+pub(crate) const NOW: &str = "2026-12-10T00:00:00Z";
 const OPERATION: &str = "00000000-0000-4000-8000-0000000000f0";
 
-type Snapshot = BTreeMap<String, Vec<u8>>;
+pub(crate) type Snapshot = BTreeMap<String, Vec<u8>>;
 
-fn id() -> InstallationId {
+pub(crate) fn id() -> InstallationId {
     InstallationId("installation-1".to_owned())
 }
 
@@ -82,7 +82,7 @@ impl PublishedFixes for Archive {
     }
 }
 
-struct Unmarked;
+pub(crate) struct Unmarked;
 
 impl FixMarks for Unmarked {
     fn marked(&self, _root: &str, _path: &RelativePath) -> Result<bool, String> {
@@ -109,20 +109,20 @@ impl SavesBeforeCheats for NoSaves {
 
 /// A work installed at `<library>/RJ000001` with translation, cheats and
 /// fixes as the launcher wires them.
-struct Bench {
+pub(crate) struct Bench {
     _directory: TempDir,
-    root: PathBuf,
-    store: Arc<SqliteLibraryStore>,
+    pub(crate) root: PathBuf,
+    pub(crate) store: Arc<SqliteLibraryStore>,
     games: Arc<GameTranslationService>,
     cheats: Arc<CheatService>,
-    around: Arc<TranslationAndCheats>,
+    pub(crate) around: Arc<TranslationAndCheats>,
     fixes: GameFixService,
 }
 
 impl Bench {
     /// Moves what `game` holds into the work's folder, started from
     /// `start`; `fix` is the zip of the archive's letter A.
-    fn new(game: &TempDir, start: &str, fix: &[(&str, &[u8])]) -> Self {
+    pub(crate) fn new(game: &TempDir, start: &str, fix: &[(&str, &[u8])]) -> Self {
         let directory = tempdir().unwrap();
         let root = directory.path().join("library").join(WORK);
         fs::create_dir_all(&root).unwrap();
@@ -179,7 +179,7 @@ impl Bench {
 
     /// Turns translation on and, with `cheat`, cheats with one of them on,
     /// as the Translation and Cheats tabs do.
-    fn turn_on(&self, cheat: bool) -> Option<String> {
+    pub(crate) fn turn_on(&self, cheat: bool) -> Option<String> {
         self.games.turn_on(&id(), NOW.to_owned()).unwrap();
         if !cheat {
             return None;
@@ -191,7 +191,7 @@ impl Bench {
         Some(first)
     }
 
-    fn game(&self) -> Snapshot {
+    pub(crate) fn game(&self) -> Snapshot {
         WalkDir::new(&self.root)
             .into_iter()
             .map(Result::unwrap)
@@ -210,14 +210,14 @@ impl Bench {
     }
 
     /// The game's files with translation and cheats out, which go back in.
-    fn without_launcher_changes(&self) -> Snapshot {
+    pub(crate) fn without_launcher_changes(&self) -> Snapshot {
         let taken = self.around.take_out(&id(), NOW).unwrap();
         let game = self.game();
         assert!(self.around.put_back(&id(), &taken, NOW).is_empty());
         game
     }
 
-    fn translation_changes(&self) -> Vec<GameFileChange> {
+    pub(crate) fn translation_changes(&self) -> Vec<GameFileChange> {
         self.store
             .read_game_translation(&id())
             .unwrap()
@@ -225,7 +225,7 @@ impl Bench {
             .changes
     }
 
-    fn cheats_on(&self) -> Vec<String> {
+    pub(crate) fn cheats_on(&self) -> Vec<String> {
         self.store
             .read_game_cheats(&id())
             .unwrap()
@@ -278,7 +278,7 @@ impl Bench {
     }
 }
 
-fn installation(root: &str) -> Installation {
+pub(crate) fn installation(root: &str) -> Installation {
     Installation {
         id: id(),
         scan_root_id: None,
@@ -306,7 +306,7 @@ fn installation(root: &str) -> Installation {
     }
 }
 
-fn prepared(root: &str, start: &str) -> PreparedPackageInstallation {
+pub(crate) fn prepared(root: &str, start: &str) -> PreparedPackageInstallation {
     PreparedPackageInstallation {
         installation_id: id(),
         destination_root: root.to_owned(),

@@ -10,9 +10,9 @@ use dla_domain::{
         PackageSourceSet, PreparedPackageInstallation,
     },
 };
-use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter, types::Type};
+use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 
-use crate::SqliteLibraryStore;
+use crate::{SqliteLibraryStore, database::conversion_error};
 
 impl PackagePreparationStore for SqliteLibraryStore {
     fn read_prepared_package(
@@ -293,13 +293,6 @@ fn to_sqlite_u64(value: u64) -> Result<i64, PackagePreparationError> {
 
 fn sqlite_u64(column: usize, value: i64) -> rusqlite::Result<u64> {
     u64::try_from(value).map_err(|error| conversion_error(column, error))
-}
-
-fn conversion_error(
-    column: usize,
-    error: impl std::error::Error + Send + Sync + 'static,
-) -> rusqlite::Error {
-    rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(error))
 }
 
 #[cfg(test)]

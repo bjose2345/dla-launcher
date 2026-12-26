@@ -52,13 +52,17 @@ checksums again before building.
 
 The Linux packages also bundle the launcher's own build of
 [gamescope](https://github.com/ValveSoftware/gamescope) (BSD-2-Clause) as
-`dla-gamescope` and `dla-gamescopereaper`, and the hover bar `dla-gamebar`
-(from `tauri2/crates/dla-gamebar`). Both Linux builds name them as sidecars,
+`dla-gamescope` and `dla-gamescopereaper`, the hover bar `dla-gamebar`
+(from `tauri2/crates/dla-gamebar`), and the mini player `dla-miniplayer`
+(from `tauri2/sidecars/dla-miniplayer`), the small bar shown while the
+launcher is minimized and plays audio. Both Linux builds name them as sidecars,
 so build them once before a Linux build, `cargo test` or `cargo clippy`:
 
 ```bash
 sh tauri2/scripts/build-gamescope.sh
 sh tauri2/scripts/build-gamebar.sh
+sudo apt install libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+sh tauri2/scripts/build-miniplayer.sh
 ```
 
 `build-gamescope.sh` needs Docker: it builds the pinned upstream commit with
@@ -67,6 +71,11 @@ at 6 GB and 4 CPUs (a few minutes), and writes gamescope's license and the
 notices of what it links statically to `tauri2/src-tauri/binaries/gamescope/`.
 `build-gamebar.sh` uses the cargo on `PATH` and refuses a result that needs
 more than libc, libm and libgcc_s or a glibc newer than Ubuntu 24.04's.
+`build-miniplayer.sh` does the same and also allows libxcb, libxkbcommon and
+libxkbcommon-x11, whose headers it needs. The mini player is a Cargo workspace
+of its own with its own `Cargo.lock`, because it draws with GPUI; the
+launcher's builds, tests and clippy do not compile it. Windows packages do not
+have it, and the launcher there does not offer it.
 
 Install from DLA also needs the launcher's access token for the downloads
 route, which the project owner issues. Put it in

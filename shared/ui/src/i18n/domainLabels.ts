@@ -1,14 +1,9 @@
 import type { MessageKey } from "./catalogs";
 
 import type {
-  ArchiveRetentionPolicy,
-  InferenceConfidence,
   InstallationPlatform,
   LaunchActionKind,
-  LaunchAdapter,
   MediaType,
-  PackageContentKind,
-  PackageSourceSetKind,
 } from "../features/library/types";
 import type {
   CatalogGenerationKind,
@@ -23,15 +18,6 @@ const platformKeys = {
   ios: "domain.platform.ios",
   unknown: "domain.platform.unknown",
 } satisfies Record<InstallationPlatform, MessageKey>;
-
-const confidenceKeys: Record<string, MessageKey> = {
-  low: "domain.confidence.low",
-  medium: "domain.confidence.medium",
-  high: "domain.confidence.high",
-  possible: "domain.confidence.possible",
-  strong: "domain.confidence.strong",
-  exact: "domain.confidence.exact",
-};
 
 const mediaTypeKeys = {
   executable: "domain.media.executable",
@@ -54,34 +40,6 @@ const launchActionKeys = {
   open_archive: "domain.action.openArchive",
   open_android_package: "domain.action.openAndroidPackage",
 } satisfies Record<LaunchActionKind, MessageKey>;
-
-const launchAdapterKeys = {
-  windows_native: "domain.adapter.windowsNative",
-  linux_native: "domain.adapter.linuxNative",
-  linux_wine: "domain.adapter.linuxWine",
-} satisfies Record<LaunchAdapter, MessageKey>;
-
-const packageContentKeys = {
-  windows_game: "domain.package.windowsGame",
-  windows_application: "domain.package.windowsApplication",
-  audio_collection: "domain.package.audioCollection",
-  image_collection: "domain.package.imageCollection",
-  video_collection: "domain.package.videoCollection",
-  android_application: "domain.package.androidApplication",
-  mixed_media: "domain.package.mixedMedia",
-  unknown: "domain.package.unknown",
-} satisfies Record<PackageContentKind, MessageKey>;
-
-const sourceSetKeys = {
-  single_archive: "domain.sourceSet.singleArchive",
-  multipart_rar: "domain.sourceSet.multipartRar",
-  multipart_rar_sfx: "domain.sourceSet.multipartRarSfx",
-} satisfies Record<PackageSourceSetKind, MessageKey>;
-
-const archivePolicyKeys = {
-  keep: "domain.archivePolicy.keep",
-  delete_after_verified_install: "domain.archivePolicy.deleteAfterVerifiedInstall",
-} satisfies Record<ArchiveRetentionPolicy, MessageKey>;
 
 const catalogProfileKeys = {
   compact: "domain.profile.compact",
@@ -163,32 +121,12 @@ export function platformMessageKey(value: string): MessageKey {
   return platformKeys[value as InstallationPlatform] ?? platformKeys.unknown;
 }
 
-export function confidenceMessageKey(value: string): MessageKey {
-  return confidenceKeys[value] ?? "domain.confidence.unknown";
-}
-
 export function mediaTypeMessageKey(value: MediaType): MessageKey {
   return mediaTypeKeys[value];
 }
 
 export function launchActionMessageKey(value: LaunchActionKind): MessageKey {
   return launchActionKeys[value];
-}
-
-export function launchAdapterMessageKey(value: LaunchAdapter): MessageKey {
-  return launchAdapterKeys[value];
-}
-
-export function packageContentMessageKey(value: PackageContentKind): MessageKey {
-  return packageContentKeys[value];
-}
-
-export function sourceSetMessageKey(value: PackageSourceSetKind): MessageKey {
-  return sourceSetKeys[value];
-}
-
-export function archivePolicyMessageKey(value: ArchiveRetentionPolicy): MessageKey {
-  return archivePolicyKeys[value];
 }
 
 export function catalogProfileMessageKey(value: CatalogPackageProfile): MessageKey {

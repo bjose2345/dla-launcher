@@ -123,6 +123,8 @@ pub enum CatalogArtworkError {
 
 pub trait CatalogArtworkCache: Send + Sync {
     fn load(&self, source_url: &str) -> Result<CatalogArtworkAsset, CatalogArtworkError>;
+    /// The picture as the cache holds it, however old, without asking the source.
+    fn cached(&self, source_url: &str) -> Result<Option<CatalogArtworkAsset>, CatalogArtworkError>;
     fn summary(&self) -> Result<CatalogArtworkCacheSummary, CatalogArtworkError>;
     fn configure(
         &self,

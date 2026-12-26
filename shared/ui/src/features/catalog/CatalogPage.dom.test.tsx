@@ -436,7 +436,7 @@ function deferred<T>() {
 }
 
 async function waitForElement(selector: string): Promise<HTMLElement> {
-  return vi.waitFor(() => {
+  return waitFor(() => {
     const found = document.querySelector<HTMLElement>(selector);
     if (!found) throw new Error(`${selector} is not on screen`);
     return found;

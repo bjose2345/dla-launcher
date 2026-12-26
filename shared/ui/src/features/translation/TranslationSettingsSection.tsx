@@ -3,12 +3,14 @@ import { AlertTriangle, Check, CheckCircle2, Languages, LoaderCircle } from "luc
 import { useEffect, useId, useState, type ReactNode } from "react";
 
 import { Switch } from "../../app/Switch";
+import type { MessageKey } from "../../i18n/catalogs";
 import { usePresentation } from "../../preferences/PresentationProvider";
 import { SettingsSection } from "../../preferences/SettingsSection";
 import { translationSettingsKey } from "./GameTranslationTab";
 import { TranslatorHelpDialog } from "./TranslatorHelpDialog";
 import {
   localModelDefaults,
+  type SpeechServerAnswer,
   type TranslationGateway,
   type TranslationSettings,
   type TranslatorSettings,
@@ -57,6 +59,7 @@ export function TranslationSettingsSection({ gateway }: { gateway: TranslationGa
     onSuccess: (saved: TranslationSettings) => {
       queryClient.setQueryData(translationSettingsKey, saved);
       void queryClient.invalidateQueries({ queryKey: ["translation", "game"] });
+      void queryClient.invalidateQueries({ queryKey: ["library", "made-subtitles"] });
     },
   });
   // A translator that works is the one the player wants: it is kept.
@@ -232,6 +235,10 @@ export function TranslationSettingsSection({ gateway }: { gateway: TranslationGa
         </button>
         <span>{t("settings.translationEngines")}</span>
       </p>
+
+      {gateway.saveSpeechServer && gateway.testSpeechServer ? (
+        <SpeechServerFields gateway={gateway} settings={settings.data} />
+      ) : null}
       {settings.error ?? save.error ? (
         <p className="app-callout" role="alert">
           {t("common.requestFailed", { error: String(settings.error ?? save.error) })}
@@ -239,6 +246,120 @@ export function TranslationSettingsSection({ gateway }: { gateway: TranslationGa
       ) : null}
       {help ? <TranslatorHelpDialog gateway={gateway} onClose={() => setHelp(false)} /> : null}
     </SettingsSection>
+  );
+}
+
+const SPEECH_ANSWERS: Record<SpeechServerAnswer, MessageKey> = {
+  works: "settings.speechWorks",
+  busy: "settings.speechBusy",
+  unreachable: "settings.speechUnreachable",
+  refused: "settings.speechRefused",
+  unusable: "settings.speechUnusable",
+};
+
+/**
+ * The speech server that hears voice works to make their subtitles
+ * (ADR 0112). Saved as it is left; a test that works keeps it.
+ */
+function SpeechServerFields({
+  gateway,
+  settings,
+}: {
+  gateway: TranslationGateway;
+  settings: TranslationSettings | undefined;
+}) {
+  const { t } = usePresentation();
+  const queryClient = useQueryClient();
+  const [address, setAddress] = useState("");
+  const [model, setModel] = useState("");
+
+  useEffect(() => {
+    const speech = settings?.speech;
+    setAddress(speech?.address ?? "");
+    setModel(speech?.model ?? "");
+  }, [settings?.speech]);
+
+  const save = useMutation({
+    mutationFn: () => gateway.saveSpeechServer?.(address.trim(), model.trim()) ?? Promise.reject(new Error("unavailable")),
+    onSuccess: (saved: TranslationSettings) => {
+      queryClient.setQueryData(translationSettingsKey, saved);
+      void queryClient.invalidateQueries({ queryKey: ["library", "made-subtitles"] });
+    },
+  });
+  const test = useMutation({
+    mutationFn: () => gateway.testSpeechServer?.(address.trim(), model.trim()) ?? Promise.reject(new Error("unavailable")),
+    onSuccess: (result) => {
+      if (result.answer === "works") save.mutate();
+    },
+  });
+  const saved = settings?.speech;
+  const leave = () => {
+    if (address.trim() === (saved?.address ?? "") && model.trim() === (saved?.model ?? "")) return;
+    test.reset();
+    save.mutate();
+  };
+  const answer = test.data?.answer;
+
+  return (
+    <fieldset className="translation-settings-speech">
+      <legend>{t("settings.speechServer")}</legend>
+      <p className="settings-note">{t("settings.speechServerHelp")}</p>
+      <div className="translation-settings-fields">
+        <Field label={t("settings.speechAddress")} help={t("settings.speechAddressHelp")}>
+          {(props) => (
+            <input
+              {...props}
+              className="library-manage-input"
+              type="url"
+              value={address}
+              spellCheck={false}
+              placeholder="http://127.0.0.1:8000"
+              onChange={(event) => setAddress(event.target.value)}
+              onBlur={leave}
+            />
+          )}
+        </Field>
+        <Field label={t("settings.speechModel")} help={t("settings.speechModelHelp")}>
+          {(props) => (
+            <input
+              {...props}
+              className="library-manage-input"
+              type="text"
+              value={model}
+              spellCheck={false}
+              onChange={(event) => setModel(event.target.value)}
+              onBlur={leave}
+            />
+          )}
+        </Field>
+      </div>
+      <div className="translation-settings-test">
+        <button
+          className="app-button is-quiet"
+          type="button"
+          disabled={test.isPending || !address.trim()}
+          onClick={() => test.mutate()}
+        >
+          {test.isPending ? <LoaderCircle className="app-spin" aria-hidden="true" /> : null}
+          {t(test.isPending ? "settings.speechTesting" : "settings.speechTest")}
+        </button>
+        {answer ? (
+          <p
+            className={`translation-settings-result ${answer === "works" ? "is-ok" : "is-problem"}`}
+            role={answer === "works" ? "status" : "alert"}
+          >
+            {answer === "works" ? <CheckCircle2 aria-hidden="true" /> : <AlertTriangle aria-hidden="true" />}
+            <span>{t(SPEECH_ANSWERS[answer], { seconds: (test.data?.seconds ?? 0).toFixed(1) })}</span>
+          </p>
+        ) : null}
+        {test.error ?? save.error ? (
+          <p className="translation-settings-result is-problem" role="alert">
+            <AlertTriangle aria-hidden="true" />
+            <span>{t("common.requestFailed", { error: String(test.error ?? save.error) })}</span>
+          </p>
+        ) : null}
+      </div>
+    </fieldset>
   );
 }
 

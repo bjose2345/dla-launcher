@@ -335,6 +335,24 @@ impl CatalogArtworkCache for DesktopCatalogArtworkCache {
         self.load_validated(&source_url)
     }
 
+    fn cached(&self, source_url: &str) -> Result<Option<CatalogArtworkAsset>, CatalogArtworkError> {
+        let source_url = validate_source(source_url, &self.policy.allowed_hosts)?;
+        self.ready()?;
+        let key = cache_key(source_url.as_str());
+        let _stripe_guard = self.stripes[stripe_for_key(&key)]
+            .lock()
+            .map_err(|_| storage_error("cache request lock is poisoned"))?;
+        let now = unix_timestamp()?;
+        Ok(self.read_entry(&key)?.map(|entry| {
+            let status = if entry.is_fresh(now, self.policy.refresh_after) {
+                CatalogArtworkCacheStatus::Hit
+            } else {
+                CatalogArtworkCacheStatus::Stale
+            };
+            entry.asset(status)
+        }))
+    }
+
     fn summary(&self) -> Result<CatalogArtworkCacheSummary, CatalogArtworkError> {
         self.ready()?;
         let retention = *self
@@ -1052,6 +1070,30 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect::<Vec<_>>();
         assert!(persisted.iter().all(|name| !name.contains("img.dlsite")));
+    }
+
+    #[test]
+    fn tells_what_it_holds_without_fetching() {
+        let directory = tempdir().unwrap();
+        let fetcher = Arc::new(FakeFetcher::new([FakeOutcome::Download(png(1))]));
+        let policy = CoverCachePolicy {
+            refresh_after: Duration::ZERO,
+            ..CoverCachePolicy::default()
+        };
+        let cache = cache(directory.path(), Arc::clone(&fetcher), policy);
+
+        assert_eq!(cache.cached(SOURCE).unwrap(), None);
+        assert_eq!(fetcher.calls.load(Ordering::SeqCst), 0);
+        cache.load(SOURCE).unwrap();
+        let held = cache.cached(SOURCE).unwrap().unwrap();
+
+        assert_eq!(held.bytes, png(1));
+        assert_eq!(held.cache_status, CatalogArtworkCacheStatus::Stale);
+        assert_eq!(fetcher.calls.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            cache.cached("https://127.0.0.1/cover.webp"),
+            Err(CatalogArtworkError::SourceNotAllowed)
+        ));
     }
 
     #[test]

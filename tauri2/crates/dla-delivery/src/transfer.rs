@@ -290,7 +290,11 @@ impl DeliveryTransfer for FileTransfer {
     }
 
     fn free_space(&self, folder: &str) -> Option<u64> {
-        available_space(folder).ok()
+        // Windows answers for the drive of a folder that is gone.
+        Path::new(folder)
+            .is_dir()
+            .then(|| available_space(folder).ok())
+            .flatten()
     }
 }
 

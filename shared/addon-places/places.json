@@ -1,0 +1,9 @@
+{"format":1,"places":[
+{"addon":"RJ01083821","base":"RJ01053661","revision":1,"days":["2024-04-29"],"put":[{"files":"16c85030ac7b42e287756404abb65f11886929bd9f518a59fb2ccb981ddf8d10","count":2,"bytes":110047676,"into":"{data}/StreamingAssets"}]},
+{"addon":"RJ01213396","base":"RJ01104619","revision":1,"days":["2026-02-28"],"put":[{"files":"70bb37458b0349bf59d47c0da4da5ef835cc745e7dde119b60e6280ada4b6240","count":1,"bytes":52175,"into":"{data}"}]},
+{"addon":"RJ01423734","base":"RJ01117570","revision":1,"days":["2026-05-27"],"put":[{"files":"f39b7a48cdaee9e8fb6a830b75a492528a98cb115b37eefcd0ada3a989961467","count":8,"bytes":20308852,"into":"{data}/StreamingAssets/dynamic_assets/DLCPackage"}]},
+{"addon":"RJ01426940","base":"RJ01162016","revision":1,"days":["2025-08-28"],"put":[{"files":"83e9e5fc3d20297ab06499d93f3ff65e39598ae8dd3c7a4345fff2a5cadbd932","count":1517,"bytes":504072957,"into":""}]},
+{"addon":"RJ01727959","base":"RJ01435937","revision":1,"days":["2026-10-10"],"put":[{"files":"9e5fa5f57668b00233036d6e59b45fef95ea73cab089698a76cbb31398c94c5b","count":6,"bytes":237226546,"into":"DLC"}]},
+{"addon":"RJ01728543","base":"RJ01553775","revision":1,"days":["2026-10-25"],"put":[{"files":"302f2ea407cdd8f3d8aee54a116aa46148a4130784e4e55f46d32745bc954d3a","count":1,"bytes":6474638,"into":""}]},
+{"addon":"RJ373477","base":"RJ356209","revision":1,"days":["2026-03-02"],"put":[{"files":"f76436556514aedb7cedc14ba05456027a78643fd4e771442b1d8a3f19a2227a","count":5,"bytes":9824692,"into":"{data}/StreamingAssets"}]}
+]}

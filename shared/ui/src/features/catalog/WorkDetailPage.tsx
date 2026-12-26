@@ -41,7 +41,7 @@ import { useWorkAddons } from "../library/addons";
 import { playTimeLabel } from "../library/LibraryPlayTime";
 import { lastPlayedDay } from "../library/libraryHome";
 import { isMediaLaunchAction, mediaActionMessageKey } from "../library/mediaSession";
-import { useMediaPlayback } from "../library/MediaPlaybackProvider";
+import { usePlaybackReader } from "../library/MediaPlaybackProvider";
 import { MissingRuntimeNotice } from "../library/MissingRuntimeNotice";
 import { WindowsOnlyChip, WindowsOnlyNotice } from "../library/WindowsOnlyNotice";
 import type { LaunchActivity, LibraryGateway, WorkPreference } from "../library/types";
@@ -602,7 +602,7 @@ export function WorkLocalActionButton({
   onOpenMedia: (installationId: string) => void;
 }) {
   const { t } = usePresentation();
-  const playback = useMediaPlayback();
+  const player = usePlaybackReader();
   const queryClient = useQueryClient();
   const query = useWorkLibraryAction(gateway, workCode, libraryEntry);
   const here = useWorkOnThisPc(installs, workCode, query.data?.kind);
@@ -683,7 +683,7 @@ export function WorkLocalActionButton({
     else if (action.kind === "install") onOpenInstallation(action.installationId, "install");
     else if (action.kind === "review") onOpenInstallation(action.installationId, "review");
     else if (action.kind === "play" && mediaAction === "play_audio") {
-      void playback.openWork(action.installationId);
+      void player().openWork(action.installationId);
     }
     else if (action.kind === "play" && mediaAction !== null) onOpenMedia(action.installationId);
     else if (action.kind === "play") launch.mutate(action.installationId);

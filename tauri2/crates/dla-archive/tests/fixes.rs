@@ -3,6 +3,8 @@
 //! them whatever step fails, a crash at any step is finished at the next
 //! start, and Play checks the program the fix wrote.
 
+mod migrated_library;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -20,7 +22,8 @@ use dla_application::{
     },
     fixes::{
         AppliedFixStore, FixAsides, FixDecline, FixError, FixFiles, FixMarks, FixPlace, FixStage,
-        GameFixService, LauncherChangesAroundFix, PublishedFixes, PublishedLetter, Undone,
+        GameFileMoves, GameFixService, LauncherChangesAroundFix, PublishedFixes, PublishedLetter,
+        Undone,
     },
     identity::{ArchiveHash, CatalogArchiveIdentity, CatalogIdentityError, CatalogIdentityReader},
     installation::InstallationStore,
@@ -403,13 +406,6 @@ impl FixFiles for FaultyFiles {
     fn read_zip(&self, zip: &[u8]) -> Result<Vec<FixFile>, String> {
         self.inner.read_zip(zip)
     }
-    fn installed(&self, root: &str) -> Result<Vec<InstalledEntry>, String> {
-        self.faults.check("installed")?;
-        self.inner.installed(root)
-    }
-    fn aside_root(&self, root: &str, operation_id: &str) -> Result<String, String> {
-        self.inner.aside_root(root, operation_id)
-    }
     fn stage(
         &self,
         root: &str,
@@ -421,6 +417,16 @@ impl FixFiles for FaultyFiles {
         self.faults.check("stage")?;
         self.inner
             .stage(root, installation_id, operation_id, zip, files)
+    }
+}
+
+impl GameFileMoves for FaultyFiles {
+    fn installed(&self, root: &str) -> Result<Vec<InstalledEntry>, String> {
+        self.faults.check("installed")?;
+        self.inner.installed(root)
+    }
+    fn aside_root(&self, root: &str, operation_id: &str) -> Result<String, String> {
+        self.inner.aside_root(root, operation_id)
     }
     fn hash(
         &self,
@@ -729,9 +735,9 @@ impl Library {
             fs::create_dir_all(file.parent().expect("parent")).expect("folders");
             fs::write(file, text).expect("file");
         }
-        let store = Arc::new(
-            SqliteLibraryStore::open(&directory.path().join("library.sqlite")).expect("library"),
-        );
+        let store = Arc::new(migrated_library::open_new(
+            &directory.path().join("library.sqlite"),
+        ));
         let root_text = root.to_str().expect("root").to_owned();
         store
             .create(&Installation {

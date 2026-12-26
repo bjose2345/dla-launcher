@@ -38,6 +38,59 @@ impl MediaSessionStatus {
     }
 }
 
+/// What of a work's audio plays (ADR 0116): the launcher's own pick, or what
+/// the player chose instead.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "of", rename_all = "camelCase")]
+pub enum AudioSource {
+    #[default]
+    Automatic,
+    /// One version of the recordings in a folder.
+    Version(AudioVersion),
+    /// The work's top folder, which has no path of its own.
+    TopFolder,
+    Folder(RelativePath),
+    /// The player's own list of the work's tracks.
+    List,
+    /// Tracks picked to be heard once: never remembered as the choice.
+    Picked(Vec<RelativePath>),
+}
+
+/// A track of the player's own list of a work.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioListEntry {
+    pub path: RelativePath,
+    /// The file is not there now; it stays in the list and does not play.
+    pub missing: bool,
+}
+
+/// One of the versions a folder of a work has its recordings in.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioVersion {
+    /// The folder whose own files these are, or, where it has none, those in
+    /// the folders below; none for the work's top folder.
+    pub folder: Option<RelativePath>,
+    /// The file extension, in lower case.
+    pub format: String,
+    /// The version that leaves the sound effects out.
+    pub plain: bool,
+    /// The words of its quality; empty where its name says none.
+    pub quality: String,
+    pub trial: bool,
+}
+
+/// Where the player left what he had chosen of a work's audio.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AudioPlace {
+    pub relative_path: RelativePath,
+    pub position_ms: u64,
+    pub duration_ms: Option<u64>,
+    pub completed: bool,
+    pub updated_at: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaSessionItem {
@@ -50,20 +103,6 @@ pub struct MediaSessionItem {
     pub disc_number: Option<u32>,
     pub track_number: Option<u32>,
     pub bonus: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IndexedAudioTrack {
-    pub installation_id: InstallationId,
-    pub work_code: Option<String>,
-    pub relative_path: RelativePath,
-    pub size_bytes: Option<u64>,
-    pub disc_number: Option<u32>,
-    pub track_number: Option<u32>,
-    pub bonus: bool,
-    pub sort_order: u32,
-    pub indexed_at: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -1,0 +1,16 @@
+{
+  "addon": "RJ01213396",
+  "base": "RJ01104619",
+  "revision": 1,
+  "days": [
+    "2026-02-28"
+  ],
+  "put": [
+    {
+      "files": "70bb37458b0349bf59d47c0da4da5ef835cc745e7dde119b60e6280ada4b6240",
+      "count": 1,
+      "bytes": 52175,
+      "into": "{data}"
+    }
+  ]
+}

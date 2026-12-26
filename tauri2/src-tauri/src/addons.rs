@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use dla_application::addons::{
-    AddonInstallQuestion, AddonNeed, AddonService, LibraryAddon, WorkAddons,
+    AddonFolder, AddonInstallQuestion, AddonNeed, AddonService, LibraryAddon, WorkAddons,
 };
 use dla_domain::installation::InstallationId;
 #[cfg(desktop)]
@@ -107,4 +107,37 @@ pub async fn open_installation_readme(
 #[tauri::command]
 pub async fn open_installation_readme(_installation_id: String) -> Result<(), String> {
     Err("opening files is available on Windows and Linux".to_owned())
+}
+
+/// Opens the add-on's folder at the place to copy from, or the game's at the
+/// place to copy into, in the system file manager.
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn open_addon_place(
+    app: AppHandle,
+    state: tauri::State<'_, AddonState>,
+    installation_id: String,
+    folder: AddonFolder,
+) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+
+    let service = Arc::clone(&state.0);
+    let folder = blocking(move || service.place_folder(&InstallationId(installation_id), folder))
+        .await?
+        .ok_or_else(|| "the add-on has no known place in its base".to_owned())?;
+    if !folder.is_dir() {
+        return Err(format!("the folder no longer exists: {}", folder.display()));
+    }
+    app.opener()
+        .open_path(folder.to_string_lossy(), None::<&str>)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn open_addon_place(
+    _installation_id: String,
+    _folder: AddonFolder,
+) -> Result<(), String> {
+    Err("opening folders is available on Windows and Linux".to_owned())
 }

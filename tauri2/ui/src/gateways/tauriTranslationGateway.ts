@@ -11,6 +11,8 @@ export const tauriTranslationGateway: TranslationGateway = {
   saveSettings: ({ translator, key, prepareOnlyWhenIdle }) =>
     invoke("save_translation_settings", { translator, key, prepareOnlyWhenIdle }),
   testTranslator: (translator, key) => invoke("test_translator", { translator, key }),
+  saveSpeechServer: (address, model) => invoke("save_speech_server", { address, model }),
+  testSpeechServer: (address, model) => invoke("test_speech_server", { address, model }),
   readGame: (installationId) => invoke("read_game_translation", { installationId }),
   shownGames: () => invoke("list_shown_game_translations"),
   turnOn: (installationId) => invoke("turn_on_game_translation", { installationId }),

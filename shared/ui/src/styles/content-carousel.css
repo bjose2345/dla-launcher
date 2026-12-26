@@ -19,10 +19,6 @@
 
 @container (max-width: 620px) {
   .content-carousel-track { --carousel-columns: 1.5; }
-
-  .content-carousel-nav {
-    display: none;
-  }
 }
 
 @container (min-width: 1601px) {

@@ -10,6 +10,10 @@ export default defineConfig({
     fsModuleCache: false,
     include: ["src/**/*.test.{ts,tsx}"],
     setupFiles: ["./src/test/setup.ts"],
+    // A screen test takes up to a second here and ten times that on a busy
+    // machine. It is longer than one wait (src/test/patience.ts), so a wait that
+    // fails still says what was missing.
+    testTimeout: 30_000,
     environmentOptions: {
       jsdom: {
         url: "http://localhost/",

@@ -31,7 +31,7 @@ env:
 jobs:
   sidecars:
     name: Fetch and build the pinned sidecars
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
 
     steps:
@@ -71,6 +71,23 @@ jobs:
 
       - name: Build the hover bar for the bundled gamescope
         run: sh tauri2/scripts/build-gamebar.sh
+
+      # The mini player is a Cargo workspace of its own, so the lock files the
+      # other jobs cache do not cover it. The script checks what it links and
+      # the glibc it needs.
+      - name: Restore the mini player
+        id: miniplayer
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tauri2/src-tauri/binaries/dla-miniplayer-x86_64-unknown-linux-gnu
+          key: miniplayer-${{ hashFiles('rust-toolchain.toml', 'tauri2/scripts/build-miniplayer.sh', 'tauri2/sidecars/dla-miniplayer/Cargo.*', 'tauri2/sidecars/dla-miniplayer/src/**') }}
+
+      - name: Build the mini player
+        if: steps.miniplayer.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+          sh tauri2/scripts/build-miniplayer.sh
 
       - name: Pack the sidecars
         # A tarball keeps the Linux executable bits across the artifact store.

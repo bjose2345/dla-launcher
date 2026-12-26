@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { collectionState, type LibraryCollectionEntry } from "./LibraryCollection";
+import type { LibraryCollectionEntry } from "./LibraryCollection";
+import { collectionState } from "./LibraryCollectionCover";
 import type { Installation, LaunchActivityStatus } from "./types";
 
 describe("collection card state", () => {

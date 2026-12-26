@@ -75,6 +75,16 @@ pub enum TranslatorSettings {
     DeepL { free_plan: bool },
 }
 
+/// The player's speech server, which hears a voice work's tracks to make
+/// its subtitles on the player's PC (ADR 0112): any server with the
+/// OpenAI-compatible transcription API. `model` may be empty.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeechServerSettings {
+    pub address: String,
+    pub model: String,
+}
+
 /// A game translated with the launcher's plugin, and everything the launcher
 /// changed in its folder for that, so removing the translation puts every
 /// file back as it was.

@@ -27,10 +27,21 @@ pub(crate) const IN_PLAY: &str = "EXISTS(
         WHERE installation_id = ?1 AND status IN ('active', 'paused')
     )";
 
-/// A fix being applied or undone.
+/// An add-on going into or out of the game (ADR 0120).
+const ADDON_CHANGING: &str = "EXISTS(
+        SELECT 1 FROM library_addon_layer
+        WHERE base_installation_id = ?1 AND state IN ('applying', 'undoing')
+    )";
+
+/// A fix being applied or undone, or an add-on (ADR 0120) going into or out
+/// of the game: of the two works, neither may be changed meanwhile.
 pub(crate) const FIX_CHANGING: &str = "EXISTS(
         SELECT 1 FROM library_applied_fix
         WHERE installation_id = ?1 AND state IN ('applying', 'undoing')
+    ) OR EXISTS(
+        SELECT 1 FROM library_addon_layer
+        WHERE (base_installation_id = ?1 OR addon_installation_id = ?1)
+          AND state IN ('applying', 'undoing')
     )";
 
 const SELECT_FIX: &str = "SELECT installation_id, operation_id, work_code, version_day, letter,
@@ -202,20 +213,31 @@ impl AppliedFixStore for SqliteLibraryStore {
 
 impl ChangingFixes for SqliteLibraryStore {
     fn fix_changing(&self, installation_id: &InstallationId) -> Result<bool, MediaError> {
-        self.with_connection(|connection| {
-            connection.query_row(
-                &format!("SELECT {FIX_CHANGING}"),
-                [&installation_id.0],
-                |row| row.get(0),
-            )
-        })
-        .map_err(|error| MediaError::Persistence(error.to_string()))
+        let (addon, fix) = self
+            .with_connection(|connection| {
+                connection.query_row(
+                    &format!("SELECT {ADDON_CHANGING}, {FIX_CHANGING}"),
+                    [&installation_id.0],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+            })
+            .map_err(|error| MediaError::Persistence(error.to_string()))?;
+        if addon {
+            return Err(MediaError::AddonChanging);
+        }
+        Ok(fix)
     }
 }
 
 impl StartFixes for SqliteLibraryStore {
     fn fix_at_start(&self, installation_id: &InstallationId) -> Result<FixAtStart, LaunchError> {
         self.with_connection(|connection| {
+            let changing = connection
+                .prepare_cached(&format!("SELECT {ADDON_CHANGING}"))?
+                .query_row([&installation_id.0], |row| row.get(0))?;
+            if changing {
+                return Ok(FixAtStart::AddonChanging);
+            }
             let state = connection
                 .prepare_cached(
                     "SELECT fix.state, fix.version_day, fix.package_prepared_at,

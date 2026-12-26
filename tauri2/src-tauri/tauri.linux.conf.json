@@ -9,7 +9,8 @@
       "binaries/dla-7zip",
       "binaries/dla-gamescope",
       "binaries/dla-gamescopereaper",
-      "binaries/dla-gamebar"
+      "binaries/dla-gamebar",
+      "binaries/dla-miniplayer"
     ],
     "resources": {
       "binaries/7zip/linux/License.txt": "licenses/7-Zip.txt",

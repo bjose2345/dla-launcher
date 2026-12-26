@@ -75,7 +75,6 @@ pub trait DeliveryStore: Send + Sync {
 }
 
 pub struct ReleaseLookup<'a> {
-    pub work_code: &'a str,
     /// The work's release date and the release's update date, which suggest
     /// the archive months to search first.
     pub release_date: &'a str,
@@ -977,7 +976,6 @@ impl DeliveryService {
             publish(DeliveryPhase::Locating, job.received_bytes);
             let paths = self.locator.locate(
                 &ReleaseLookup {
-                    work_code: &job.work_code,
                     release_date: &job.release_date,
                     update_date: &job.update_date,
                     archives: &job.archives,

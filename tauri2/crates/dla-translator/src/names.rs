@@ -199,13 +199,20 @@ impl NameList {
         words.len() == 1 && words[0].person()
     }
 
+    /// IPADIC, loaded on first use and shared by every reader of this list:
+    /// names, search keys and the romaji of subtitles.
+    pub(crate) fn segmenter(&self) -> Option<&Segmenter> {
+        self.words
+            .get_or_init(|| {
+                load_embedded_dictionary(DictionaryKind::IPADIC)
+                    .ok()
+                    .map(|dictionary| Segmenter::new(Mode::Normal, dictionary, None))
+            })
+            .as_ref()
+    }
+
     fn words(&self, text: &str) -> Vec<Word> {
-        let segmenter = self.words.get_or_init(|| {
-            load_embedded_dictionary(DictionaryKind::IPADIC)
-                .ok()
-                .map(|dictionary| Segmenter::new(Mode::Normal, dictionary, None))
-        });
-        let Some(segmenter) = segmenter else {
+        let Some(segmenter) = self.segmenter() else {
             return Vec::new();
         };
         let Ok(mut tokens) = segmenter.segment(Cow::Borrowed(text)) else {

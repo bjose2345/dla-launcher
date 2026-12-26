@@ -356,6 +356,60 @@ fn defined_in_libcef(address: *const libc::c_void) -> bool {
     }
 }
 
+#[cfg(test)]
+#[path = "../cef_runtime.rs"]
+mod cef_runtime;
+
+#[cfg(test)]
+mod cef_runtime_tests {
+    use super::cef_runtime::{distribution, place, program_folder};
+    use std::{fs, path::Path};
+
+    const LOCK_FILE: &str = "version = 4\n\n[[package]]\nname = \"cef\"\nversion = \"1.0.0+9.9.9\"\n\n[[package]]\nname = \"cef-dll-sys\"\nversion = \"1.0.0+2.3.4\"\n";
+
+    #[test]
+    fn replaces_the_cef_an_earlier_build_left_beside_the_program() {
+        let folder = std::env::temp_dir().join(format!("dla-cef-{}", uuid::Uuid::new_v4()));
+        let ours = folder.join("cef/2.3.4/cef_linux_x86_64");
+        let target = folder.join("target/debug");
+        fs::create_dir_all(ours.join("locales")).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(ours.join("libcef.so"), "ours").unwrap();
+        fs::write(ours.join("locales/en-US.pak"), "words").unwrap();
+        fs::write(target.join("libcef.so"), "spotify's").unwrap();
+
+        let found = distribution(&folder.join("cef"), LOCK_FILE, "x86_64").unwrap();
+        assert_eq!(found, ours);
+        for out_dir in ["build/launcher-0a1b/out", "build/launcher/0a1b/out"] {
+            assert_eq!(
+                program_folder(&target.join(out_dir)),
+                Some(target.as_path())
+            );
+        }
+        assert_eq!(place(&found, &target).unwrap(), 2);
+        assert_eq!(fs::read(target.join("libcef.so")).unwrap(), b"ours");
+        assert_eq!(
+            fs::read(target.join("locales/en-US.pak")).unwrap(),
+            b"words"
+        );
+        assert_eq!(place(&found, &target).unwrap(), 0);
+
+        // Another CEF of the same size is still another CEF.
+        fs::write(target.join("libcef.so"), "sour").unwrap();
+        assert_eq!(place(&found, &target).unwrap(), 1);
+        assert_eq!(fs::read(target.join("libcef.so")).unwrap(), b"ours");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn knows_no_distribution_before_the_download() {
+        assert_eq!(
+            distribution(Path::new("/nowhere"), LOCK_FILE, "x86_64"),
+            None
+        );
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;

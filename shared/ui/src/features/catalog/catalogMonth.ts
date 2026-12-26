@@ -85,11 +85,6 @@ export function parseCatalogMonth(month: string): { year: number; month: number 
   return year > 0 && value >= 1 && value <= 12 ? { year, month: value } : null;
 }
 
-export function currentCatalogMonth(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-}
-
 /** One month cell of the works page's month rail. */
 export interface CatalogRailMonth {
   month: string;

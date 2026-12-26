@@ -2,12 +2,7 @@
 //! with, the launcher's copy of the one it last fetched, the place the
 //! sheets are published, and the work files the published file is made of.
 
-use std::{
-    fs,
-    io::{self, Read},
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::path::{Path, PathBuf};
 
 use dla_application::{
     cheat_sheets::{CheatSheetCache, CheatSheetSource, publish},
@@ -15,7 +10,7 @@ use dla_application::{
 };
 use dla_domain::cheat::CheatSheet;
 
-use crate::replace;
+use crate::published::{KeptFile, PublishedFile, work_files};
 
 /// The published file as it was when the launcher was built.
 pub const BUILT_IN_CHEAT_SHEETS: &str = include_str!("../../../../shared/cheats/sheets.json");
@@ -24,106 +19,53 @@ pub const BUILT_IN_CHEAT_SHEETS: &str = include_str!("../../../../shared/cheats/
 pub const PUBLISHED_CHEAT_SHEETS: &str =
     "https://raw.githubusercontent.com/bjose2345/dla-launcher/main/shared/cheats/sheets.json";
 
-const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
-// A sheet is a few hundred bytes; this holds several thousand.
-const MOST_BYTES: u64 = 4 << 20;
-
-pub struct CheatSheetFile(PathBuf);
+pub struct CheatSheetFile(KeptFile);
 
 impl CheatSheetFile {
     pub fn new(path: PathBuf) -> Self {
-        Self(path)
+        Self(KeptFile::new(path))
     }
 }
 
 impl CheatSheetCache for CheatSheetFile {
     fn read(&self) -> Result<Option<String>, CheatError> {
-        match fs::read_to_string(&self.0) {
-            Ok(published) => Ok(Some(published)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(CheatError::persistence(error)),
-        }
+        self.0.read().map_err(CheatError::persistence)
     }
 
     fn write(&self, published: &str) -> Result<(), CheatError> {
-        if fs::read(&self.0).is_ok_and(|kept| kept == published.as_bytes()) {
-            return Ok(());
-        }
-        if let Some(folder) = self.0.parent() {
-            fs::create_dir_all(folder).map_err(CheatError::persistence)?;
-        }
-        replace(&self.0, published.as_bytes()).map_err(CheatError::persistence)
+        self.0.write(published).map_err(CheatError::persistence)
     }
 }
 
-pub struct PublishedCheatSheets {
-    url: String,
-    agent: ureq::Agent,
-}
+pub struct PublishedCheatSheets(PublishedFile);
 
 impl PublishedCheatSheets {
     pub fn at(url: &str) -> Self {
-        Self {
-            url: url.to_owned(),
-            agent: ureq::Agent::config_builder()
-                .timeout_global(Some(FETCH_TIMEOUT))
-                .build()
-                .into(),
-        }
+        Self(PublishedFile::at(url))
     }
 }
 
 impl CheatSheetSource for PublishedCheatSheets {
     fn fetch(&self) -> Result<String, CheatError> {
-        let mut response = self
-            .agent
-            .get(&self.url)
-            .call()
-            .map_err(|error| CheatError::Sheets(error.to_string()))?;
-        let mut bytes = Vec::new();
-        response
-            .body_mut()
-            .as_reader()
-            .take(MOST_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|error| CheatError::Sheets(error.to_string()))?;
-        if bytes.len() as u64 > MOST_BYTES {
-            return Err(CheatError::Sheets(
-                "the file is larger than expected".to_owned(),
-            ));
-        }
-        String::from_utf8(bytes).map_err(|error| CheatError::Sheets(error.to_string()))
+        self.0.fetch().map_err(CheatError::Sheets)
     }
 }
 
 /// The published file for the work files in `works`, each named by its
 /// work (`<work code>.json`).
 pub fn pack_cheat_sheets(works: &Path) -> Result<String, String> {
-    let mut sheets = Vec::new();
-    let entries = fs::read_dir(works).map_err(|error| format!("{}: {error}", works.display()))?;
-    for entry in entries {
-        let path = entry.map_err(|error| error.to_string())?.path();
-        if path.extension().is_none_or(|extension| extension != "json") {
-            continue;
-        }
-        let named = |problem: &dyn std::fmt::Display| format!("{}: {problem}", path.display());
-        let text = fs::read_to_string(&path).map_err(|error| named(&error))?;
-        let sheet = serde_json::from_str::<CheatSheet>(&text).map_err(|error| named(&error))?;
-        if path.file_stem().and_then(|stem| stem.to_str()) != Some(sheet.work.as_str()) {
-            return Err(named(&format!("the sheet is for {}", sheet.work)));
-        }
-        sheets.push(sheet);
-    }
-    publish(&sheets)
+    let sheets = work_files::<CheatSheet>(works, "the sheet")?;
+    publish(
+        &sheets
+            .into_iter()
+            .map(|(_, sheet)| sheet)
+            .collect::<Vec<_>>(),
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        io::{BufRead, BufReader, Write},
-        net::TcpListener,
-        thread,
-    };
+    use std::fs;
 
     use dla_application::{
         cheat_sheets::{CheatSheetShelf, read_exact},
@@ -133,6 +75,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+    use crate::published::tests::site;
 
     fn works() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../shared/cheats/works")
@@ -142,7 +85,8 @@ mod tests {
     fn the_file_the_launcher_is_built_with_is_made_of_the_work_files() {
         assert_eq!(
             pack_cheat_sheets(&works()).unwrap(),
-            BUILT_IN_CHEAT_SHEETS,
+            // A checkout on Windows may give the file CRLF line ends.
+            BUILT_IN_CHEAT_SHEETS.replace("\r\n", "\n"),
             "run the cheat_sheet tool's pack to write shared/cheats/sheets.json again"
         );
 
@@ -189,30 +133,6 @@ mod tests {
                 .unwrap_err()
                 .contains("the sheet is for RJ01641149")
         );
-    }
-
-    /// Answers each request with the next of `answers`: a status line and a
-    /// body.
-    fn site(answers: Vec<(&'static str, String)>) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        thread::spawn(move || {
-            for (status, body) in answers {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut line = String::new();
-                while reader.read_line(&mut line).unwrap() > 2 {
-                    line.clear();
-                }
-                write!(
-                    stream,
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .unwrap();
-            }
-        });
-        format!("http://{address}/shared/cheats/sheets.json")
     }
 
     #[test]
