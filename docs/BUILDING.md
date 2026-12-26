@@ -61,7 +61,7 @@ so build them once before a Linux build, `cargo test` or `cargo clippy`:
 ```bash
 sh tauri2/scripts/build-gamescope.sh
 sh tauri2/scripts/build-gamebar.sh
-sudo apt install libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+sudo apt install libfontconfig-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
 sh tauri2/scripts/build-miniplayer.sh
 ```
 
@@ -72,10 +72,12 @@ notices of what it links statically to `tauri2/src-tauri/binaries/gamescope/`.
 `build-gamebar.sh` uses the cargo on `PATH` and refuses a result that needs
 more than libc, libm and libgcc_s or a glibc newer than Ubuntu 24.04's.
 `build-miniplayer.sh` does the same and also allows libxcb, libxkbcommon and
-libxkbcommon-x11, whose headers it needs. The mini player is a Cargo workspace
-of its own with its own `Cargo.lock`, because it draws with GPUI; the
-launcher's builds, tests and clippy do not compile it. Windows packages do not
-have it, and the launcher there does not offer it.
+libxkbcommon-x11, whose headers it needs. The build also needs the headers of
+fontconfig and FreeType (`libfontconfig-dev` brings both), which the program
+does not link. The mini player is a Cargo workspace of its own with its own
+`Cargo.lock`, because it draws with GPUI; the launcher's builds, tests and
+clippy do not compile it. Windows packages do not have it, and the launcher
+there does not offer it.
 
 Install from DLA also needs the launcher's access token for the downloads
 route, which the project owner issues. Put it in
